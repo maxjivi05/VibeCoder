@@ -19,6 +19,9 @@ import java.net.URLDecoder
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
+/** One search result, from any source. */
+internal data class SearchHit(val title: String, val url: String, val snippet: String)
+
 /**
  * Web research tool that can actually browse: search the web, open a URL and read its
  * readable text, AND surface the links found on that page (with their real URLs) so the
@@ -169,7 +172,6 @@ class WebResearchTool : AgentTool {
     // Search (DuckDuckGo, with clean target URLs). Optionally deep-read top hits.
     // ------------------------------------------------------------------
 
-    private data class SearchHit(val title: String, val url: String, val snippet: String)
 
     private fun searchWeb(query: String, deep: Boolean): String {
         val sweep = webSweep(query)
@@ -183,10 +185,19 @@ class WebResearchTool : AgentTool {
                     "This is a network/blocking failure, NOT evidence that \"$query\" does not exist. " +
                     "Tell the user the search could not be completed, or retry with different wording."
             } else {
-                "No results found for \"$query\" from: ${sweep.tried.joinToString(", ")}. " +
-                    "The search worked but matched nothing — say exactly that. Do NOT state that " +
-                    "\"$query\" does not exist; it may be private, internal, or very new. Consider " +
-                    "searching the user's workspace with grep, or asking them for context."
+                buildString {
+                    append("No matching results for \"$query\" from: ${sweep.tried.joinToString(", ")}. ")
+                    append("The search ran but nothing matched — say exactly that. Do NOT state that ")
+                    append("\"$query\" does not exist; it may be private, internal, or very new. ")
+                    append("Consider searching the user's workspace with grep, or asking for context.")
+                    if (sweep.weak.isNotEmpty()) {
+                        appendLine()
+                        appendLine()
+                        appendLine("The engines returned these, but they do NOT match the query and are")
+                        appendLine("almost certainly about something else. Do not answer from them:")
+                        sweep.weak.forEach { appendLine("  - ${it.title} (${it.url})") }
+                    }
+                }
             }
         }
 
@@ -218,9 +229,16 @@ class WebResearchTool : AgentTool {
         return sb.toString()
     }
 
-    /** Outcome of a search sweep: hits plus which engines were reachable. */
+    /** Results handed to the model. More than this just burns context on weaker hits. */
+    private val MAX_RESULTS = 8
+
+    /**
+     * Outcome of a search sweep. [hits] are results that genuinely match the query; [weak]
+     * are near-misses kept separate so they can be labelled rather than read as answers.
+     */
     private data class SweepResult(
         val hits: List<SearchHit>,
+        val weak: List<SearchHit>,
         val tried: List<String>,
         val blocked: List<String>,
     )
@@ -267,7 +285,13 @@ class WebResearchTool : AgentTool {
             consume("Wikipedia", wikipedia(query))
         }
 
-        return SweepResult(dropFiller(hits.values.toList()), tried, blocked)
+        val ranked = SearchRanker.rank(query, dropFiller(hits.values.toList()))
+        return SweepResult(
+            hits = ranked.filter { it.second > 0 }.take(MAX_RESULTS).map { it.first },
+            weak = ranked.filter { it.second <= 0 }.take(3).map { it.first },
+            tried = tried,
+            blocked = blocked,
+        )
     }
 
     // Pure-noise SEO domains that carry no informational value for research/coding queries
@@ -454,4 +478,84 @@ class WebResearchTool : AgentTool {
             }.filter { it.url.isNotBlank() }
         }.getOrDefault(emptyList())
     }
+}
+
+/**
+ * Relevance ranking for search results, kept separate from network I/O so it can be
+ * unit-tested offline — this is the logic that decides what the model reads first.
+ */
+internal object SearchRanker {
+    // Words that carry no matching signal, so they shouldn't count toward coverage.
+    private val stopWords = setOf(
+        "what", "whats", "who", "why", "how", "when", "where", "which", "the", "a", "an",
+        "is", "are", "was", "were", "does", "do", "did", "for", "of", "to", "in", "on",
+        "and", "or", "vs", "with", "about", "can", "should", "it", "its", "this", "that",
+    )
+
+    /**
+     * Order results by how well they actually match the query.
+     *
+     * Web indexes stem and fuzzy-match aggressively: searching "WinNative" returned nine
+     * pages about "Winnats Pass" (a hill in Derbyshire) ahead of the GitHub project of that
+     * exact name. Results were previously emitted in engine order, so the model read nine
+     * irrelevant hits first and concluded the term was unrelated to anything. Hits that
+     * don't contain any meaningful query token are demoted, and dropped entirely when
+     * genuine matches exist.
+     */
+    fun rank(query: String, hits: List<SearchHit>): List<Pair<SearchHit, Int>> {
+        if (hits.isEmpty()) return emptyList()
+        val raw = query.lowercase().trim()
+        val tokens = raw.split(Regex("[^a-z0-9.+#]+"))
+            .filter { it.length >= 3 && it !in stopWords }
+        // Score against the CONTENT of the question, not its wording. Matching the literal
+        // "what is llama.cpp" rewarded SEO posts titled with the question and pushed the
+        // official llama.cpp repository down to third place.
+        val phrase = tokens.joinToString(" ").ifBlank { raw }
+        val squashed = phrase.replace(Regex("[^a-z0-9]"), "")
+        // Match whole words only. Substring matching let "not", "real" and "thing" all
+        // "match" inside the single word "notrealthings", scoring an unrelated YouTube
+        // channel as a 60%-coverage hit for a nonsense query.
+        val tokenPatterns = tokens.map { Regex("""\b${Regex.escape(it)}\b""") }
+
+        fun score(h: SearchHit): Int {
+            val title = h.title.lowercase()
+            val url = h.url.lowercase()
+            val urlSquashed = url.replace(Regex("[^a-z0-9]"), "")
+            val snippet = h.snippet.lowercase()
+            var s = 0
+
+            if (title.contains(phrase)) s += 100
+            if (squashed.length >= 4 && urlSquashed.contains(squashed)) s += 80
+            if (snippet.contains(phrase)) s += 30
+            // The thing literally NAMED the query beats things merely mentioning it: a repo
+            // called "WinNative" should outrank a sibling repo from the same org that simply
+            // has more stars.
+            val slug = url.trimEnd('/').substringAfterLast('/').replace(Regex("[^a-z0-9]"), "")
+            if (squashed.length >= 4 && slug == squashed) s += 60
+
+            if (tokens.isNotEmpty()) {
+                val haystack = "$title $url $snippet"
+                val present = tokenPatterns.count { it.containsMatchIn(haystack) }
+                val coverage = present.toDouble() / tokens.size
+                s += (40.0 * coverage).toInt()
+                // Matching only a stray common word ("not", "real") is not a match. Anything
+                // below half the query's meaningful tokens is a stemmed near-miss, and must
+                // not be presented to the model as an answer.
+                if (coverage < 0.5 && !title.contains(phrase)) s -= 100
+            }
+
+            // Source priors: GitHub is authoritative for developer names that general
+            // indexes rank poorly; Wikipedia is a reliable definition for general terms.
+            if (url.contains("github.com")) s += 25
+            if (url.contains("wikipedia.org")) s += 10
+            // Official docs / package registries beat blog reposts.
+            if (Regex("(docs?\\.|developer\\.|\\.dev/|readthedocs|npmjs\\.com|crates\\.io|pypi\\.org)")
+                    .containsMatchIn(url)) s += 15
+            return s
+        }
+
+        return hits.map { it to score(it) }.sortedByDescending { it.second }
+    }
+
+
 }

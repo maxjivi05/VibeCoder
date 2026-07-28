@@ -165,4 +165,16 @@ dependencies {
     // JVM unit tests — the agent's prompt building, tool-call parsing and context
     // budgeting are pure logic and run without a device or the native llama library.
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
+}
+
+// Surface stdout from unit tests — the live network probes print what each engine returned.
+tasks.withType<Test>().configureEach {
+    // Forward -DliveNet=true from the Gradle JVM into the test JVM so the network probes
+    // can be opted into explicitly; they stay skipped for normal/offline builds.
+    systemProperty("liveNet", providers.systemProperty("liveNet").getOrElse("false"))
+    testLogging {
+        showStandardStreams = true
+        events("passed", "failed", "skipped")
+    }
 }
