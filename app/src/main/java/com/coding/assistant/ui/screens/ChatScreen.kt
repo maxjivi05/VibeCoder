@@ -39,6 +39,7 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -67,6 +68,10 @@ fun ChatScreen(
     thinkingText: String = "",
     engineReady: Boolean = false,
     engineLoading: Boolean = false,
+    /** Why the engine failed to load, when it did. Surfaced instead of a dead input box. */
+    engineError: String? = null,
+    /** Whether the selected model's file is actually on disk. */
+    modelDownloaded: Boolean = false,
     sessionName: String = "New Session",
     linkedWorkspace: String = "",
     savedWorkspaces: List<String> = emptyList(),
@@ -314,7 +319,10 @@ fun ChatScreen(
                             placeholder = {
                                 Text(
                                     text = when {
-                                        !engineReady -> "Model is loading..."
+                                        engineError != null -> "Model unavailable — see Settings"
+                                        engineLoading -> "Model is loading..."
+                                        !modelDownloaded -> "Download a model in Settings first"
+                                        !engineReady -> "Model not loaded — see Settings"
                                         isThinking -> "Type — will send after current generation"
                                         else -> "Type your coding prompt..."
                                     },
@@ -466,11 +474,26 @@ fun ChatScreen(
                 ) {
                     if (messages.isEmpty() && !engineLoading) {
                         item {
+                            // Report the engine's ACTUAL state. This used to say "Model ready"
+                            // whenever the engine simply wasn't loading — so a fresh install
+                            // with no model, and a model that failed to load, both claimed
+                            // readiness next to a disabled input box and no explanation.
                             Text(
-                                text = "Model ready — start coding!",
+                                text = when {
+                                    engineError != null ->
+                                        "⚠️ The model couldn't be loaded.\n$engineError\n\n" +
+                                            "Open Settings to load it again or choose another model."
+                                    engineReady -> "Model ready — start coding!"
+                                    !modelDownloaded ->
+                                        "No model downloaded yet.\n\n" +
+                                            "Open Settings → Browse models to download one, " +
+                                            "then it loads automatically on the next launch."
+                                    else -> "Model downloaded but not loaded.\nOpen Settings and tap Load model."
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = TextTertiary,
-                                modifier = Modifier.padding(vertical = 24.dp).fillMaxWidth().wrapContentWidth(),
+                                color = if (engineError != null) ContextRed else TextTertiary,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(vertical = 24.dp, horizontal = 16.dp).fillMaxWidth(),
                             )
                         }
                     }

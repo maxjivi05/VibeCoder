@@ -190,7 +190,11 @@ private fun MainAppScaffold(
                 rootUri = project.rootUri,
                 rootName = project.rootPath,
             )
-            agentLoop.session.setWorkspaceContext(app.workspaceManager.getProjectStructuralMap())
+            val map = app.workspaceManager.getProjectStructuralMap()
+            agentLoop.session.setWorkspaceContext(map)
+            // Log the repo identity the model is actually given, so a "it doesn't know my
+            // repo" report can be diagnosed straight from logcat.
+            android.util.Log.i("Workspace", "context -> " + map.lineSequence().take(6).joinToString(" | "))
             agentLoop.setLinkedWorkspace(project.rootPath.substringAfterLast("/"))
         }
     }
@@ -377,6 +381,8 @@ private fun MainAppScaffold(
                 thinkingText = agentState.thinkingText,
                 engineReady = engineState is LlamaEngine.EngineState.Ready,
                 engineLoading = engineState is LlamaEngine.EngineState.Loading,
+                engineError = (engineState as? LlamaEngine.EngineState.Error)?.message,
+                modelDownloaded = agentLoop.engine.isModelPresent(),
                 sessionName = agentState.sessionName,
                 linkedWorkspace = agentState.linkedWorkspace,
                 savedWorkspaces = app.workspaceManager.getSavedWorkspaces().map { it.name },

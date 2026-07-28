@@ -144,8 +144,13 @@ class AgentLoop(
             withContext(Dispatchers.IO) {
                 // Refresh the workspace/repo description before the model sees the turn.
                 workspaceContextProvider?.let { provider ->
-                    runCatching { session.setWorkspaceContext(provider()) }
-                        .onFailure { Log.w(TAG, "workspace context refresh failed", it) }
+                    runCatching {
+                        val ctx = provider()
+                        session.setWorkspaceContext(ctx)
+                        // One line so a "it doesn't know my repo" report is diagnosable from
+                        // logcat without guessing what the model was actually told.
+                        Log.i(TAG, "workspace context: ${ctx.lineSequence().take(5).joinToString(" | ")}")
+                    }.onFailure { Log.w(TAG, "workspace context refresh failed", it) }
                 }
                 session.addUserMessage(userText, mediaPaths)
 

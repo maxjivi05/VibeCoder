@@ -213,20 +213,9 @@ class WorkspaceManager(
         return openRepo(File(candidate.rootPath))
     }
 
-    /** Current branch name from .git/HEAD, or "" when not a git repo / detached. */
-    fun getGitBranchForWorkspace(rootPath: String): String = try {
-        val head = File(File(rootPath, ".git"), "HEAD")
-        if (!head.exists()) "" else {
-            val text = head.readText().trim()
-            if (text.startsWith("ref:")) text.substringAfterLast('/') else "(detached ${text.take(8)})"
-        }
-    } catch (_: Exception) { "" }
+    fun getGitBranchForWorkspace(rootPath: String): String = GitInfo.branchOf(rootPath)
 
-    /** "owner/repo" parsed out of an https or ssh GitHub remote, or "" if it isn't one. */
-    fun getRepoSlug(remote: String): String = try {
-        Regex("""[:/]([\w.-]+)/([\w.-]+?)(?:\.git)?/?$""").find(remote.trim())
-            ?.let { "${it.groupValues[1]}/${it.groupValues[2]}" } ?: ""
-    } catch (_: Exception) { "" }
+    fun getRepoSlug(remote: String): String = GitInfo.slugOf(remote)
 
     /**
      * The workspace description injected into the model's system prompt.
@@ -307,17 +296,7 @@ class WorkspaceManager(
 
     fun getGitAutomation(): GitAutomation = gitAutomation
 
-    fun getGitRemoteForWorkspace(rootPath: String): String {
-        try {
-            val gitDir = File(rootPath, ".git")
-            if (!gitDir.exists()) return ""
-            val configFile = File(gitDir, "config")
-            if (!configFile.exists()) return ""
-            val text = configFile.readText()
-            val remoteMatch = Regex("""\[remote "origin"][\s\S]*?url\s*=\s*(.+)""").find(text)
-            return remoteMatch?.groupValues?.getOrNull(1)?.trim() ?: ""
-        } catch (_: Exception) { return "" }
-    }
+    fun getGitRemoteForWorkspace(rootPath: String): String = GitInfo.remoteOf(rootPath)
 
     suspend fun cloneGitHubRepo(repoUrl: String): Result<WorkspaceProject> = withContext(Dispatchers.IO) {
         _state.value = _state.value.copy(isIndexing = true, lastError = null)
