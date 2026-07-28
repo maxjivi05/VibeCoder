@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">VibeCoder</string>
+    <string name="app_description">On-Device AI Coding Agent</string>
+    <string name="chat_hint">Type your coding prompt...</string>
+    <string name="voice_hint">Speak your coding prompt</string>
+    <string name="permission_title">File Access Required</string>
+    <string name="permission_description">VibeCoder needs access to files to edit your code.</string>
+    <string name="accept_tier">Accept — Full Storage Access</string>
+    <string name="auto_tier">Auto — Shizuku / Root</string>
+    <string name="bypass_tier">Bypass — Sandbox Mode</string>
+</resources>

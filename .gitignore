@@ -1,0 +1,22 @@
+# Gradle / Android build output
+build/
+.gradle/
+.kotlin/
+app/.cxx/
+*.apk
+*.aab
+*.ap_
+*.dex
+local.properties
+
+# IDE
+.idea/
+*.iml
+.DS_Store
+
+# Signing material — never commit
+*.jks
+*.keystore
+*.p12
+*.pem
+keystore.properties

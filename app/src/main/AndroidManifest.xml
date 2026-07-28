@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- ============================================================ -->
+    <!-- Core Permissions                                              -->
+    <!-- ============================================================ -->
+
+    <!-- All Files Access (API 30+) — primary file management tier -->
+    <uses-permission
+        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
+
+    <!-- Internet for git clone and web research -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- Record audio for native Gemma 4 voice mode -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
+    <!-- Wake lock for long inference -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <!-- Foreground services -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+
+    <!-- Post notifications for long-running agent tasks -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- Shizuku for auto-grant permissions (root/system_api) -->
+    <uses-permission android:name="dev.rikka.shizuku.api.REQUEST_PERMISSION" />
+
+    <!-- ============================================================ -->
+    <!-- Application                                                   -->
+    <!-- ============================================================ -->
+
+    <application
+        android:name=".MainApplication"
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="false"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:label="@string/app_name"
+        android:requestLegacyExternalStorage="true"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.CodingAssistant"
+        android:largeHeap="true"
+        android:hardwareAccelerated="true"
+        tools:targetApi="37">
+
+        <!-- Main Activity -->
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize">
+
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Shizuku provider for auto-permission -->
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:enabled="true"
+            android:exported="true"
+            android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+
+        <!-- Foreground service for voice capture -->
+        <service
+            android:name=".voice.AudioCaptureService"
+            android:foregroundServiceType="microphone"
+            android:exported="false" />
+
+        <!-- Foreground service for model download -->
+        <service
+            android:name=".downloader.ModelDownloadService"
+            android:foregroundServiceType="dataSync"
+            android:exported="false" />
+
+        <!-- FastRPC client for the Hexagon NPU (public vendor lib on Snapdragon). -->
+        <uses-native-library android:name="libcdsprpc.so" android:required="false" />
+
+    </application>
+
+</manifest>
