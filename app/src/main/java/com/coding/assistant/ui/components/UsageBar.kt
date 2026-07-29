@@ -18,7 +18,6 @@ import androidx.compose.ui.unit.dp
 import com.coding.assistant.monitor.ResourceMonitor
 import com.coding.assistant.ui.theme.*
 
-/** Compact NPU / CPU / GPU usage strip shown at the very top of the chat screen. */
 @Composable
 fun UsageBar(
     usage: ResourceMonitor.Usage,

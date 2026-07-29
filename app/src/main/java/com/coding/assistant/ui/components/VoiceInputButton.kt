@@ -80,7 +80,6 @@ fun VoiceInputButton(
             contentAlignment = Alignment.Center,
             modifier = Modifier.size(56.dp),
         ) {
-            // Waveform visualization ring
             if (isRecording) {
                 Canvas(modifier = Modifier.size(56.dp)) {
                     val cx = size.width / 2
@@ -115,7 +114,6 @@ fun VoiceInputButton(
                 }
             }
 
-            // Button circle
             Box(
                 modifier = Modifier
                     .size(44.dp)

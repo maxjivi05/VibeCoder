@@ -7,7 +7,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ContextCompressorTest {
-
     private val compressor = ContextCompressor()
 
     private fun history(turns: Int): List<ChatMessage> = buildList {
@@ -18,11 +17,6 @@ class ContextCompressorTest {
         }
     }
 
-    /**
-     * Regression: the summary was emitted as a SYSTEM message and the caller rebuilt the
-     * session turn by turn, skipping SYSTEM — so a full summarization generation ran and
-     * its output was silently discarded, leaving compression as plain truncation.
-     */
     @Test
     fun `summary survives compression`() {
         val prep = compressor.prepareCompression(history(10))
@@ -49,7 +43,6 @@ class ContextCompressorTest {
         assertTrue("compression must free tokens", result.tokenSavings > 0)
     }
 
-    /** An empty summary must be reported as lost detail, not silently pretended away. */
     @Test
     fun `failed summarization still evicts but says so`() {
         val prep = compressor.prepareCompression(history(10))
@@ -60,7 +53,6 @@ class ContextCompressorTest {
         assertTrue(notice.content.contains("no longer available"))
     }
 
-    /** Real per-message counts must be used, not a flat chars/4 guess. */
     @Test
     fun `token estimate uses recorded counts`() {
         val msgs = listOf(

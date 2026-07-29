@@ -20,13 +20,11 @@ data class ImportState(
 )
 
 class ModelManager(private val context: Context) {
-
     val modelsDir: File get() = File(context.filesDir, "models")
 
     private val _importState = MutableStateFlow(ImportState())
     val importState: StateFlow<ImportState> = _importState
 
-    // ---- Selected model (the one the engine loads) — persisted across launches ----
     private val prefs = context.getSharedPreferences("model_prefs", Context.MODE_PRIVATE)
     private val _selectedModel = MutableStateFlow(loadSelectedModel())
     val selectedModel: StateFlow<CatalogModel> = _selectedModel
@@ -36,7 +34,6 @@ class ModelManager(private val context: Context) {
         return ModelCatalog.models.firstOrNull { it.id == id } ?: ModelCatalog.defaultModel
     }
 
-    /** Persist [model] as the model the engine should load, and emit the change. */
     fun selectModel(model: CatalogModel) {
         prefs.edit().putString("selected_model_id", model.id).apply()
         _selectedModel.value = model
@@ -44,7 +41,6 @@ class ModelManager(private val context: Context) {
 
     fun currentSelected(): CatalogModel = _selectedModel.value
 
-    /** Absolute path where the selected model's GGUF lives (whether present or not). */
     fun selectedModelPath(): String = getModelFile(currentSelected().fileName).absolutePath
 
     fun isSelectedDownloaded(): Boolean = isModelDownloaded(currentSelected().fileName)
@@ -55,29 +51,18 @@ class ModelManager(private val context: Context) {
 
     fun getModelFile(fileName: String): File = File(modelsDir, fileName)
 
-    // ---- Multimodal projector (mmproj) — required for image/audio analysis ----
-
-    /** Path to a model's vision/audio projector next to its .gguf, or null if text-only. */
     fun mmprojPath(model: CatalogModel): String? =
         model.mmprojFile?.let { getModelFile(it).absolutePath }
 
-    /** True if [model] is multimodal but its projector file isn't downloaded (or is empty). */
     fun mmprojMissing(model: CatalogModel): Boolean {
-        val f = model.mmprojFile?.let { getModelFile(it) } ?: return false  // text-only
+        val f = model.mmprojFile?.let { getModelFile(it) } ?: return false
         return !(f.exists() && f.length() > 0)
     }
 
-    /**
-     * Guarantee a multimodal model's projector is present so image/audio analysis actually
-     * works (without it the model can't see attachments and would hallucinate a description).
-     * If [model] declares an mmproj that's missing, start a background download of it. No-op
-     * for text-only models or when the projector is already there. Returns true if a fetch
-     * was started. Safe to call repeatedly — the download service skips already-present files.
-     */
     fun ensureMmproj(model: CatalogModel): Boolean {
         val repo = model.mmprojRepo ?: return false
         val file = model.mmprojFile ?: return false
-        if (!isModelDownloaded(model.fileName)) return false  // wait for the base model first
+        if (!isModelDownloaded(model.fileName)) return false
         if (!mmprojMissing(model)) return false
         ModelDownloadService.startDownload(context, repo, file)
         return true
@@ -88,11 +73,6 @@ class ModelManager(private val context: Context) {
         return file.exists() && file.length() > 0
     }
 
-    /**
-     * Whether the model the engine is set to load is on disk, together with its projector
-     * if it has one. This used to answer for a hardcoded LiteRT-LM artifact the engine
-     * can't even open, so it was independent of what the user had actually selected.
-     */
     fun selectedModelReady(): Boolean {
         val m = _selectedModel.value
         if (!isModelDownloaded(m.fileName)) return false
@@ -107,7 +87,6 @@ class ModelManager(private val context: Context) {
         return if (file.exists()) file.delete() else false
     }
 
-    /** Delete every downloaded model file (any catalog artifact present on disk). */
     fun deleteAllModels(): Int =
         modelsDir.listFiles()?.count { it.isFile && it.delete() } ?: 0
 

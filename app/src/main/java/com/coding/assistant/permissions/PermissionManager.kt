@@ -11,7 +11,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 class PermissionManager(private val context: Context) {
-
     private val _status = MutableStateFlow(PermissionStatus())
     val status: StateFlow<PermissionStatus> = _status
 
@@ -23,7 +22,7 @@ class PermissionManager(private val context: Context) {
         val hasFullAccess = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             Environment.isExternalStorageManager()
         } else {
-            true // pre-R devices
+            true
         }
 
         val shizukuAvailable = try {
@@ -38,7 +37,7 @@ class PermissionManager(private val context: Context) {
             storageState = when {
                 hasFullAccess -> StoragePermissionState.GRANTED
                 shizukuAvailable -> StoragePermissionState.USING_SHIZUKU
-                hasRoot -> StoragePermissionState.DENIED // root not auto-used
+                hasRoot -> StoragePermissionState.DENIED
                 else -> StoragePermissionState.DENIED
             },
             shizukuAvailable = shizukuAvailable,
@@ -76,10 +75,8 @@ class PermissionManager(private val context: Context) {
                 return false
             }
 
-            // Request Shizuku permission
             Shizuku.requestPermission(0)
 
-            // If Shizuku is granted, use it to run pm grant
             if (Shizuku.checkSelfPermission() == 0) {
                 val cmd = "pm grant ${context.packageName} android.permission.MANAGE_EXTERNAL_STORAGE"
                 try {

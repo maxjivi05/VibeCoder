@@ -6,18 +6,12 @@ import kotlinx.coroutines.flow.StateFlow
 import java.io.File
 import java.util.concurrent.TimeUnit
 
-/**
- * Pure-Kotlin shell that handles command parsing, built-ins, pipes, redirects,
- * and external command execution — no dependency on /system/bin/sh.
- */
 class SimpleShell(private val context: Context?) {
-
     data class ShellResult(
         val exitCode: Int,
         val output: String,
     )
 
-    /** One entry in the observable shell activity log (for the Shell view). */
     data class ShellLogEntry(
         val cwd: String,
         val command: String,
@@ -27,7 +21,6 @@ class SimpleShell(private val context: Context?) {
         val sessionId: String,
     )
 
-    /** The chat session these commands belong to, so the Shell view can scope to it. */
     @Volatile
     var sessionTag: String = ""
 
@@ -38,17 +31,14 @@ class SimpleShell(private val context: Context?) {
     var busyBox: BusyBoxManager? = null
 
     private val _log = MutableStateFlow<List<ShellLogEntry>>(emptyList())
-    /** Observable log of every command the agent/session ran through this shell. */
     val log: StateFlow<List<ShellLogEntry>> = _log
     private var logSeq = 0L
 
-    // Live child processes, so we can terminate them when the user clears the shell.
     private val runningProcesses = java.util.Collections.synchronizedSet(mutableSetOf<Process>())
 
     private fun track(p: Process) { runningProcesses.add(p) }
     private fun untrack(p: Process) { runningProcesses.remove(p) }
 
-    /** Terminate any shell commands currently executing. */
     fun killRunning() {
         val snapshot = synchronized(runningProcesses) { runningProcesses.toList() }
         for (p in snapshot) runCatching { p.destroyForcibly() }
@@ -68,7 +58,6 @@ class SimpleShell(private val context: Context?) {
         _log.value = (_log.value + entry).takeLast(400)
     }
 
-    /** Clear the shell log — a specific session's entries, or all when null. */
     fun clearLog(sessionId: String? = null) {
         _log.value = if (sessionId == null) emptyList()
         else _log.value.filterNot { it.sessionId == sessionId }
@@ -85,10 +74,6 @@ class SimpleShell(private val context: Context?) {
     fun getWorkingDir(): String = currentDir.absolutePath
 
     fun execute(commandLine: String, timeoutSeconds: Long = 30L): ShellResult {
-        // Support command sequencing (&&, ||, ;) so build commands work:
-        //   gcc a.c -o a && ./a        make && ./run || echo failed
-        // Each segment is a pipeline (executeInternal handles | and redirects). We must
-        // split sequence operators FIRST so "||" isn't mis-split by the pipe splitter.
         val segments = splitSequence(commandLine.trim())
         if (segments.isEmpty()) {
             record(commandLine.trim(), "", 0)
@@ -100,7 +85,7 @@ class SimpleShell(private val context: Context?) {
             val shouldRun = when (connector) {
                 "&&" -> lastExit == 0
                 "||" -> lastExit != 0
-                else -> true            // first segment, or ";"
+                else -> true
             }
             if (!shouldRun) continue
             val r = executeInternal(segment, timeoutSeconds)
@@ -112,10 +97,6 @@ class SimpleShell(private val context: Context?) {
         return result
     }
 
-    /**
-     * Split a command line into segments on top-level &&, ||, ; (respecting quotes).
-     * Returns (connector-before-segment, segment); connector is "" for the first.
-     */
     private fun splitSequence(input: String): List<Pair<String, String>> {
         val segs = mutableListOf<Pair<String, String>>()
         val cur = StringBuilder()
@@ -157,7 +138,6 @@ class SimpleShell(private val context: Context?) {
         var exitCode = 0
 
         try {
-            // Split on pipes (handle quoting)
             val pipeline = splitPipeline(trimmed)
             var lastOutput: String? = null
 
@@ -175,11 +155,8 @@ class SimpleShell(private val context: Context?) {
                     continue
                 }
 
-                // External command
                 val cmdName = parts[0]
 
-                // Lazily provision BusyBox if the agent invokes a known applet before
-                // it has been installed (e.g. `sed`, `awk`, `tar`, `wget`).
                 busyBox?.let { bb ->
                     if (!bb.isInstalled && bb.isKnownApplet(cmdName)) {
                         kotlinx.coroutines.runBlocking { bb.ensureInstalled() }
@@ -189,29 +166,19 @@ class SimpleShell(private val context: Context?) {
                 val program = resolveProgram(cmdName)
                 val args: Array<String>
 
-                // If resolved to busybox binary and cmd is an applet, run `busybox <cmd> <args>`
                 if (busyBox?.isBusyboxApplet(cmdName) == true && program == busyBox!!.busyboxBinary.absolutePath) {
                     args = arrayOf(cmdName, *parts.drop(1).toTypedArray())
                 } else if ((cmdName == "tcc" || program.endsWith("/tcc")) && busyBox != null) {
-                    // Auto-inject TCC's runtime + header paths so `tcc -run file.c` compiles
-                    // and runs in-process (the only working on-device C compiler here).
                     args = arrayOf(*busyBox!!.tccFlags().toTypedArray(), *parts.drop(1).toTypedArray())
                 } else {
                     args = parts.drop(1).toTypedArray()
                 }
 
-                // Scripts on shared storage (/sdcard) can't be execve'd directly — that
-                // filesystem is mounted noexec, so `./build.sh` fails with EACCES (error=13)
-                // regardless of the +x bit. Run the script THROUGH its interpreter instead
-                // (the interpreter is exec'd from an exec-OK path and reads the script as
-                // data). Honors the #! shebang; falls back to sh for a bare .sh file.
                 val interp = scriptInterpreter(program)
                 val execProgram = interp?.firstOrNull() ?: program
                 val execArgs = if (interp != null)
                     arrayOf(*interp.drop(1).toTypedArray(), program, *args) else args
 
-                // On hardened devices exec from app-writable storage may be blocked by
-                // SELinux; route our own downloaded binaries through the dynamic linker.
                 val argv = execArgv(execProgram, execArgs)
 
                 val managed = busyBox?.ownsManagedPath(execProgram) == true
@@ -228,7 +195,6 @@ class SimpleShell(private val context: Context?) {
                     }
                     .also { pb ->
                         if (lastOutput != null && i > 0) {
-                            // Pipe input from previous command's output
                         }
                     }
                     .let { pb ->
@@ -241,7 +207,6 @@ class SimpleShell(private val context: Context?) {
                     .start()
                 track(process)
 
-                // Pipe stdin from previous output
                 if (lastOutput != null && i > 0) {
                     process.outputStream.write(lastOutput.toByteArray(Charsets.UTF_8))
                     process.outputStream.close()
@@ -267,7 +232,6 @@ class SimpleShell(private val context: Context?) {
                 if (exitCode != 0 && !isLast) break
             }
 
-            // Handle final redirect to file
             val lastPipe = pipeline.lastOrNull()?.let { parseRedirects(it) }
             if (lastPipe != null && (lastPipe.first == ">" || lastPipe.first == ">>") && lastPipe.second != null) {
                 val targetFile = File(resolvePath(lastPipe.second!!))
@@ -281,10 +245,6 @@ class SimpleShell(private val context: Context?) {
             return ShellResult(1, "Error: ${e.message}")
         }
     }
-
-    // ==================================================================
-    // BUILT-IN COMMANDS
-    // ==================================================================
 
     private fun tryBuiltin(parts: List<String>): String? {
         return when (parts[0]) {
@@ -300,7 +260,6 @@ class SimpleShell(private val context: Context?) {
             "echo" -> parts.drop(1).joinToString(" ") + "\n"
             "exit" -> ""
             "ls" -> {
-                // Parse flags (support -l, -a, -F, and combined like -la); ignore others.
                 val flagChars = parts.drop(1).filter { it.startsWith("-") && it != "-" }
                     .joinToString("") { it.removePrefix("-") }
                 val showAll = 'a' in flagChars
@@ -362,7 +321,6 @@ class SimpleShell(private val context: Context?) {
                 val target = parts.drop(1).firstOrNull { !it.startsWith("-") } ?: return ""
                 val file = File(resolvePath(target))
                 if (!file.exists()) return "cat: $target: No such file"
-                // Bounded read so `cat hugefile` can't OOM the app.
                 val cap = 512 * 1024
                 val bytes = file.inputStream().use { input ->
                     val out = java.io.ByteArrayOutputStream()
@@ -379,7 +337,6 @@ class SimpleShell(private val context: Context?) {
                 if (file.length() > cap) "$text\n... (truncated at ${cap / 1024} KB)\n" else "$text\n"
             }
             "chmod" -> {
-                // On Android without root, chmod is limited. Try using File.setExecutable/Readable/Writable.
                 val modeStr = parts.getOrNull(1) ?: return "chmod: missing mode"
                 val target = parts.getOrNull(2) ?: return "chmod: missing file operand"
                 val file = File(resolvePath(target))
@@ -468,9 +425,6 @@ class SimpleShell(private val context: Context?) {
                 "$resolved\n"
             }
             "env", "printenv" -> {
-                // Show the environment a spawned process ACTUALLY gets (Termux prefix env +
-                // PATH + overrides), not the app's own process env — otherwise this misleads
-                // (e.g. hides the $PREFIX/$HOME/$PATH that installed tools rely on).
                 effectiveEnv().entries.joinToString("\n") { "${it.key}=${it.value}" } + "\n"
             }
             "whoami" -> "shell\n"
@@ -480,13 +434,8 @@ class SimpleShell(private val context: Context?) {
         }
     }
 
-    // ==================================================================
-    // PACKAGE MANAGER (pkg / apt / apt-get)
-    // ==================================================================
-
     private fun runPkg(parts: List<String>): String {
         val bb = busyBox ?: return "pkg: package backend not available\n"
-        // Ignore common flags like -y/--yes/-q and pick the first real subcommand + operand.
         val words = parts.drop(1).filter { !it.startsWith("-") }
         val subcommand = words.getOrNull(0)?.lowercase()
             ?: return "Usage: pkg [install|remove|list|search|info|update] [package]\n"
@@ -540,17 +489,12 @@ class SimpleShell(private val context: Context?) {
                 "$pkg ($state)\n  $desc\n"
             }
             "update", "upgrade" -> {
-                // Built-in repo — "update" just ensures busybox is provisioned.
                 kotlinx.coroutines.runBlocking { bb.ensureInstalled() } +
                     "\nPackage repository is built-in; use 'pkg list-all' to see everything available.\n"
             }
             else -> "Unknown subcommand: $subcommand. Usage: pkg [install|remove|list|search|info|update] [package]\n"
         }
     }
-
-    // ==================================================================
-    // PARSING
-    // ==================================================================
 
     private fun splitPipeline(input: String): List<String> {
         val parts = mutableListOf<String>()
@@ -579,7 +523,6 @@ class SimpleShell(private val context: Context?) {
     }
 
     private fun parseRedirects(input: String): Triple<String, String?, String> {
-        // Returns (operator, targetFile, cleanedCommand)
         val stdout = StringBuilder()
         var redirectOp = ""
         var redirectTarget: String? = null
@@ -599,11 +542,9 @@ class SimpleShell(private val context: Context?) {
                         redirectOp = op
                         redirectTarget = input.substring(i + skip).trim()
                             .replaceFirst(Regex("[12]>&\\d+|&\\d+"), "").trim()
-                        // Find the start of redirection target
                         var j = i + skip
                         while (j < input.length && input[j].isWhitespace()) j++
                         redirectTarget = input.substring(j).trim()
-                        // Remove anything after the redirect target that looks like another redirect or command
                         redirectTarget = redirectTarget.split(Regex("\\s+")).firstOrNull()
                             ?.takeIf { it.isNotBlank() }
                         break
@@ -655,7 +596,7 @@ class SimpleShell(private val context: Context?) {
     private fun String.normalizePath(): String {
         val parts = this.split("/").fold(mutableListOf<String>()) { acc, p ->
             when (p) {
-                ".", "" -> { /* skip */ }
+                ".", "" -> {  }
                 ".." -> if (acc.isNotEmpty()) acc.removeAt(acc.lastIndex)
                 else -> acc.add(p)
             }
@@ -664,33 +605,15 @@ class SimpleShell(private val context: Context?) {
         return "/" + parts.joinToString("/")
     }
 
-    /**
-     * Build the argv for exec. Binaries we downloaded into the app's private bin dir
-     * are launched through the system dynamic linker, which is the reliable way to
-     * run a PIE executable from app-writable storage on modern (SELinux-enforcing)
-     * Android. System binaries are exec'd directly.
-     */
-    /**
-     * The environment a spawned process actually receives: the app's env + the Termux prefix
-     * env (PREFIX, HOME, TMPDIR, LD_LIBRARY_PATH, GIT and SSL vars) + the managed bin dirs
-     * prepended to PATH + user overrides. Single source of truth so the `env` builtin and real
-     * execs agree.
-     */
     private fun effectiveEnv(managed: Boolean = false): Map<String, String> {
         val env = HashMap(System.getenv())
-        // Termux binaries need PREFIX/LD_LIBRARY_PATH etc. to find their libs.
         busyBox?.getExecEnv()?.let { env.putAll(it) }
-        // Prepend our managed bin dirs so installed `node`, `python`, `git`, clang, applets win.
         busyBox?.getBinPaths()?.let { paths ->
             if (paths.isNotEmpty()) {
                 val existing = env["PATH"] ?: "/system/bin:/system/xbin:/vendor/bin"
                 env["PATH"] = (paths + existing).joinToString(":")
             }
         }
-        // NOTE: we deliberately do NOT set the termux-exec LD_PRELOAD shim anymore. At
-        // targetSdk 28 the process can execve app-storage binaries and their children directly
-        // (untrusted_app_27 domain), so the shim is unnecessary — and worse, loading it made
-        // clang/others re-exec through a broken [launcher] path and fail with exit 127.
         env.putAll(envOverrides)
         return env
     }
@@ -708,17 +631,11 @@ class SimpleShell(private val context: Context?) {
         if (dir.isDirectory) currentDir = dir.canonicalFile
     }
 
-    /** True if [command] resolves to a real executable (installed package/applet/system). */
     fun isCommandAvailable(command: String): Boolean {
         val resolved = resolveProgram(command)
         return resolved != command && File(resolved).exists()
     }
 
-    /**
-     * Run a program by argv (no shell parsing), resolving it from managed bin dirs and
-     * launching Termux binaries through the linker with the right environment. Used by
-     * workspace/git operations that must not depend on the system PATH.
-     */
     fun exec(
         argv: List<String>,
         workingDir: File? = null,
@@ -728,7 +645,6 @@ class SimpleShell(private val context: Context?) {
         if (argv.isEmpty()) return ShellResult(0, "")
         val cmdName = argv[0]
 
-        // Lazily provision BusyBox if a known applet is invoked before install.
         busyBox?.let { bb ->
             if (!bb.isInstalled && bb.isKnownApplet(cmdName)) {
                 kotlinx.coroutines.runBlocking { bb.ensureInstalled() }
@@ -771,24 +687,9 @@ class SimpleShell(private val context: Context?) {
     }
 
     private fun execArgv(program: String, args: Array<String>): List<String> {
-        // With targetSdk 27 (untrusted_app_27 domain) the process has execute_no_trans on
-        // app_data_file, so binaries — and the children they spawn — execve directly from app
-        // storage. So we run them straight, WITHOUT the old `/system/bin/linker64 <prog>`
-        // wrapper: that wrapper made /proc/self/exe and argv[0] point at the linker, which
-        // breaks self-locating toolchains (clang finding cc1, git finding its helpers). Termux
-        // binaries here carry PT_INTERP=/system/bin/linker64, so a direct exec loads correctly
-        // via LD_LIBRARY_PATH (set in applyExecEnv).
         return listOf(execReady(program), *args)
     }
 
-    /**
-     * Shared storage (/sdcard, /storage/emulated) is mounted noexec, so a binary the user
-     * built INTO their workspace there can't be execve'd. If [program] is such a binary, copy
-     * it into app-private storage (exec-OK) and return that path so it runs transparently;
-     * otherwise return it unchanged. Cached by source path+mtime+size so repeat runs are cheap.
-     * (Scripts on /sdcard are already handled by [scriptInterpreter], which runs them through an
-     * interpreter rather than exec'ing the file, so they never reach here.)
-     */
     private fun execReady(program: String): String {
         val onSharedStorage = program.startsWith("/storage/") ||
             program.startsWith("/sdcard/") || program.startsWith("/mnt/")
@@ -804,15 +705,6 @@ class SimpleShell(private val context: Context?) {
         }.getOrDefault(program)
     }
 
-    /**
-     * If [program] is a script that can't be run by direct execve (it lives on noexec
-     * shared storage, or lacks +x), return the interpreter argv to run it THROUGH —
-     * e.g. `["/…/bash"]` or `["/…/busybox", "sh"]` — else null. The interpreter reads the
-     * script as ordinary data, so the noexec restriction on the script file never applies.
-     * Honors the `#!` shebang (including `/usr/bin/env <interp>`); falls back to `sh` for a
-     * bare `.sh`/`.bash` file. Only inspected for path-like / .sh targets so bare-name ELF
-     * commands (ls, node, …) aren't needlessly read.
-     */
     private fun scriptInterpreter(program: String): List<String>? {
         val looksLikeScript = program.contains("/") ||
             program.endsWith(".sh") || program.endsWith(".bash")
@@ -835,7 +727,7 @@ class SimpleShell(private val context: Context?) {
                 val toks = firstLine.removePrefix("#!").trim()
                     .split(Regex("\\s+")).filter { it.isNotEmpty() }
                 if (toks.isEmpty()) return null
-                var name = File(toks[0]).name        // /usr/bin/python3 -> python3
+                var name = File(toks[0]).name
                 var rest = toks.drop(1)
                 if (name == "env" && rest.isNotEmpty()) { name = rest.first(); rest = rest.drop(1) }
                 interpName = name; interpArgs = rest
@@ -843,16 +735,13 @@ class SimpleShell(private val context: Context?) {
             program.endsWith(".sh") || program.endsWith(".bash") -> {
                 interpName = "sh"; interpArgs = emptyList()
             }
-            else -> return null   // path-like but not a shebang script (e.g. an ELF binary)
+            else -> return null
         }
 
-        // Resolve the interpreter to something runnable; if it's missing (e.g. bash not
-        // installed) fall back to a POSIX shell so the script still runs.
         var path = resolveProgram(interpName)
         val runnable = File(path).exists() || busyBox?.isBusyboxApplet(interpName) == true
         if (!runnable) { interpName = "sh"; path = resolveProgram("sh") }
 
-        // BusyBox applets must be dispatched as `busybox <applet>`.
         return if (busyBox?.isBusyboxApplet(interpName) == true &&
             path == busyBox?.busyboxBinary?.absolutePath) {
             listOf(path, interpName) + interpArgs
@@ -861,12 +750,11 @@ class SimpleShell(private val context: Context?) {
         }
     }
 
-    /** POSIX single-quote a shell word so it passes through /system/bin/sh -c verbatim. */
     private fun shQuote(s: String): String = "'" + s.replace("'", "'\\''") + "'"
 
     private fun systemLinker(): String? {
         val is64 = android.os.Build.SUPPORTED_ABIS.firstOrNull()?.let {
-            it.contains("64") // arm64-v8a, x86_64
+            it.contains("64")
         } ?: true
         val candidates = if (is64) {
             listOf("/system/bin/linker64", "/system/bin/linker")
@@ -876,7 +764,6 @@ class SimpleShell(private val context: Context?) {
         return candidates.firstOrNull { File(it).exists() }
     }
 
-    /** Format one directory entry for `ls`, honoring -l (long) and -F (classify). */
     private fun formatLsEntry(f: File, longFmt: Boolean, classify: Boolean): String {
         val suffix = when {
             !classify -> ""
@@ -900,9 +787,7 @@ class SimpleShell(private val context: Context?) {
         if (name.contains("/")) return name
 
         val candidates = mutableListOf<String>()
-        // 1. Real installed packages first (Termux $PREFIX/bin: node, python, coreutils…)
         busyBox?.getBinPaths()?.forEach { path -> candidates.add("$path/$name") }
-        // 2. System toolbox
         candidates.add("/system/bin/$name")
         candidates.add("/system/xbin/$name")
         candidates.add("/vendor/bin/$name")
@@ -911,7 +796,6 @@ class SimpleShell(private val context: Context?) {
             if (File(c).exists()) return c
         }
 
-        // 3. Last resort: dispatch as a BusyBox applet (single binary, no symlink needed)
         if (busyBox?.isBusyboxApplet(name) == true) {
             return busyBox!!.busyboxBinary.absolutePath
         }

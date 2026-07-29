@@ -22,15 +22,10 @@ import java.net.URL
 import java.security.MessageDigest
 
 class ModelDownloadService : Service() {
-
     companion object {
         private const val CHANNEL_ID = "model_download"
         private const val NOTIFICATION_ID = 2001
 
-        // Default download — derived from the catalog so it can't drift out of sync with
-        // what the engine can load. This used to hardcode the LiteRT-LM build of Gemma 4,
-        // which meant the no-argument download path fetched 3.66 GB of a format llama.cpp
-        // cannot open, and the model then failed to load with no explanation.
         private val MODELS: List<ModelArtifact>
             get() = ModelCatalog.defaultModel.let { m ->
                 buildList {
@@ -39,12 +34,10 @@ class ModelDownloadService : Service() {
                             name = m.name,
                             fileName = m.fileName,
                             url = "https://huggingface.co/${m.hfRepo}/resolve/main/${m.fileName}",
-                            sha256 = "", // TODO: fetch from Hugging Face API
+                            sha256 = "",
                             sizeBytes = m.fileSizeBytes,
                         )
                     )
-                    // Multimodal models are useless without their projector sitting next to
-                    // the .gguf — pull it in the same pass.
                     if (m.mmprojRepo != null && m.mmprojFile != null) {
                         add(
                             ModelArtifact(
@@ -97,9 +90,9 @@ class ModelDownloadService : Service() {
 
     data class DownloadState(
         val isDownloading: Boolean = false,
-        val overallProgress: Float = 0f,        // 0..1
+        val overallProgress: Float = 0f,
         val currentFile: String = "",
-        val fileProgress: Float = 0f,            // 0..1
+        val fileProgress: Float = 0f,
         val bytesDownloaded: Long = 0,
         val totalBytes: Long = MODELS.sumOf { it.sizeBytes },
         val statusText: String = "Waiting to start",
@@ -127,9 +120,6 @@ class ModelDownloadService : Service() {
         if (customRepo != null && customFile != null) {
             scope.launch {
                 downloadCustomModel(customRepo, customFile)
-                // Multimodal models need their vision/audio projector next to the .gguf,
-                // or image/audio silently falls back to text (and the model hallucinates a
-                // description). Best-effort: don't fail the model if the mmproj is missing.
                 if (mmprojRepo != null && mmprojFile != null &&
                     !File(modelsDir, mmprojFile).exists()) {
                     runCatching { downloadCustomModel(mmprojRepo, mmprojFile) }
@@ -157,7 +147,6 @@ class ModelDownloadService : Service() {
             val targetFile = File(modelsDir, artifact.fileName)
             val partFile = File(modelsDir, "${artifact.fileName}.part")
 
-            // Verify existing file
             if (targetFile.exists() && verifySha256(targetFile, artifact.sha256)) {
                 totalDownloaded += targetFile.length()
                 _downloadState.value = _downloadState.value.copy(
@@ -169,7 +158,6 @@ class ModelDownloadService : Service() {
                 continue
             }
 
-            // Chunked download with resume
             try {
                 downloadWithResume(
                     artifact = artifact,
@@ -206,7 +194,6 @@ class ModelDownloadService : Service() {
 
         updateNotification(MODELS.size, MODELS.size, totalBytes, totalDownloaded)
 
-        // Stop after short delay so the UI shows completed state
         delay(2000)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -296,7 +283,6 @@ class ModelDownloadService : Service() {
             )
 
             if (!verifySha256(partFile, "")) {
-                // SHA-256 skipped (blank), rename directly
             }
 
             partFile.renameTo(targetFile)
@@ -335,7 +321,6 @@ class ModelDownloadService : Service() {
     ) {
         var offset = if (partFile.exists()) partFile.length() else 0L
 
-        // Open connection with Range header for resumption
         val url = URL(artifact.url)
         var connection = url.openConnection() as HttpURLConnection
         connection.setRequestProperty("Range", "bytes=$offset-")
@@ -346,9 +331,7 @@ class ModelDownloadService : Service() {
         val contentLength = connection.contentLengthLong
         val code = connection.responseCode
 
-        // Handle server not supporting Range
         if (code == HttpURLConnection.HTTP_OK && offset > 0) {
-            // Server ignored range — restart
             connection.disconnect()
             offset = 0
             partFile.delete()
@@ -368,7 +351,7 @@ class ModelDownloadService : Service() {
         val raf = RandomAccessFile(partFile, "rw")
         raf.seek(offset)
 
-        val buffer = ByteArray(256 * 1024) // 256 KB chunks
+        val buffer = ByteArray(256 * 1024)
         var bytesInThisFile = offset
         var lastNotificationUpdate = 0L
         var bytesRead: Int
@@ -386,7 +369,6 @@ class ModelDownloadService : Service() {
                     else 0f,
                 )
 
-                // Throttle notification updates to every 500ms
                 val now = System.currentTimeMillis()
                 if (now - lastNotificationUpdate > 500) {
                     updateNotification(index, totalCount, totalBytesAll.toLong(), bytesInThisFile)
@@ -399,7 +381,6 @@ class ModelDownloadService : Service() {
             connection.disconnect()
         }
 
-        // SHA-256 verification
         _downloadState.value = _downloadState.value.copy(
             statusText = "Verifying ${artifact.name}...",
         )
@@ -409,7 +390,6 @@ class ModelDownloadService : Service() {
             throw SecurityException("SHA-256 mismatch for ${artifact.name}")
         }
 
-        // Atomic rename: .part → final filename
         partFile.renameTo(targetFile)
 
         _downloadState.value = _downloadState.value.copy(
@@ -420,7 +400,6 @@ class ModelDownloadService : Service() {
 
     private fun verifySha256(file: File, expected: String): Boolean {
         if (!file.exists()) return false
-        // Skip verification when SHA is not yet populated
         if (expected.isBlank()) {
             android.util.Log.w("ModelDownload", "SHA-256 verification skipped for ${file.name}")
             return true
@@ -441,9 +420,6 @@ class ModelDownloadService : Service() {
         }
     }
 
-    // -------------------------------------------------------------------
-    // Notification helpers
-    // -------------------------------------------------------------------
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(

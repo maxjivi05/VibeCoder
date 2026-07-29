@@ -12,7 +12,6 @@ class ReadFile : AgentTool {
     var safeFileHelper: SafeFileHelper = SafeFileHelper(null, null, null)
 
     private companion object {
-        // Hard ceiling (~256 KB) regardless of requested maxBytes.
         const val MAX_READ_BYTES = 262_144
     }
 
@@ -34,7 +33,6 @@ class ReadFile : AgentTool {
         try {
             val filePath = args["filePath"]?.toString()
                 ?: return@withContext ToolResult.Error("Missing required arg: filePath")
-            // Cap the read so a huge/binary file can't OOM the app or blow the context.
             val maxBytes = ((args["maxBytes"] as? Number)?.toInt() ?: 24_000).coerceIn(1, MAX_READ_BYTES)
 
             if (!safeFileHelper.exists(filePath)) {

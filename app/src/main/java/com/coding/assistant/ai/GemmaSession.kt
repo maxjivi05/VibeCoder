@@ -11,14 +11,8 @@ data class ChatMessage(
     val toolResult: String? = null,
     val tokenCount: Int = 0,
     val timestamp: Long = System.currentTimeMillis(),
-    // Shown in the chat transcript? Intermediate reasoning + tool I/O are hidden from
-    // chat (they live in the collapsible "thinking" view) but stay in the model context.
     val uiVisible: Boolean = true,
-    // Absolute file paths of attached media (image/audio) for this turn. Each one
-    // becomes a "<__media__>" marker in the prompt and is encoded by the mmproj.
     val mediaPaths: List<String> = emptyList(),
-    // Web resources referenced while producing this message — shown as clickable
-    // source buttons in the chat bubble.
     val sources: List<String> = emptyList(),
 )
 
@@ -39,12 +33,8 @@ data class GenerationStats(
 )
 
 object GemmaPromptFormat {
-    // Media placeholder recognized by llama.cpp's mtmd (mtmd_default_marker()).
-    // Each marker is replaced by the encoded image/audio tokens at tokenize time.
     const val MEDIA_MARKER = "<__media__>"
 
-    // Fallback format, used only when the GGUF ships no chat template llama.cpp can
-    // render. Real models are prompted with their own template — see [GemmaSession.buildPrompt].
     fun systemTag(content: String) = "<|system|>\n$content\n"
     fun userTag(content: String) = "<|user|>\n$content\n"
     fun assistantTag(content: String) = "<|assistant|>\n$content\n"
@@ -54,11 +44,8 @@ object GemmaPromptFormat {
 
 class GemmaSession(
     private val engine: PromptEngine,
-    /** The engine's real token capacity — prompts must never exceed this. */
     private val contextWindow: Int = 4096,
 ) {
-    // No single message may dominate the context: cap one message to ~1/3 of the
-    // window (token≈char/4), so system prompt + one big result always fits.
     private val maxMessageChars = ((contextWindow / 3) * 4).coerceIn(4_000, 12_000)
 
     private val _messages = mutableListOf<ChatMessage>()
@@ -69,7 +56,6 @@ class GemmaSession(
     val stats: StateFlow<GenerationStats> = _stats
 
     private companion object {
-        /** Fallback tool descriptions used until the ToolRegistry supplies real ones. */
         val DEFAULT_TOOLS_SECTION = """
   1. run_shell_command — Execute ANY shell command (pipes, redirects). Includes a real
      package manager 'pkg' (aliases apt/apt-get): a bundled BusyBox gives ~300 core
@@ -87,27 +73,18 @@ class GemmaSession(
         """.trimIndent()
     }
 
-    // Mutable pieces of the system prompt. The prompt is always (re)assembled from
-    // these via [buildSystemPrompt] so there is a single source of truth.
     private var toolDescriptions: String = DEFAULT_TOOLS_SECTION
     private var workspaceContext: String = ""
     private var githubNote: String = ""
-    // User's own persistent instructions (Settings → Custom Instructions), folded into
-    // the hidden system prompt so every turn honors them.
     private var userInstructions: String = ""
 
     private var systemPrompt: String = buildSystemPrompt()
 
     init {
-        // Guarantee the model always has its instructions from the very first turn,
-        // regardless of whether a workspace or GitHub token is configured.
         upsertSystemMessage()
     }
 
     private fun buildSystemPrompt(): String = buildString {
-        // Kept intentionally compact: everything above the workspace section is byte-for-byte
-        // identical every turn, so the native engine reuses its KV cache for it (prefix
-        // caching) and only re-prefills the changing tail. Say each rule once.
         appendLine("You are VibeCoder, an AI coding assistant with FULL SYSTEM ACCESS: real shell, file,")
         appendLine("and network tools. For anything needing the system (files, shell, network, git), call a")
         appendLine("tool and answer from its result — never say you lack access or information.")
@@ -199,8 +176,6 @@ class GemmaSession(
     }
 
     fun setWorkspaceContext(projectMap: String) {
-        // Skip identical updates: this is refreshed every turn, and rebuilding the system
-        // message needlessly would re-tokenize it for no gain.
         if (projectMap == workspaceContext) return
         workspaceContext = projectMap
         rebuild()
@@ -221,7 +196,6 @@ class GemmaSession(
         rebuild()
     }
 
-    /** Set the user's persistent custom instructions, folded into the system prompt. */
     fun setUserInstructions(text: String) {
         val t = text.trim()
         if (t == userInstructions) return
@@ -243,7 +217,6 @@ class GemmaSession(
     }
 
     fun addUserMessage(content: String, mediaPaths: List<String> = emptyList()) {
-        // Each attached image/audio contributes ~256-300 encoded tokens to the context.
         val tc = countTokens(content) + mediaPaths.size * 300
         _messages.add(ChatMessage(
             MessageRole.USER, content, tokenCount = tc, mediaPaths = mediaPaths,
@@ -251,23 +224,11 @@ class GemmaSession(
         emitState()
     }
 
-    /**
-     * Media attached to the CURRENT turn only — i.e. the most recent user message.
-     *
-     * Sending the whole conversation's media every turn meant one early screenshot forced
-     * a full CPU clip encode plus a complete KV re-prefill on every later turn, and any
-     * since-deleted temp file failed the whole generation. Older attachments stay in the
-     * transcript as text; the model keeps what it already said about them.
-     *
-     * Must align 1:1 with the [GemmaPromptFormat.MEDIA_MARKER]s emitted by [buildPrompt].
-     */
     fun collectMediaPaths(): List<String> =
         _messages.lastOrNull { it.role == MessageRole.USER }?.mediaPaths.orEmpty()
 
-    /** True when the newest user message carries an attachment (a "look and answer" turn). */
     fun currentTurnHasMedia(): Boolean = collectMediaPaths().isNotEmpty()
 
-    /** Index of the newest user message — the only turn whose media is actually sent. */
     private fun currentTurnIndex(): Int = _messages.indexOfLast { it.role == MessageRole.USER }
 
     fun addAssistantMessage(
@@ -276,8 +237,6 @@ class GemmaSession(
         sources: List<String> = emptyList(),
     ) {
         val tc = countTokens(content) + calls.size * 20
-        // A turn with tool calls is intermediate "thinking"; a plain reply is the final,
-        // user-facing message.
         _messages.add(ChatMessage(
             MessageRole.ASSISTANT, content, toolCalls = calls, tokenCount = tc,
             uiVisible = calls.isEmpty(), sources = sources,
@@ -286,7 +245,6 @@ class GemmaSession(
     }
 
     fun addToolResult(callId: String, result: String) {
-        // Cap any single tool result so one huge output can't blow the context.
         val capped = if (result.length > maxMessageChars) {
             result.take(maxMessageChars) + "\n...(result truncated to fit context)"
         } else result
@@ -297,41 +255,21 @@ class GemmaSession(
         emitState()
     }
 
-    /** Replace the whole history (used by context compression), preserving every field. */
     fun replaceHistory(messages: List<ChatMessage>) {
         _messages.clear()
         _messages.addAll(messages)
-        upsertSystemMessage()   // also emits
+        upsertSystemMessage()
     }
 
     fun getHistory(): List<ChatMessage> = _messages.toList()
 
-    /**
-     * Token count of the system prompt — the head the engine must never trim away.
-     * Recomputed live rather than read off the message: the stored count is whatever the
-     * estimator produced when the message was built, which is before the model (and its
-     * real tokenizer) has finished loading.
-     */
     fun systemTokenCount(): Int =
         _messages.firstOrNull { it.role == MessageRole.SYSTEM }?.let { countTokens(it.content) } ?: 0
 
-    /**
-     * Hard guarantee that the prompt fits the engine: drop the oldest non-system
-     * messages until the total is within [maxPromptTokens]. Without this the native
-     * engine has to trim mid-prompt, which costs the whole prefix cache.
-     *
-     * Drops are aligned to turn boundaries — after trimming, the oldest remaining
-     * non-system message is always a USER message, so the model never opens on an
-     * orphaned tool result or a half-finished assistant turn.
-     */
     fun ensureFitsContext(maxPromptTokens: Int) {
         var total = _messages.sumOf { it.tokenCount }
         if (total <= maxPromptTokens) return
 
-        // The newest user turn and everything after it is what the model is being asked to
-        // respond to — evicting it would leave a prompt with no question in it. If even that
-        // doesn't fit, hand it over anyway and let the engine's middle-trim be the last net.
-        // Held by identity, not index: indices shift as earlier messages are removed.
         val protectedMsg = _messages.lastOrNull { it.role == MessageRole.USER }
 
         var changed = false
@@ -342,8 +280,6 @@ class GemmaSession(
             _messages.removeAt(idx)
             changed = true
         }
-        // Re-align to a turn boundary: shed any leading TOOL/ASSISTANT leftovers so the
-        // conversation never opens on an orphaned tool result.
         while (true) {
             val idx = _messages.indexOfFirst { it.role != MessageRole.SYSTEM }
             if (idx == -1) break
@@ -367,15 +303,6 @@ class GemmaSession(
         return util
     }
 
-    /**
-     * Render the conversation for the engine.
-     *
-     * Prefers the GGUF's OWN chat template: the catalog spans Gemma (`<start_of_turn>`),
-     * Qwen (ChatML), Llama 3 (`<|start_header_id|>`), Phi and others, and prompting any of
-     * them in a format they were never trained on is the single biggest cause of ignored
-     * instructions and malformed tool calls. Falls back to the hand-rolled tags only when
-     * the model ships no template llama.cpp can render.
-     */
     fun buildPrompt(): String {
         val currentTurn = currentTurnIndex()
         val rendered = renderWithModelTemplate(currentTurn)
@@ -396,12 +323,6 @@ class GemmaSession(
         return sb.toString()
     }
 
-    /**
-     * Map the history onto the three roles every built-in template understands and hand it
-     * to llama.cpp. Tool results ride as user turns (no built-in renderer accepts a `tool`
-     * role), and consecutive same-role messages are merged so templates that assume strict
-     * user/assistant alternation still render correctly.
-     */
     private fun renderWithModelTemplate(currentTurn: Int): String? {
         if (!engine.hasChatTemplate) return null
         val roles = mutableListOf<String>()
@@ -430,10 +351,7 @@ class GemmaSession(
         return engine.applyChatTemplate(roles, contents)
     }
 
-    /** User text, prefixed with one media marker per attachment on the current turn. */
     private fun userContent(msg: ChatMessage, isCurrentTurn: Boolean): String {
-        // Only the current turn's media is actually sent to the encoder, so only it may
-        // emit markers — a stale marker with no matching bitmap fails tokenization.
         if (msg.mediaPaths.isEmpty()) return msg.content
         if (!isCurrentTurn) {
             return "[${msg.mediaPaths.size} attachment(s) from an earlier turn]\n${msg.content}"
@@ -442,13 +360,6 @@ class GemmaSession(
         return markers + msg.content
     }
 
-    /**
-     * Assistant turn text. The tool call is rendered ONCE, in the exact JSON form the
-     * system prompt asks for. Previously the raw reply (which still contained the call)
-     * was stored *and* a `<|tool_call|>` tag was appended, so the model saw its own call
-     * twice in two different syntaxes every turn — which is what taught it to emit the
-     * malformed hybrids the parser then had to salvage.
-     */
     private fun assistantContent(msg: ChatMessage): String {
         if (msg.toolCalls.isEmpty()) return msg.content
         val calls = msg.toolCalls.joinToString("\n") { call ->
@@ -464,13 +375,9 @@ class GemmaSession(
         upsertSystemMessage()
     }
 
-    /** Exact count from the model's vocab when a model is loaded; chars/4 otherwise. */
     fun countTokens(text: String): Int = engine.countTokens(text)
 
     private fun emitState() {
-        // The system prompt / tool instructions are always part of the model's
-        // context (see buildPrompt), but they must never be shown to the user in
-        // chat. Expose only conversational messages to the UI.
         _messagesState.value = _messages.filter { it.role != MessageRole.SYSTEM && it.uiVisible }
     }
 }

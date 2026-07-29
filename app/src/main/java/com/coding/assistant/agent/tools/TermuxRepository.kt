@@ -13,30 +13,13 @@ import java.io.InputStream
 import java.util.zip.GZIPInputStream
 import java.util.concurrent.TimeUnit
 
-/**
- * Installs real, runnable interpreters and tools (nodejs, python, git, clang, …)
- * from the Termux apt repository. Termux binaries are compiled against Android's
- * bionic libc, so — unlike generic Linux binaries — they can execute on-device
- * when launched through the dynamic linker with the package prefix on
- * LD_LIBRARY_PATH (see [SimpleShell.execArgv] / [getExecEnv]).
- *
- * A .deb is an `ar` archive containing data.tar.xz (termux-main's format); the ar,
- * tar and xz layers are all parsed in-process (pure-Java XZ), so the installer works
- * before any external tool exists.
- */
 class TermuxRepository(private val context: Context) {
-
-    // Only arm64-v8a is shipped (see abiFilters), so we only ever need aarch64.
     private val arch = "aarch64"
     private val repoBase = "https://packages.termux.dev/apt/termux-main"
 
     val prefix: File get() = File(context.filesDir, "usr")
     val binDir: File get() = File(prefix, "bin")
     val libDir: File get() = File(prefix, "lib")
-    // The app's native lib dir is the ONLY app-owned location Android lets us execute
-    // from (W^X blocks exec-mapping under filesDir). termux-exec is shipped in jniLibs so
-    // it lands here and can actually be LD_PRELOADed — the key to running child-spawning
-    // Termux binaries (clang→cc1/ld, make→gcc, git helpers) inside the app.
     private val nativeLibDir: File get() = File(context.applicationInfo.nativeLibraryDir)
     private val homeDir: File get() = File(context.filesDir, "home")
     private val tmpDir: File get() = File(prefix, "tmp")
@@ -64,12 +47,10 @@ class TermuxRepository(private val context: Context) {
 
     fun getInstalledPackages(): List<String> = installed.toList().sorted()
 
-    /** bin dirs to add to the shell's program search path. */
     fun getBinPaths(): List<String> = if (binDir.exists()) listOf(binDir.absolutePath) else emptyList()
 
     fun ownsPath(path: String): Boolean = File(path).absolutePath.startsWith(prefix.absolutePath)
 
-    /** Environment that makes installed binaries resolve their libraries and helpers. */
     fun getExecEnv(): Map<String, String> {
         if (!prefix.exists()) return emptyMap()
         val p = prefix.absolutePath
@@ -80,8 +61,6 @@ class TermuxRepository(private val context: Context) {
             "TMPDIR" to tmpDir.absolutePath,
             "LD_LIBRARY_PATH" to "$p/lib:/system/lib64:/system/lib",
             "LANG" to "en_US.UTF-8",
-            // Termux binaries hard-code the com.termux prefix; redirect to ours so git's
-            // helper programs, templates and the TLS CA bundle are found at runtime.
             "GIT_EXEC_PATH" to "$p/libexec/git-core",
             "GIT_TEMPLATE_DIR" to "$p/share/git-core/templates",
             "SSL_CERT_FILE" to caBundle,
@@ -89,10 +68,6 @@ class TermuxRepository(private val context: Context) {
             "GIT_SSL_CAINFO" to caBundle,
             "CURL_CA_BUNDLE" to caBundle,
             "TERMUX__PREFIX" to p,
-            // NOTE: the TERMUX_EXEC__* execve-interception controls were removed. At
-            // targetSdk 28 binaries and their children execve directly from app storage, so
-            // the termux-exec shim isn't needed; leaving it enabled routed execs through a
-            // broken launcher and made clang/git fail (exit 127).
         )
     }
 
@@ -102,8 +77,6 @@ class TermuxRepository(private val context: Context) {
             val idx = loadIndex() ?: return@withContext "Failed to fetch Termux package index (no network?)"
 
             val out = StringBuilder()
-            // termux-exec is required so installed binaries can exec child processes
-            // (e.g. git → git-remote-https) from app storage on Android 10+.
             if (name != "termux-exec" && "termux-exec" !in installed && idx.containsKey("termux-exec")) {
                 out.appendLine(installGraph("termux-exec", idx))
             }
@@ -114,7 +87,6 @@ class TermuxRepository(private val context: Context) {
         }
     }
 
-    /** Ensure the exec runtime shim (termux-exec) is present. Cheap no-op if installed. */
     suspend fun ensureRuntime(): String = withContext(Dispatchers.IO) {
         if ("termux-exec" in installed) return@withContext "runtime ready"
         prepareDirs()
@@ -123,7 +95,6 @@ class TermuxRepository(private val context: Context) {
         installGraph("termux-exec", idx)
     }
 
-    /** Download + install a package and its (missing) dependencies. */
     private fun installGraph(name: String, idx: Map<String, PkgEntry>): String {
         val root = idx[name] ?: return buildString {
             appendLine("Package '$name' not found in Termux repository.")
@@ -142,22 +113,13 @@ class TermuxRepository(private val context: Context) {
         return log.toString()
     }
 
-    /** Path to the termux-exec LD_PRELOAD shim, if installed. */
     fun getLdPreload(): String? {
-        // Prefer the copy in the native lib dir (exec-mappable). Fall back to the prefix
-        // copy only if the bundled one is somehow absent.
         val bundled = File(nativeLibDir, "libtermux-exec-ld-preload.so")
         if (bundled.exists()) return bundled.absolutePath
         val lib = File(libDir, "libtermux-exec-ld-preload.so")
         return if (lib.exists()) lib.absolutePath else null
     }
 
-    /**
-     * Path to the bundled PIE launcher in the native lib dir. Managed binaries are exec'd
-     * as `launcher <prog> <args...>`: the launcher runs from the exec-allowed native lib
-     * dir (so LD_PRELOAD of termux-exec sticks — not AT_SECURE), then execs the real Termux
-     * binary through the shim, which performs the linker-exec + /proc/self/exe fix.
-     */
     fun getLauncher(): String? {
         val f = File(nativeLibDir, "libtermux-launcher.so")
         return if (f.exists()) f.absolutePath else null
@@ -177,10 +139,6 @@ class TermuxRepository(private val context: Context) {
         idx.keys.filter { it.contains(query, ignoreCase = true) }.sorted()
     }
 
-    // ------------------------------------------------------------------
-    // Dependency resolution
-    // ------------------------------------------------------------------
-
     private fun resolveDependencies(root: PkgEntry, idx: Map<String, PkgEntry>): List<PkgEntry> {
         val ordered = LinkedHashMap<String, PkgEntry>()
         val visiting = HashSet<String>()
@@ -189,7 +147,7 @@ class TermuxRepository(private val context: Context) {
             if (entry.name in ordered || entry.name in visiting) return
             visiting.add(entry.name)
             for (dep in entry.depends) {
-                val depEntry = idx[dep] ?: continue // system-provided / virtual → skip
+                val depEntry = idx[dep] ?: continue
                 visit(depEntry)
             }
             visiting.remove(entry.name)
@@ -198,10 +156,6 @@ class TermuxRepository(private val context: Context) {
         visit(root)
         return ordered.values.toList()
     }
-
-    // ------------------------------------------------------------------
-    // Index
-    // ------------------------------------------------------------------
 
     private fun loadIndex(): Map<String, PkgEntry>? {
         index?.let { return it }
@@ -230,7 +184,7 @@ class TermuxRepository(private val context: Context) {
             var lastKey = ""
             for (line in stanza.lines()) {
                 if (line.isEmpty()) continue
-                if (line[0] == ' ' || line[0] == '\t') continue // folded continuation
+                if (line[0] == ' ' || line[0] == '\t') continue
                 val colon = line.indexOf(':')
                 if (colon <= 0) continue
                 val key = line.substring(0, colon).trim()
@@ -250,17 +204,12 @@ class TermuxRepository(private val context: Context) {
         return result
     }
 
-    /** "libc, openssl (>= 1.1), a | b" -> [libc, openssl, a] */
     private fun parseDepends(value: String): List<String> =
         value.split(",").mapNotNull { dep ->
             val first = dep.split("|").first().trim()
             val nameOnly = first.substringBefore('(').trim()
             nameOnly.ifBlank { null }
         }
-
-    // ------------------------------------------------------------------
-    // Download + extract one package
-    // ------------------------------------------------------------------
 
     private fun installOne(entry: PkgEntry): String {
         val url = "$repoBase/${entry.filename}"
@@ -278,7 +227,6 @@ class TermuxRepository(private val context: Context) {
         return "  ${entry.name} ${entry.version} ✓"
     }
 
-    /** Locate data.tar.* inside the .deb (an `ar` archive) and return a decompressed tar stream. */
     private fun extractDataStream(deb: File): InputStream? {
         val raw = BufferedInputStream(deb.inputStream())
         val magic = ByteArray(8)
@@ -307,7 +255,6 @@ class TermuxRepository(private val context: Context) {
                     else -> limited
                 }
             }
-            // Skip this member's data (+ pad byte if odd).
             var toSkip = size + (size and 1L)
             while (toSkip > 0) {
                 val s = raw.skip(toSkip)
@@ -316,10 +263,6 @@ class TermuxRepository(private val context: Context) {
             }
         }
     }
-
-    // ------------------------------------------------------------------
-    // tar extraction (ustar + GNU longname), mapped into our prefix
-    // ------------------------------------------------------------------
 
     private fun untarIntoPrefix(tar: InputStream) {
         val block = ByteArray(512)
@@ -341,16 +284,16 @@ class TermuxRepository(private val context: Context) {
             val padded = ((dataLen + 511) / 512) * 512
 
             when (type) {
-                'L' -> { // GNU long name: this entry's data is the next entry's name
+                'L' -> {
                     val nameBytes = readBlocks(tar, dataLen, padded)
                     pendingLongName = String(nameBytes).trimEnd(' ')
                     continue
                 }
-                '5' -> { // directory
+                '5' -> {
                     mappedFile(name)?.mkdirs()
                     skip(tar, padded)
                 }
-                '2' -> { // symlink
+                '2' -> {
                     val target = mappedFile(name)
                     if (target != null) {
                         target.parentFile?.mkdirs()
@@ -359,7 +302,7 @@ class TermuxRepository(private val context: Context) {
                     }
                     skip(tar, padded)
                 }
-                '0', ' ', '7' -> { // regular file
+                '0', ' ', '7' -> {
                     val target = mappedFile(name)
                     if (target == null) { skip(tar, padded); }
                     else {
@@ -376,7 +319,6 @@ class TermuxRepository(private val context: Context) {
         rewriteShebangs()
     }
 
-    /** Map a Termux archive path to our prefix, or null if it lives outside $PREFIX. */
     private fun mappedFile(name: String): File? {
         val idx = name.indexOf(termuxPrefix)
         if (idx == -1) return null
@@ -385,7 +327,6 @@ class TermuxRepository(private val context: Context) {
         return File(prefix, rel)
     }
 
-    /** Termux scripts hard-code the com.termux prefix in their shebang; point them at ours. */
     private fun rewriteShebangs() {
         val bin = binDir.listFiles() ?: return
         val ours = prefix.absolutePath
@@ -398,13 +339,9 @@ class TermuxRepository(private val context: Context) {
                 if (head[0] != '#'.code.toByte() || head[1] != '!'.code.toByte()) continue
                 val text = f.readText()
                 if (theirs in text) f.writeText(text.replace(theirs, ours))
-            } catch (_: Exception) { /* binary or unreadable — skip */ }
+            } catch (_: Exception) {  }
         }
     }
-
-    // ------------------------------------------------------------------
-    // Helpers
-    // ------------------------------------------------------------------
 
     private fun prepareDirs() {
         listOf(prefix, binDir, libDir, homeDir, tmpDir, File(prefix, "etc"), File(prefix, "share"))
@@ -471,7 +408,6 @@ class TermuxRepository(private val context: Context) {
         try { prefix.mkdirs(); stateFile.writeText(installed.joinToString("\n")) } catch (_: Exception) {}
     }
 
-    /** Stream wrapper that bounds reads to [limit] bytes (one ar member). */
     private class LimitedInputStream(private val src: InputStream, private var limit: Long) : InputStream() {
         override fun read(): Int {
             if (limit <= 0) return -1
@@ -485,7 +421,6 @@ class TermuxRepository(private val context: Context) {
             if (r > 0) limit -= r
             return r
         }
-        // Do not close the underlying ar stream; caller manages it.
         override fun close() {}
     }
 }

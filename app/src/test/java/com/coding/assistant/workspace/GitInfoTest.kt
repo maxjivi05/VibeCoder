@@ -8,13 +8,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 
-/**
- * Repository identity read off a real `.git` directory. This is what the assistant needs to
- * answer "which repo is linked?" — the reported failure was that none of it ever reached
- * the prompt.
- */
 class GitInfoTest {
-
     @get:Rule val tmp = TemporaryFolder()
 
     private fun repo(config: String? = null, head: String? = null): String {

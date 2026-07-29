@@ -24,7 +24,6 @@ class WorkspaceManager(
     private val context: Context,
     private val shell: com.coding.assistant.agent.tools.SimpleShell,
 ) {
-
     data class WorkspaceState(
         val activeProject: WorkspaceProject? = null,
         val previousProjects: List<WorkspaceProject> = emptyList(),
@@ -42,11 +41,6 @@ class WorkspaceManager(
     private val workspacesFile: File get() = File(context.filesDir, "saved_workspaces.json")
     private val baseDirFile: File get() = File(context.filesDir, "workdir_base.txt")
 
-    // ==================================================================
-    // WORKING DIRECTORY — the base folder that holds all cloned/opened repos
-    // ==================================================================
-
-    /** The base working directory. Every cloned repo becomes a subfolder here. */
     fun getBaseDir(): File {
         val saved = try {
             if (baseDirFile.exists()) baseDirFile.readText().trim() else ""
@@ -56,7 +50,6 @@ class WorkspaceManager(
         return dir
     }
 
-    /** Change the base working directory. Returns failure if it isn't usable. */
     fun setBaseDir(path: String): Result<File> {
         val dir = File(path.trim())
         return try {
@@ -73,7 +66,6 @@ class WorkspaceManager(
         }
     }
 
-    /** List repositories (subfolders) inside the base working directory, git repos first. */
     fun listRepos(): List<SavedWorkspace> {
         val base = getBaseDir()
         val dirs = base.listFiles()?.filter { it.isDirectory } ?: return emptyList()
@@ -111,12 +103,10 @@ class WorkspaceManager(
         }
     }
 
-    /** Permanently delete a repo's folder from the working directory. */
     suspend fun deleteRepo(dir: File): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             val base = getBaseDir()
             val target = dir.canonicalFile
-            // Safety: only ever delete a direct-or-nested folder inside the working dir.
             if (target == base.canonicalFile || !target.absolutePath.startsWith(base.canonicalFile.absolutePath + "/")) {
                 return@withContext Result.failure(
                     Exception("Refusing to delete outside the working directory: ${target.absolutePath}")
@@ -126,7 +116,6 @@ class WorkspaceManager(
                 return@withContext Result.failure(Exception("Could not fully delete ${target.name}"))
             }
             removeSavedWorkspace(target.absolutePath)
-            // If the deleted repo was the active project, clear the workspace.
             if (_state.value.activeProject?.rootPath == target.absolutePath) {
                 _state.value = WorkspaceState()
             }
@@ -195,14 +184,6 @@ class WorkspaceManager(
         }
     }
 
-    /**
-     * Re-open the most recently used workspace whose folder still exists.
-     *
-     * Without this the active project was null on every cold start: the workspace the user
-     * had set up lived only in `saved_workspaces.json` until they manually re-picked it, so
-     * the assistant was told "No active workspace" and would answer that no repository was
-     * linked — which is exactly what it looked like from the chat side.
-     */
     suspend fun restoreLastWorkspace(): Result<WorkspaceProject>? {
         if (_state.value.activeProject != null) return null
         val candidate = (getSavedWorkspaces() + listRepos())
@@ -217,14 +198,6 @@ class WorkspaceManager(
 
     fun getRepoSlug(remote: String): String = GitInfo.slugOf(remote)
 
-    /**
-     * The workspace description injected into the model's system prompt.
-     *
-     * Deliberately leads with repository IDENTITY (remote URL, owner/repo slug, branch) —
-     * previously this emitted only a path plus a flat file list, so the model had no way to
-     * answer "which repo is linked?" and would say none was. The file list is grouped by
-     * directory and puts the files that identify a project first.
-     */
     fun getProjectStructuralMap(): String {
         val project = _state.value.activeProject ?: return "No active workspace."
         val root = project.rootPath
@@ -260,7 +233,6 @@ class WorkspaceManager(
                 .map { it.path.removePrefix(root).trimStart('/') }
                 .filter { it.isNotBlank() }
 
-            // Surface the files that tell you what a project actually is before the bulk.
             val markers = setOf(
                 "readme.md", "readme", "package.json", "build.gradle", "build.gradle.kts",
                 "settings.gradle.kts", "cargo.toml", "go.mod", "pyproject.toml",
@@ -304,11 +276,9 @@ class WorkspaceManager(
         try {
             val repoName = repoUrl.trimEnd('/').substringAfterLast("/").removeSuffix(".git")
                 .ifBlank { "repo" }
-            // Organize under the base working directory: <baseDir>/<repoName>
             val base = getBaseDir()
             val cloneDir = File(base, repoName)
 
-            // Already cloned? Just open it instead of re-downloading.
             if (File(cloneDir, ".git").exists()) {
                 return@withContext openRepo(cloneDir)
             }
@@ -316,8 +286,6 @@ class WorkspaceManager(
             val app = context as? com.coding.assistant.MainApplication
             val token = app?.gitCredentialManager?.getGitHubToken()
 
-            // Clone with JGit (pure Java) — no native git binary, no child-process exec,
-            // so it is immune to Android's app-storage execute restrictions.
             val cloneResult = RepoCloner.clone(repoUrl, cloneDir, token)
 
             if (cloneResult.isFailure) {
@@ -340,7 +308,6 @@ class WorkspaceManager(
         }
     }
 
-    /** Open a repo/folder as the active workspace and point the shell's cwd at it. */
     suspend fun openRepo(dir: File): Result<WorkspaceProject> = withContext(Dispatchers.IO) {
         _state.value = _state.value.copy(isIndexing = true, lastError = null)
         try {

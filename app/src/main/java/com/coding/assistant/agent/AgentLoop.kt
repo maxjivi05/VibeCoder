@@ -28,14 +28,10 @@ data class AgentState(
     val lastError: String? = null,
     val streamingText: String = "",
     val isStreaming: Boolean = false,
-    // The shell command currently executing (for the live, clickable "running command" chip
-    // in the chat that jumps to the Shell tab). Null when no command is running.
     val runningCommand: String? = null,
     val pendingDiff: DiffProposal? = null,
     val sessionName: String = "New Session",
     val linkedWorkspace: String = "",
-    // Accumulated reasoning + tool I/O for the current turn — shown (collapsed) in the
-    // "Model Thinking" card, kept out of the chat transcript.
     val thinkingText: String = "",
 )
 
@@ -56,10 +52,8 @@ class AgentLoop(
     private val db: AppDatabase,
     sessionId: String = "session_${System.currentTimeMillis()}",
     sessionName: String = "Session",
-    /** Shared shell — tagged with the active session so its log is per-session. */
     private val shell: com.coding.assistant.agent.tools.SimpleShell? = null,
 ) {
-    /** Active session id — mutable so the user can switch between sessions. */
     var sessionId: String = sessionId
         private set(value) {
             field = value
@@ -77,10 +71,8 @@ class AgentLoop(
     private var autoCommitEnabled = false
     private var diffApprovalEnabled = true
 
-    // Non-busy-wait diff approval mechanism
     private var pendingApproval: CompletableDeferred<Boolean>? = null
 
-    // Serialize agent runs: only one runAgent at a time
     private val agentMutex = Mutex()
     private val agentScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     @Volatile
@@ -88,7 +80,6 @@ class AgentLoop(
 
     init {
         shell?.sessionTag = sessionId
-        // Register session in database
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 db.sessionDao().upsert(
@@ -103,23 +94,13 @@ class AgentLoop(
 
     companion object {
         private const val COMPRESSION_THRESHOLD = 0.7f
-        // Max tool-call rounds per user turn before the agent stops (prevents runaway loops).
         private const val MAX_TOOL_ROUNDS = 16
-        // Repaint the live answer bubble at most this often. Writing a StateFlow (and
-        // rebuilding the accumulated String) on every single token made a long answer
-        // quadratic and flooded Compose with thousands of recompositions.
         private const val UI_STREAM_INTERVAL_MS = 50L
     }
 
     fun setAutoCommit(enabled: Boolean) { autoCommitEnabled = enabled }
     fun setDiffApproval(enabled: Boolean) { diffApprovalEnabled = enabled }
 
-    /**
-     * Supplies the current workspace/repository description, re-read at the start of every
-     * user turn. Wiring it here rather than only on an "active project changed" event means
-     * the model can't answer from a snapshot taken before the user opened a repo, switched
-     * branch, or added a remote.
-     */
     var workspaceContextProvider: (() -> String)? = null
 
     fun updateWorkspaceFileAccess(context: Context, rootUri: Uri?, rootName: String?) {
@@ -129,26 +110,15 @@ class AgentLoop(
         }
     }
 
-    // ==================================================================
-    // MAIN ENTRY POINT
-    // ==================================================================
-
     fun processUserMessage(userText: String, mediaPaths: List<String> = emptyList()) {
-        // Cancelling the coroutine alone doesn't stop the native decode loop — it is a
-        // blocking JNI call. Without this the old generation keeps running to its token
-        // limit and keeps pushing text into the shared streamer, which the new turn's
-        // collector then picks up as if it were its own output.
         currentAgentJob?.cancel()
         engine.requestCancel()
         currentAgentJob = agentScope.launch {
             withContext(Dispatchers.IO) {
-                // Refresh the workspace/repo description before the model sees the turn.
                 workspaceContextProvider?.let { provider ->
                     runCatching {
                         val ctx = provider()
                         session.setWorkspaceContext(ctx)
-                        // One line so a "it doesn't know my repo" report is diagnosable from
-                        // logcat without guessing what the model was actually told.
                         Log.i(TAG, "workspace context: ${ctx.lineSequence().take(5).joinToString(" | ")}")
                     }.onFailure { Log.w(TAG, "workspace context refresh failed", it) }
                 }
@@ -168,7 +138,6 @@ class AgentLoop(
 
                 _state.value = _state.value.copy(messageCount = session.getHistory().size)
 
-                // Serialize agent runs so back-to-back messages don't crash
                 agentMutex.withLock {
                     runAgent()
                 }
@@ -182,10 +151,6 @@ class AgentLoop(
         engine.requestCancel()
     }
 
-    // ==================================================================
-    // AGENT LOOP
-    // ==================================================================
-
     private fun appendThinking(text: String) {
         if (text.isBlank()) return
         val cur = _state.value.thinkingText
@@ -193,15 +158,8 @@ class AgentLoop(
         _state.value = _state.value.copy(thinkingText = (cur + sep + text).takeLast(24_000))
     }
 
-    // Web resources referenced during the current user turn (pages read / cited), shown
-    // as clickable source buttons on the final assistant message.
     private val turnSources = LinkedHashSet<String>()
 
-    /**
-     * Run one generation. Streams into the live bubble for the UI and returns the engine's
-     * COMPLETE output — the stream is lossy under back-pressure, so it must never be what
-     * tool calls get parsed from.
-     */
     private suspend fun generateOnce(
         prompt: String,
         mediaPaths: List<String>,
@@ -225,9 +183,6 @@ class AgentLoop(
                 engine.generate(prompt, mediaPaths, keepHeadTokens = session.systemTokenCount())
             }
         } finally {
-            // Never join(): if the terminating sentinel was emitted before this collector
-            // subscribed (SharedFlow drops emissions with no subscribers), joining would
-            // block forever and leave the UI stuck on "thinking".
             collectorJob.cancel()
         }
         result
@@ -235,29 +190,17 @@ class AgentLoop(
 
     private suspend fun runAgent(): String {
         var finalResponse = ""
-        // Fresh thinking transcript for this user turn.
         _state.value = _state.value.copy(thinkingText = "")
         turnSources.clear()
 
-        // Loop guards: cap the number of tool-call rounds per user turn, and break out if
-        // the model repeats the exact same tool call — both prevent runaway loops that burn
-        // context and time on a task the model can't make progress on.
         var toolRounds = 0
         var lastCallSig: String? = null
         var repeatCount = 0
 
-        // A turn carrying an attached image/audio is a direct "look and answer" request.
-        // The model answers it correctly, then — nudged by the tool-first system prompt —
-        // often tacks on a spurious tool call (e.g. `ls`). That demotes the real answer to
-        // hidden "thinking" and lets an unrelated tool result become the visible reply. On a
-        // media turn we therefore treat the model's prose as the final answer.
         val turnHasMedia = session.currentTurnHasMedia()
 
         while (true) {
             checkAndCompressContext()
-            // Hard guarantee: never hand the native engine a prompt larger than it can
-            // hold. The budget comes from the engine so it can't drift out of sync with
-            // the generation reserve the native side computes from the same number.
             session.ensureFitsContext(engine.promptBudgetTokens)
 
             _state.value = _state.value.copy(isThinking = true, isStreaming = true, streamingText = "")
@@ -265,18 +208,12 @@ class AgentLoop(
             val prompt = session.buildPrompt()
             val genResult = generateOnce(prompt, session.collectMediaPaths())
 
-            // Generation finished. Stop the "streaming" flag but KEEP streamingText so the
-            // live answer bubble stays on screen until the committed message replaces it —
-            // this is what makes the bubble persist instead of vanishing when typing ends.
-            // Snap it to the authoritative text first: the streamed copy can be missing
-            // chunks the UI never received, and it is also 50ms behind the last token.
             _state.value = _state.value.copy(
                 isStreaming = false,
                 lastError = genResult.error,
                 streamingText = genResult.text.ifBlank { _state.value.streamingText },
             )
 
-            // Strip any hallucinated turn markers the model appends after its answer.
             val responseText = genResult.text
                 .substringBefore("<|user|>")
                 .substringBefore("<|system|>")
@@ -286,8 +223,6 @@ class AgentLoop(
                 .substringBefore("<|eot_id|>")
                 .trim()
 
-            // Nothing usable came back: surface the real reason rather than committing an
-            // empty assistant bubble (which is what a failed media encode used to produce).
             if (responseText.isEmpty()) {
                 val why = genResult.error ?: streamer.lastError
                     ?: "the model returned an empty response"
@@ -300,12 +235,9 @@ class AgentLoop(
                 break
             }
 
-            // --- PARSE FUNCTION CALLS from the model's text output ---
             when (val parseResult = functionParser.parse(responseText)) {
                 is FunctionCallingInterpreter.ParseResult.FunctionCallDetected -> {
                     val prose = functionParser.stripCallSyntax(responseText)
-                    // On a media turn, the leading prose IS the answer — surface it and stop
-                    // instead of running the spurious tool call the model tacked on.
                     if (turnHasMedia && prose.length >= 20) {
                         extractUrls(prose).forEach { turnSources.add(it) }
                         session.addAssistantMessage(prose, sources = turnSources.toList().take(8))
@@ -315,7 +247,6 @@ class AgentLoop(
                         break
                     }
                     toolRounds++
-                    // Stuck-loop detection: the exact same tool call(s) repeated back-to-back.
                     val sig = parseResult.calls.joinToString(";") { "${it.name}(${it.arguments})" }
                     if (sig == lastCallSig) repeatCount++ else { repeatCount = 0; lastCallSig = sig }
 
@@ -323,7 +254,6 @@ class AgentLoop(
                         val reason = if (repeatCount >= 2)
                             "I'm repeating the same step without making progress"
                         else "I've hit the step limit for one turn (${MAX_TOOL_ROUNDS} tool calls)"
-                        // Keep whatever the model reasoned this round, plus a stop notice.
                         val msg = buildString {
                             if (prose.isNotEmpty()) { append(prose); append("\n\n") }
                             append("⚠️ Stopping here: $reason. Tell me how you'd like to proceed, " +
@@ -336,18 +266,13 @@ class AgentLoop(
                         break
                     }
 
-                    // This round's prose is intermediate reasoning → it belongs in the
-                    // thinking view, so clear the live answer bubble before running tools.
                     _state.value = _state.value.copy(streamingText = "")
                     appendThinking(responseText.trim())
                     val callsToExecute = handleToolCalls(prose, parseResult.calls)
                     executeToolCalls(callsToExecute)
                 }
                 is FunctionCallingInterpreter.ParseResult.TextOnly -> {
-                    // Any URLs the model cited in its answer count as referenced sources too.
                     extractUrls(responseText).forEach { turnSources.add(it) }
-                    // Commit the final answer FIRST, then clear the live stream — the committed
-                    // bubble is already on screen, so it never blinks out.
                     session.addAssistantMessage(responseText, sources = turnSources.toList().take(8))
                     _state.value = _state.value.copy(isThinking = false, streamingText = "")
                     finalResponse = responseText
@@ -383,16 +308,14 @@ class AgentLoop(
     private fun extractUrls(text: String): List<String> =
         urlRegex.findAll(text).map { it.value.trimEnd('.', ',', ';', ':') }.distinct().toList()
 
-    /** Record the web resources actually read this turn as citable sources. */
     private fun collectSources(args: Map<String, Any>, result: ToolResult) {
         val q = args["query"]?.toString()?.trim().orEmpty()
         if (q.startsWith("http")) {
-            turnSources.add(q)                          // an explicit page read
+            turnSources.add(q)
             return
         }
         val deep = args["deep"] == true || args["deep"]?.toString() == "true"
         if (deep && result is ToolResult.Success) {
-            // deep mode auto-reads the top hits, marked as "### Title (URL)".
             Regex("""###[^\n(]*\((https?://[^)\s]+)\)""").findAll(result.output)
                 .forEach { turnSources.add(it.groupValues[1]) }
         }
@@ -402,9 +325,6 @@ class AgentLoop(
         prose: String,
         calls: List<FunctionCall>,
     ): List<Pair<FunctionCall, Map<String, Any>>> {
-        // Store the model's PROSE only. The calls travel in the structured field and are
-        // re-rendered once by buildPrompt; keeping the raw call text in the content too
-        // showed the model its own call twice, in two syntaxes, every turn.
         session.addAssistantMessage(prose, calls)
         val callsJson = runCatching {
             json.encodeToString(ListSerializer(FunctionCall.serializer()), calls)
@@ -415,8 +335,6 @@ class AgentLoop(
 
     private suspend fun executeToolCalls(calls: List<Pair<FunctionCall, Map<String, Any>>>) {
         for ((call, args) in calls) {
-            // Surface the live command in the chat (clickable → Shell tab). For shell calls
-            // show the actual command; for other tools show a readable summary.
             val runningLabel = when (call.name) {
                 "run_shell_command" -> args["command"]?.toString()?.trim()
                 "execute_web_research" -> "web: ${args["query"]?.toString()?.trim().orEmpty()}"
@@ -445,10 +363,6 @@ class AgentLoop(
         }
     }
 
-    // ==================================================================
-    // DIFF APPROVAL
-    // ==================================================================
-
     private suspend fun requestDiffApprovalAndExecute(
         call: FunctionCall,
         args: Map<String, Any>,
@@ -464,16 +378,12 @@ class AgentLoop(
         val originalContent = readFileContent(filePath)
         val diff = computeDiff(filePath, originalContent, findRegex, replaceString)
 
-        // If no diff (regex didn't match), execute directly without approval
         if (diff == null) {
             return toolRegistry.execute(call.name, args)
         }
 
-        // A previous request that never got an answer (session switched, turn cancelled)
-        // would otherwise be left dangling with a coroutine parked on it forever.
         pendingApproval?.complete(false)
 
-        // Present diff to user and wait for approval (suspends here)
         val approval = CompletableDeferred<Boolean>()
         pendingApproval = approval
         _state.value = _state.value.copy(
@@ -505,10 +415,6 @@ class AgentLoop(
         pendingApproval?.complete(approved)
     }
 
-    // ==================================================================
-    // TOOL PERSISTENCE
-    // ==================================================================
-
     private suspend fun persistToolLog(
         call: FunctionCall,
         args: Map<String, Any>,
@@ -528,10 +434,6 @@ class AgentLoop(
             )
         } catch (e: Exception) { Log.w(TAG, "persist tool log failed", e) }
     }
-
-    // ==================================================================
-    // HELPERS
-    // ==================================================================
 
     private fun parseArgs(argsJson: String): Map<String, Any> {
         return try {
@@ -568,7 +470,6 @@ class AgentLoop(
         val prep = contextCompressor.prepareCompression(history)
         if (prep.toSummarize.isEmpty()) return
 
-        // Run an isolated generation sweep to summarize the evicted span.
         val summary = if (prep.summarizationPrompt.isNotBlank()) {
             summarize(prep.summarizationPrompt)
         } else ""
@@ -586,10 +487,6 @@ class AgentLoop(
             )
         } catch (e: Exception) { Log.w(TAG, "persist context snapshot failed", e) }
 
-        // Swap in the compressed history wholesale. Replaying it through addUserMessage /
-        // addAssistantMessage used to drop the summary entirely (it is not a USER/ASSISTANT
-        // turn) along with media paths, sources and visibility flags — so compression cost a
-        // full summarization pass and then threw the summary away.
         session.replaceHistory(result.retainedMessages)
         Log.i(TAG, "compressed context: ${result.evictedCount} messages evicted, " +
             "${result.tokenSavings} tokens saved")
@@ -599,17 +496,9 @@ class AgentLoop(
         )
     }
 
-    /**
-     * Runs a self-contained generation sweep to produce a summary text. Uses the engine
-     * directly (no UI streaming) and takes the authoritative returned string.
-     */
     private suspend fun summarize(prompt: String): String = withContext(Dispatchers.IO) {
         engine.generate(prompt).text.trim()
     }
-
-    // ==================================================================
-    // FILE DIFF UTILITIES
-    // ==================================================================
 
     private fun readFileContent(filePath: String): String {
         return toolRegistry.readText(filePath).getOrElse { "" }
@@ -659,10 +548,8 @@ class AgentLoop(
         }
     }
 
-    /** All sessions (any status), newest first. */
     val sessions: Flow<List<SessionEntity>> = db.sessionDao().getAllSessions()
 
-    /** Persist the current session's metadata without clobbering status/createdMs. */
     private suspend fun persistCurrentMeta() {
         try {
             val existing = db.sessionDao().getSession(sessionId)
@@ -676,7 +563,6 @@ class AgentLoop(
         } catch (e: Exception) { Log.w(TAG, "persist session meta failed", e) }
     }
 
-    /** Rebuild the in-memory conversation from a session's persisted messages. */
     private suspend fun loadSessionMessages(sid: String) {
         val rows = try {
             db.chatDao().getMessagesOnce(sid)
@@ -701,7 +587,6 @@ class AgentLoop(
         }
     }
 
-    /** Start a fresh, empty session and make it active. */
     suspend fun startNewSession(name: String = "New Session") {
         persistCurrentMeta()
         cancelGeneration()
@@ -718,7 +603,6 @@ class AgentLoop(
         )
     }
 
-    /** Switch to an existing session, restoring its conversation. */
     suspend fun switchToSession(targetId: String) {
         if (targetId == sessionId) return
         persistCurrentMeta()
@@ -738,7 +622,6 @@ class AgentLoop(
         )
     }
 
-    /** Rename any session (used by the pen icon in the switcher). */
     fun renameSession(targetId: String, name: String) {
         CoroutineScope(Dispatchers.IO).launch {
             try {
@@ -749,7 +632,6 @@ class AgentLoop(
         if (targetId == sessionId) _state.value = _state.value.copy(sessionName = name)
     }
 
-    /** Close (archive) a session. If it's the current one, move to another or start new. */
     suspend fun closeSession(targetId: String) {
         try {
             db.sessionDao().setStatus(targetId, "archived")
@@ -791,13 +673,10 @@ class AgentLoop(
         checkAndCompressContext()
     }
 
-    /** Tear down: stop generating and unload the model. Safe to call from onDestroy. */
     fun reset() {
         cancelGeneration()
         session.reset()
         _state.value = AgentState()
-        // release() suspends until the in-flight decode loop has actually stopped, so the
-        // native session is never freed while a generation still holds its pointers.
         CoroutineScope(Dispatchers.IO).launch { engine.release() }
     }
 }

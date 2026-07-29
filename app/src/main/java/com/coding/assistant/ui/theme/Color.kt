@@ -2,7 +2,6 @@ package com.coding.assistant.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Vibe Coding Dark Theme — cyberpunk neural aesthetic
 val NeuralBackground = Color(0xFF0A0A0F)
 val NeuralSurface = Color(0xFF12121A)
 val NeuralSurfaceVariant = Color(0xFF1A1A26)
@@ -26,11 +25,9 @@ val TextTertiary = Color(0xFF686878)
 val GridLine = Color(0xFF1A1A2E)
 val CardBorder = Color(0xFF2A2A3E)
 
-// Context progress meter colors
 val ContextGreen = Color(0xFF00CC44)
 val ContextAmber = Color(0xFFFFAA00)
 val ContextRed = Color(0xFFFF3355)
 
-// Voice visualization
 val VoiceWaveformStart = Color(0xFF00FF41)
 val VoiceWaveformEnd = Color(0xFF4488FF)

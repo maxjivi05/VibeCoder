@@ -55,7 +55,7 @@ fun AppNavigation(
 
     if (showOnboarding) {
         OnboardingScreen(
-            onComplete = { /* permission granted, proceed */ },
+            onComplete = {  },
         )
     } else {
         MainAppScaffold(
@@ -84,13 +84,10 @@ private fun MainAppScaffold(
     val workspaceState by app.workspaceManager.state.collectAsState()
     val gitAutomation = remember { app.workspaceManager.getGitAutomation() }
 
-    // Attachments the user has picked but not yet sent (shown as chips over the input).
     val pendingAttachments = remember { mutableStateListOf<StagedAttachment>() }
     var isRecording by remember { mutableStateOf(false) }
     val audioRecorder = remember { AudioRecorder(app) }
 
-    // Copy a picked file into the workspace and STAGE it (do not send yet). The user
-    // sends it — with any typed text — via the input's Send button.
     fun handleImport(uri: Uri, kind: String) {
         scope.launch(Dispatchers.IO) {
             try {
@@ -109,7 +106,6 @@ private fun MainAppScaffold(
                     isImage -> StagedAttachment(dest.absolutePath, name, "image")
                     isAudio -> StagedAttachment(dest.absolutePath, name, "audio")
                     else -> {
-                        // Text files: capture a content preview to inline into the message.
                         val preview = if (ext in TEXT_EXTS && dest.length() in 1..500_000) {
                             runCatching { dest.readText().take(12_000) }.getOrNull()
                         } else null
@@ -121,7 +117,6 @@ private fun MainAppScaffold(
         }
     }
 
-    // --- Voice recording (Record Audio): capture a WAV clip, stage it on stop ---
     val recordPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted -> if (granted && audioRecorder.start()) isRecording = true }
@@ -144,8 +139,6 @@ private fun MainAppScaffold(
         }
     }
 
-    // Build the message + media list from the typed text and staged attachments, send,
-    // then clear the staging area.
     fun sendWithAttachments(text: String) {
         val atts = pendingAttachments.toList()
         pendingAttachments.clear()
@@ -170,18 +163,12 @@ private fun MainAppScaffold(
         agentLoop.processUserMessage(body, mediaPaths)
     }
 
-    // Diff sheet visibility
     val pendingDiff = agentState.pendingDiff
     val showDiffSheet = pendingDiff != null
 
-    // When a repo/folder is opened in Workspace, make it the folder the Chat session
-    // works in: point the tools at it and feed its structure to the session context.
     LaunchedEffect(workspaceState.activeProject) {
         val project = workspaceState.activeProject
         if (project != null) {
-            // Point the shell's cwd at the picked repo so `pwd`, relative shell commands,
-            // and file tools all operate inside it (robust even if the project was restored
-            // on restart or opened via a path that didn't set the cwd).
             val dir = java.io.File(project.rootPath)
             if (dir.isDirectory) app.shell.setWorkingDir(dir)
 
@@ -192,38 +179,23 @@ private fun MainAppScaffold(
             )
             val map = app.workspaceManager.getProjectStructuralMap()
             agentLoop.session.setWorkspaceContext(map)
-            // Log the repo identity the model is actually given, so a "it doesn't know my
-            // repo" report can be diagnosed straight from logcat.
             android.util.Log.i("Workspace", "context -> " + map.lineSequence().take(6).joinToString(" | "))
             agentLoop.setLinkedWorkspace(project.rootPath.substringAfterLast("/"))
         }
     }
 
-    // Auto-load the model on startup if it's downloaded, so the user doesn't have to
-    // go to Settings and tap Load every time.
     LaunchedEffect(Unit) {
-        // Re-open the workspace the user last had active. Without this the chat starts every
-        // cold launch with no project — so the assistant is told "No active workspace" and
-        // reports that no repository is linked, even though one is set up.
         scope.launch { app.workspaceManager.restoreLastWorkspace() }
-        // Keep the repo description live: re-read at the start of each turn, so opening a
-        // repo or switching branch mid-conversation is reflected immediately.
         agentLoop.workspaceContextProvider = { app.workspaceManager.getProjectStructuralMap() }
 
         val st = agentLoop.engine.state.value
         if (st is LlamaEngine.EngineState.Uninitialized && agentLoop.engine.isModelPresent()) {
             scope.launch { agentLoop.engine.initialize() }
         }
-        // Repair path: if the selected model is multimodal but its projector never got
-        // downloaded (e.g. installed before mmproj support), fetch it now so image/audio
-        // analysis works instead of silently faking descriptions.
         app.modelManager.ensureMmproj(app.modelManager.currentSelected())
-        // Apply the user's saved custom instructions into the system prompt.
         agentLoop.session.setUserInstructions(app.customInstructions)
     }
 
-    // When a download finishes, if the selected model's projector is now present but the
-    // (already-loaded) engine hasn't picked it up, enable multimodal live — no reload needed.
     val dlState by com.coding.assistant.downloader.ModelDownloadService.downloadState.collectAsState()
     LaunchedEffect(dlState.isDownloading) {
         if (!dlState.isDownloading && agentLoop.engine.isInitialized() && !agentLoop.engine.multimodalReady) {
@@ -234,7 +206,6 @@ private fun MainAppScaffold(
         }
     }
 
-    // Voice utterance subscription
     LaunchedEffect(Unit) {
         AudioCaptureService.utteranceReady.collect { pcmAudio ->
             scope.launch {
@@ -243,21 +214,17 @@ private fun MainAppScaffold(
         }
     }
 
-    // Back handler: unwind one screen at a time — dismiss the keyboard, close an open
-    // dialog/picker, drop back to the Chat tab — and only prompt to exit once we're on
-    // the main Chat screen with nothing else open.
     BackHandler(enabled = true) {
         when {
             keyboardController != null && isKeyboardVisible(context as? Activity) ->
                 keyboardController.hide()
             showExitDialog -> showExitDialog = false
             showModelPicker -> showModelPicker = false
-            selectedTab != 0 -> selectedTab = 0            // Workspace/Settings → Chat
-            else -> showExitDialog = true                  // on Chat, nothing open → exit
+            selectedTab != 0 -> selectedTab = 0
+            else -> showExitDialog = true
         }
     }
 
-    // Exit confirmation dialog
     if (showExitDialog) {
         AlertDialog(
             onDismissRequest = { showExitDialog = false },
@@ -286,11 +253,8 @@ private fun MainAppScaffold(
         )
     }
 
-    // Persist the chosen model and hot-swap the engine to it (unload current, load new).
     fun selectAndLoadModel(model: com.coding.assistant.downloader.CatalogModel) {
         app.modelManager.selectModel(model)
-        // Make sure this model's multimodal projector is present (fetch if missing) so
-        // image/audio analysis works once it loads.
         app.modelManager.ensureMmproj(model)
         val path = app.modelManager.getModelFile(model.fileName).absolutePath
         scope.launch { agentLoop.engine.switchModel(path) }
@@ -300,10 +264,9 @@ private fun MainAppScaffold(
         ModelPickerScreen(
             onBack = { showModelPicker = false },
             onSelectModel = { model -> selectAndLoadModel(model) },
-            // Starting a download drops you on the Settings tab so you can watch its progress.
             onDownloadStarted = {
                 showModelPicker = false
-                selectedTab = 2   // Settings
+                selectedTab = 2
             },
         )
         return
@@ -347,7 +310,6 @@ private fun MainAppScaffold(
                 val usage by app.resourceMonitor.usage.collectAsState()
                 val sessions by agentLoop.sessions.collectAsState(initial = emptyList())
 
-                // Point a freshly started session at the currently-open repo folder.
                 fun bindActiveRepo() {
                     val project = workspaceState.activeProject
                     if (project != null) {
@@ -356,12 +318,9 @@ private fun MainAppScaffold(
                     }
                 }
 
-                // Feed the NPU/GPU proxy with whether the model is actively generating.
                 LaunchedEffect(agentState.isThinking, agentState.isStreaming) {
                     app.resourceMonitor.setInferenceActive(agentState.isThinking || agentState.isStreaming)
                 }
-                // Reflect the real compute backend so the gauges aren't misleading, and
-                // feed the gauge the real token-output counter so NPU% tracks actual DSP work.
                 LaunchedEffect(engineState) {
                     app.resourceMonitor.setBackend(agentLoop.engine.activeBackend)
                     app.resourceMonitor.setTokenCountProvider { agentLoop.engine.getStreamer().tokensProduced }
@@ -445,9 +404,6 @@ private fun MainAppScaffold(
                         }
                     }
                 },
-                // Only the top inset here — ChatScreen extends under the bottom nav so
-                // its input can sit flush on the keyboard (its input bar handles the
-                // bottom nav + IME insets itself).
                 modifier = Modifier.padding(top = padding.calculateTopPadding()),
             )
             }
@@ -458,7 +414,6 @@ private fun MainAppScaffold(
 
              2 -> {
                 val settingsEngineState by agentLoop.engine.state.collectAsState()
-                // The best coding model that fits this device's RAM — offered as a one-tap switch.
                 val deviceRamMb = remember {
                     val am = app.getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
                     val mi = android.app.ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
@@ -479,13 +434,12 @@ private fun MainAppScaffold(
                         com.coding.assistant.downloader.ModelDownloadService.startDownload(
                             app, coder.hfRepo, coder.fileName, coder.mmprojRepo, coder.mmprojFile,
                         )
-                        app.modelManager.selectModel(coder)  // load it once the download finishes
+                        app.modelManager.selectModel(coder)
                     }
                 },
                 engineState = settingsEngineState,
                 onLoadModel = {
                     scope.launch {
-                        // Load whatever model is currently selected (switch if it differs).
                         val path = app.modelManager.selectedModelPath()
                         if (agentLoop.engine.currentModelPath != path) {
                             agentLoop.engine.switchModel(path)
@@ -494,8 +448,6 @@ private fun MainAppScaffold(
                         }
                     }
                 },
-                // release() suspends until any in-flight generation has stopped, so the
-                // native session can't be freed while a decode loop is still using it.
                 onUnloadModel = { scope.launch { agentLoop.engine.release() } },
                 onBrowseModels = { showModelPicker = true },
                 autoCommitEnabled = gitAutomation.autoCommitEnabled,
@@ -512,7 +464,6 @@ private fun MainAppScaffold(
     }
     }
 
-    // Diff approval sheet — shown over everything
     DiffSheet(
         visible = showDiffSheet,
         diffHunks = pendingDiff?.diffHunks ?: emptyList(),
@@ -529,7 +480,6 @@ private val TEXT_EXTS = setOf(
     "html", "htm", "css", "scss", "sql", "env", "gitignore", "dockerfile",
 )
 
-// Media the mmproj can encode: stb_image formats (vision) and miniaudio formats (audio).
 private val IMAGE_EXTS = setOf("jpg", "jpeg", "png", "bmp", "gif", "webp", "tga", "ppm", "pgm")
 private val AUDIO_EXTS = setOf("wav", "mp3", "flac", "ogg", "m4a", "aac")
 

@@ -102,11 +102,10 @@ fun SettingsScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            // Model Management card — reflects the currently SELECTED model.
             val selectedModel by app.modelManager.selectedModel.collectAsState()
             val selectedFile = app.modelManager.getModelFile(selectedModel.fileName)
             val selectedDownloaded = selectedFile.exists() && selectedFile.length() > 0
-            val allReady = selectedDownloaded   // gate download/delete/load on the selected model
+            val allReady = selectedDownloaded
             val isLoaded = engineState is LlamaEngine.EngineState.Ready
             val isLoading = engineState is LlamaEngine.EngineState.Loading
 
@@ -236,7 +235,6 @@ fun SettingsScreen(
                         }
                     }
 
-                    // Delete confirmation dialog
                     if (showDeleteConfirm) {
                         AlertDialog(
                             onDismissRequest = { showDeleteConfirm = false },
@@ -431,8 +429,6 @@ fun SettingsScreen(
                 }
             }
 
-            // Best-for-Coding card — one-tap switch to a dedicated coding model. Gemma-E4B
-            // is weak at multi-step file/tool coding; a Qwen coder is far more reliable.
             if (codingModelName.isNotBlank() && !codingModelActive) {
                 SettingsCard(title = "Best for Coding", icon = Icons.Default.Code) {
                     Text(
@@ -467,8 +463,6 @@ fun SettingsScreen(
                 }
             }
 
-            // Custom Instructions card — the user's own persistent system instructions,
-            // folded into the hidden system prompt fed to every model.
             var instructionsText by remember(initialInstructions) { mutableStateOf(initialInstructions) }
             var instructionsSaved by remember { mutableStateOf(false) }
             SettingsCard(title = "Custom Instructions", icon = Icons.Default.Edit) {
@@ -509,7 +503,6 @@ fun SettingsScreen(
                 }
             }
 
-            // Permission status card
             val permissionLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.StartActivityForResult(),
             ) { result ->
@@ -620,7 +613,6 @@ fun SettingsScreen(
                 }
             }
 
-            // NPU / Model settings
             SettingsCard(
                 title = "Model & Acceleration",
                 icon = Icons.Default.Memory,
@@ -651,7 +643,6 @@ fun SettingsScreen(
                 )
             }
 
-            // Workspace settings
             SettingsCard(
                 title = "Workspace",
                 icon = Icons.Default.Folder,
@@ -681,7 +672,6 @@ fun SettingsScreen(
                 )
             }
 
-            // Sandbox info (bypass mode)
             if (permissionStatus.sandboxMode) {
                 SettingsCard(
                     title = "Sandbox Mode",
@@ -703,7 +693,6 @@ fun SettingsScreen(
                 }
             }
 
-            // About
             SettingsCard(
                 title = "About",
                 icon = Icons.Default.Info,

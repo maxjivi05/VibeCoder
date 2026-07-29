@@ -16,7 +16,6 @@ data class DeviceCapabilities(
 )
 
 class DeviceCompatChecker(private val context: Context) {
-
     fun getCapabilities(): DeviceCapabilities {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         val mi = ActivityManager.MemoryInfo()

@@ -3,7 +3,6 @@ package com.coding.assistant
 import android.content.Context
 
 class BypassController(private val context: Context) {
-
     companion object {
         private const val SANDBOX_ROOT = "VibeCoderWorkspace"
     }
@@ -25,10 +24,8 @@ class BypassController(private val context: Context) {
 
     fun resolvePath(filePath: String): String {
         return if (filePath.startsWith("/")) {
-            // Absolute path — map into sandbox if bypass mode
             sandboxPath.absolutePath + filePath
         } else {
-            // Relative — already inside sandbox
             java.io.File(sandboxPath, filePath).absolutePath
         }
     }

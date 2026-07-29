@@ -26,7 +26,6 @@ import com.coding.assistant.workspace.WorkspaceProject
 import kotlinx.coroutines.launch
 import java.io.File
 
-/** Best-effort conversion of a SAF tree URI to a real filesystem path git can use. */
 private fun treeUriToFilePath(uri: Uri): String? {
     return try {
         val docId = DocumentsContract.getTreeDocumentId(uri)
@@ -36,7 +35,7 @@ private fun treeUriToFilePath(uri: Uri): String? {
         val base = if (volume.equals("primary", ignoreCase = true)) {
             Environment.getExternalStorageDirectory().absolutePath
         } else {
-            "/storage/$volume" // removable SD / USB volume
+            "/storage/$volume"
         }
         (if (rel.isBlank()) base else "$base/$rel").trimEnd('/')
     } catch (_: Exception) {
@@ -68,16 +67,13 @@ fun WorkspaceScreen(
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
     ) { uris: List<Uri> ->
-        // Individual files — handled by the agent
     }
 
-    // Working directory (base folder for all repos)
     var baseDir by remember { mutableStateOf(workspaceManager.getBaseDir().absolutePath) }
     var repos by remember { mutableStateOf(workspaceManager.listRepos()) }
     var workdirError by remember { mutableStateOf<String?>(null) }
     var repoToDelete by remember { mutableStateOf<com.coding.assistant.workspace.SavedWorkspace?>(null) }
 
-    // Keep the repo list fresh as the active project changes (clone/open/close).
     LaunchedEffect(workspaceState.activeProject) {
         repos = workspaceManager.listRepos()
     }
@@ -157,7 +153,6 @@ fun WorkspaceScreen(
                     contentPadding = PaddingValues(start = 32.dp, end = 32.dp, top = 32.dp, bottom = 96.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    // Empty state header
                     item {
                         Column(
                             modifier = Modifier.fillMaxWidth(),
@@ -179,7 +174,6 @@ fun WorkspaceScreen(
                         }
                     }
 
-                    // Working directory card
                     item {
                         Surface(
                             color = NeuralSurface,
@@ -216,7 +210,6 @@ fun WorkspaceScreen(
                         }
                     }
 
-                    // Repositories inside the working directory (easy swap)
                     if (repos.isNotEmpty()) {
                         item {
                             Surface(
@@ -277,7 +270,6 @@ fun WorkspaceScreen(
                         }
                     }
 
-                    // Open folder buttons
                     item {
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             FilledTonalButton(
@@ -301,19 +293,16 @@ fun WorkspaceScreen(
                         }
                     }
 
-                    // Divider
                     item {
                         HorizontalDivider(color = GridLine, thickness = 0.5.dp, modifier = Modifier.widthIn(max = 300.dp))
                     }
 
-                    // Clone from GitHub
                     item {
                         var gitUrl by remember { mutableStateOf("") }
                         var cloning by remember { mutableStateOf(false) }
                         var cloneError by remember { mutableStateOf<String?>(null) }
 
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            // GitHub token indicator (reactive)
                             val hasToken by app.gitCredentialManager.hasToken.collectAsState()
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -393,7 +382,6 @@ fun WorkspaceScreen(
                     }
                 }
 
-                // GitHub token dialog
                 if (showGitTokenDialog) {
                     var tokenInput by remember { mutableStateOf(app.gitCredentialManager.getGitHubToken() ?: "") }
                     AlertDialog(
@@ -437,7 +425,6 @@ fun WorkspaceScreen(
                     )
                 }
 
-                // Delete-repository confirmation
                 repoToDelete?.let { target ->
                     AlertDialog(
                         onDismissRequest = { repoToDelete = null },
@@ -472,17 +459,13 @@ fun WorkspaceScreen(
                         },
                     )
                 }
-
             } else {
-                // Project view
                 WorkspaceProjectView(
                     project = project,
                     isIndexing = workspaceState.isIndexing,
                 )
             }
 
-            // FAB for opening another folder — only in the project view, so it never
-            // overlaps the clone/download controls on the empty state.
             if (project != null) {
                 FloatingActionButton(
                     onClick = { folderPickerLauncher.launch(null) },
@@ -527,7 +510,6 @@ private fun WorkspaceProjectView(
         }
     } else {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Project summary card
             Surface(
                 color = NeuralSurface,
                 tonalElevation = 2.dp,
@@ -578,7 +560,6 @@ private fun WorkspaceProjectView(
 
             HorizontalDivider(color = GridLine, thickness = 0.5.dp)
 
-            // File list
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(vertical = 4.dp),

@@ -8,7 +8,6 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
 class FunctionCallingInterpreterTest {
-
     private val parser = FunctionCallingInterpreter()
 
     private fun callsOf(text: String) =
@@ -29,12 +28,6 @@ class FunctionCallingInterpreterTest {
         assertEquals("<!DOCTYPE html>", arg(calls[0].arguments, "content"))
     }
 
-    /**
-     * Regression: the gemma phase and the junk-token salvage phase both matched this, and
-     * the salvage phase's tag-stripper deleted the HTML inside `content`. The two produced
-     * different argument strings so dedup missed them, write_file ran twice, and the second
-     * (mangled) write is what landed on disk.
-     */
     @Test
     fun `gemma tool call with html content executes once and keeps its markup`() {
         val calls = callsOf(
@@ -51,7 +44,6 @@ class FunctionCallingInterpreterTest {
         assertEquals("rm -rf build", arg(calls[0].arguments, "command"))
     }
 
-    /** Braces and quotes inside a string value must not confuse brace matching. */
     @Test
     fun `content containing braces and quotes parses correctly`() {
         val calls = callsOf(
@@ -61,7 +53,6 @@ class FunctionCallingInterpreterTest {
         assertEquals("body { font: \"X\"; }", arg(calls[0].arguments, "content"))
     }
 
-    /** Small models emit unescaped quotes in code; the salvage phase must recover the call. */
     @Test
     fun `broken json with unescaped quotes is salvaged`() {
         val calls = callsOf(
@@ -72,7 +63,6 @@ class FunctionCallingInterpreterTest {
         assertTrue(arg(calls[0].arguments, "content").contains("<p class="))
     }
 
-    /** Invented junk-token syntax still salvages, and quotes inside values survive. */
     @Test
     fun `junk token syntax is salvaged`() {
         val calls = callsOf(

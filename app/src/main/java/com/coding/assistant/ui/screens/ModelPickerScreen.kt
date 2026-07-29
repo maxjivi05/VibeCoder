@@ -43,7 +43,6 @@ fun ModelPickerScreen(
     val compabilities = remember { compatChecker.getCapabilities() }
     val bestModels = remember { compatChecker.bestForDevice().take(3) }
     val selectedActive by app.modelManager.selectedModel.collectAsState()
-    // Bumped after a delete so the downloaded/installed state recomputes.
     var refreshTick by remember { mutableIntStateOf(0) }
 
     var searchQuery by remember { mutableStateOf("") }
@@ -99,7 +98,6 @@ fun ModelPickerScreen(
                 .fillMaxSize()
                 .padding(padding),
         ) {
-            // Device info chip
             Surface(
                 color = NeuralSurface,
                 modifier = Modifier
@@ -121,7 +119,6 @@ fun ModelPickerScreen(
                 }
             }
 
-            // Search bar
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
@@ -145,7 +142,6 @@ fun ModelPickerScreen(
                 },
             )
 
-            // Family filter chips
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -175,7 +171,6 @@ fun ModelPickerScreen(
                 }
             }
 
-            // Best for device section
             if (searchQuery.isBlank() && selectedFamily == null) {
                 Surface(
                     color = MatrixGreen.copy(alpha = 0.05f),
@@ -206,7 +201,6 @@ fun ModelPickerScreen(
                 }
             }
 
-            // Model count
             Text(
                 text = "${displayModels.size} models",
                 style = MaterialTheme.typography.labelSmall,
@@ -214,7 +208,6 @@ fun ModelPickerScreen(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
 
-            // Model list
             LazyColumn(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -231,10 +224,9 @@ fun ModelPickerScreen(
         }
     }
 
-    // Model detail dialog
     val detail = selectedModel
     if (detail != null) {
-        refreshTick // read so delete triggers recomposition of isDownloaded
+        refreshTick
         ModelDetailDialog(
             model = detail,
             compat = compatChecker.isCompatible(detail, compabilities),
@@ -250,7 +242,7 @@ fun ModelPickerScreen(
             },
             onSelect = {
                 selectedModel = null
-                onSelectModel(detail)   // persist + reload engine + leave the picker
+                onSelectModel(detail)
                 onBack()
             },
             onDelete = {
@@ -285,7 +277,6 @@ private fun ModelCard(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Family icon
             Surface(
                 color = when (model.family) {
                     "Gemma" -> MatrixGreen.copy(alpha = 0.15f)
@@ -357,7 +348,6 @@ private fun ModelCard(
                 )
             }
 
-            // Size + compatibility badge
             Column(horizontalAlignment = Alignment.End) {
                 Text(
                     text = formatSize(model.fileSizeBytes),

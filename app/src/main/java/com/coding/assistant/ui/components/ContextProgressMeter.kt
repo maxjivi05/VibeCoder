@@ -23,8 +23,6 @@ fun ContextProgressMeter(
     decodeTps: Float = 0f,
     modifier: Modifier = Modifier,
 ) {
-    // Honest label: the real working context the engine allocated (RAM-sized), not the
-    // model's max trained context. e.g. "12K" for a 12,288-token window.
     val windowLabel = if (contextWindow >= 1000) "${(contextWindow + 500) / 1000}K" else "$contextWindow"
     val progressColor = when {
         isCompressing -> PulsingRed

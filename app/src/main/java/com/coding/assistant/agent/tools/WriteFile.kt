@@ -33,9 +33,6 @@ class WriteFile : AgentTool {
             val content = args["content"]?.toString()
                 ?: return@withContext ToolResult.Error("Missing required arg: content")
 
-            // Reject obvious placeholder content — small models sometimes write "..." or a
-            // lone "content here" comment intending to fill it in later, then loop. Push back
-            // so the model writes the real file in one go instead of a stub.
             val stripped = content.trim()
             val looksLikePlaceholder = stripped == "..." || stripped.length < 3 ||
                 Regex("""^<!--\s*(content|to be|placeholder|\.\.\.|todo|fill|generated).*-->$""",

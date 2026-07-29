@@ -16,10 +16,6 @@ import androidx.compose.ui.unit.dp
 import com.coding.assistant.agent.tools.SimpleShell
 import com.coding.assistant.ui.theme.*
 
-/**
- * Terminal-style view of everything the session's shell has executed. Lets the user
- * tab between the chat and the live shell to watch what the agent is doing.
- */
 @Composable
 fun ShellLogView(
     entries: List<SimpleShell.ShellLogEntry>,
@@ -28,7 +24,6 @@ fun ShellLogView(
 ) {
     val listState = rememberLazyListState()
 
-    // Follow the tail as new commands run.
     LaunchedEffect(entries.size) {
         if (entries.isNotEmpty()) listState.scrollToItem(entries.size - 1)
     }

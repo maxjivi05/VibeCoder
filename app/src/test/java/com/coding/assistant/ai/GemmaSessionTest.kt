@@ -5,7 +5,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Stand-in for the native engine so prompt building runs without llama.cpp loaded. */
 private class FakeEngine(
     override val hasChatTemplate: Boolean = false,
     private val render: ((List<String>, List<String>) -> String?)? = null,
@@ -20,7 +19,6 @@ private class FakeEngine(
 }
 
 class GemmaSessionTest {
-
     private val repoContext = """
         Project name: VibeCoder
         Absolute path: /data/projects/VibeCoder
@@ -34,10 +32,6 @@ class GemmaSessionTest {
     private fun systemPromptOf(session: GemmaSession): String =
         session.getHistory().first { it.role == MessageRole.SYSTEM }.content
 
-    /**
-     * The reported bug: asked which GitHub repo was linked, the assistant said none was.
-     * The remote has to be in the prompt for it to have any chance of answering.
-     */
     @Test
     fun `linked repository identity reaches the system prompt`() {
         val session = GemmaSession(FakeEngine(), contextWindow = 8192)
@@ -62,7 +56,6 @@ class GemmaSessionTest {
         assertTrue(prompt.contains("do not guess at a repository name"))
     }
 
-    /** The "WinNative" failure: the model asserted nonexistence instead of searching. */
     @Test
     fun `prompt forbids asserting nonexistence and mandates research`() {
         val prompt = systemPromptOf(GemmaSession(FakeEngine(), contextWindow = 8192))
@@ -79,11 +72,6 @@ class GemmaSessionTest {
         assertEquals(MessageRole.USER, session.messages.value.first().role)
     }
 
-    /**
-     * A tool call must appear exactly once in the rendered turn. It used to be stored in the
-     * assistant's content AND re-emitted as a `<|tool_call|>` tag, teaching the model the
-     * malformed hybrid syntax the parser then had to salvage.
-     */
     @Test
     fun `tool call is rendered once in the prompt`() {
         val session = GemmaSession(FakeEngine(), contextWindow = 8192)
@@ -92,15 +80,12 @@ class GemmaSessionTest {
             "Let me look.",
             listOf(FunctionCall("1", "run_shell_command", """{"command":"ls"}""")),
         )
-        // Scope both assertions to the conversation: the tool name and the `<|tool_call|>`
-        // token both appear legitimately in the system prompt (tool list, format rules).
         val prompt = session.buildPrompt()
         val conversation = prompt.substringAfter("<|user|>")
         assertEquals(1, Regex(Regex.escape("""{"command":"ls"}""")).findAll(conversation).count())
         assertFalse("call must not also be re-emitted as a tag", conversation.contains("<|tool_call|>"))
     }
 
-    /** Only the newest turn's attachments may emit markers, or mtmd tokenization fails. */
     @Test
     fun `only the current turn emits media markers`() {
         val session = GemmaSession(FakeEngine(), contextWindow = 8192)
@@ -131,10 +116,6 @@ class GemmaSessionTest {
         assertTrue("oldest turns should have been evicted", history.size < 16)
     }
 
-    /**
-     * Even under a budget too small for the conversation, the newest user turn must survive —
-     * a prompt trimmed down to just the system message asks the model nothing at all.
-     */
     @Test
     fun `newest user turn is never evicted`() {
         val session = GemmaSession(FakeEngine(), contextWindow = 8192)
@@ -149,7 +130,6 @@ class GemmaSessionTest {
         )
     }
 
-    /** Tool results ride as user turns and same-role runs merge, for template safety. */
     @Test
     fun `model template receives alternating supported roles`() {
         val fake = FakeEngine(hasChatTemplate = true) { _, _ -> "RENDERED" }

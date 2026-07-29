@@ -15,7 +15,6 @@ import kotlinx.coroutines.SupervisorJob
 import java.io.File
 
 class MainApplication : Application() {
-
     lateinit var permissionManager: PermissionManager
         private set
     lateinit var workspaceManager: WorkspaceManager
@@ -27,16 +26,12 @@ class MainApplication : Application() {
     lateinit var gitCredentialManager: GitCredentialManager
         private set
 
-    /** App-wide shell + package backend shared by the agent tools and workspace/git ops. */
     lateinit var shell: SimpleShell
         private set
 
-    /** NPU/CPU/GPU usage sampler shown in the chat status bar. */
     val resourceMonitor: ResourceMonitor = ResourceMonitor()
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-    /** User's own persistent system instructions (Settings → Custom Instructions). Saved
-     *  across launches and folded into the hidden system prompt fed to every model. */
     private val settingsPrefs by lazy { getSharedPreferences("vibe_settings", MODE_PRIVATE) }
     var customInstructions: String
         get() = settingsPrefs.getString("custom_instructions", "").orEmpty()
@@ -54,8 +49,6 @@ class MainApplication : Application() {
             it.setEnvOverrides(gitCredentialManager.getAuthEnv() + mapOf("GIT_TERMINAL_PROMPT" to "0"))
         }
         workspaceManager = WorkspaceManager(this, shell)
-        // Default the shell's cwd to the base working directory so agent-initiated
-        // clones/commands land in the organized projects folder.
         shell.setWorkingDir(workspaceManager.getBaseDir())
         bypassController = BypassController(this)
         modelManager = ModelManager(this)
@@ -67,12 +60,6 @@ class MainApplication : Application() {
         }
     }
 
-    /**
-     * Persist uncaught JVM exceptions (including OutOfMemoryError) to files/crash.log before
-     * the process dies, so a crash "after multiple interactions" is diagnosable via
-     * `run-as com.coding.assistant cat files/crash.log` even without root/tombstone access.
-     * Chains to the default handler so the OS still records/kills as usual.
-     */
     private fun installCrashLogger() {
         val prev = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, err ->
@@ -91,7 +78,6 @@ class MainApplication : Application() {
         }
     }
 
-    /** Refresh git auth env on the shared shell (call after the token changes). */
     fun refreshGitEnv() {
         if (::shell.isInitialized) {
             shell.setEnvOverrides(gitCredentialManager.getAuthEnv() + mapOf("GIT_TERMINAL_PROMPT" to "0"))

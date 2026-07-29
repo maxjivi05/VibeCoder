@@ -19,16 +19,9 @@ import java.net.URLDecoder
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
-/** One search result, from any source. */
 internal data class SearchHit(val title: String, val url: String, val snippet: String)
 
-/**
- * Web research tool that can actually browse: search the web, open a URL and read its
- * readable text, AND surface the links found on that page (with their real URLs) so the
- * agent can follow them and drill deeper — call the tool again with a link to read it.
- */
 class WebResearchTool : AgentTool {
-    /** User's GitHub token when configured — raises API rate limits for repo search. */
     var githubToken: String? = null
 
     override val name: String = "execute_web_research"
@@ -64,8 +57,6 @@ class WebResearchTool : AgentTool {
         .followSslRedirects(true)
         .build()
 
-    // Desktop UA — search engines return proper organic results for it. Mobile UAs make
-    // Bing serve trending-news filler for natural-language/question queries.
     private val UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
         "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
@@ -87,10 +78,6 @@ class WebResearchTool : AgentTool {
         }
     }
 
-    // ------------------------------------------------------------------
-    // Read a page: readable text + the links on it (so the agent can follow them).
-    // ------------------------------------------------------------------
-
     private fun readPage(url: String, maxText: Int = 6000, maxLinks: Int = 25): String {
         val html = httpGet(url) ?: return "Could not fetch $url"
         val doc = Jsoup.parse(html, url)
@@ -98,13 +85,10 @@ class WebResearchTool : AgentTool {
         val title = doc.title()
         doc.select("script, style, noscript, svg, iframe").remove()
 
-        // Main readable content, falling back to the whole body.
         val main = doc.select("main, article, [role=main], #content, .content, .post, .article-body")
             .firstOrNull() ?: doc.body()
         val text = (main?.text() ?: "").trim()
 
-        // Prefer content links (inside the article body); supplement from the whole page
-        // only if the body yielded too few — this favours real research links over nav chrome.
         val links = LinkedHashMap<String, String>()
         (main ?: doc).let { collectLinks(it, url, maxLinks, links) }
         if (links.size < maxLinks) collectLinks(doc, url, maxLinks, links)
@@ -124,7 +108,6 @@ class WebResearchTool : AgentTool {
         }
     }
 
-    // Junk/utility URL fragments that aren't worth following for research.
     private val junkUrl = Regex(
         "(Special:|/w/index\\.php|action=edit|action=history|oldid=|&returnto=|/login|/signin|" +
             "/signup|/register|MobileOptions|/wiki/(Help|Wikipedia|Portal|Template|Category|File|Talk):|" +
@@ -132,9 +115,6 @@ class WebResearchTool : AgentTool {
         RegexOption.IGNORE_CASE,
     )
 
-    // Search engines / social / auth hosts. Never surface these as followable links —
-    // otherwise the model "follows" a page's Google/Bing/Yahoo/social chrome and ends up
-    // searching search engines (google-on-google) instead of researching the topic.
     private val skipHost = Regex(
         "(^|\\.)(google\\.|bing\\.|yahoo\\.|duckduckgo\\.|mojeek\\.|baidu\\.|yandex\\.|ecosia\\.|" +
             "facebook\\.|twitter\\.|x\\.com|instagram\\.|linkedin\\.|pinterest\\.|reddit\\.com/login|" +
@@ -147,7 +127,6 @@ class WebResearchTool : AgentTool {
         skipHost.containsMatchIn(host) || skipHost.containsMatchIn(url)
     }.getOrDefault(false)
 
-    /** Collect absolute, deduped, followable links from [scope] into [into] (http(s), real text). */
     private fun collectLinks(
         scope: org.jsoup.nodes.Element,
         baseUrl: String,
@@ -161,24 +140,17 @@ class WebResearchTool : AgentTool {
             if (!href.startsWith("http")) continue
             if (href == base || into.containsKey(href)) continue
             if (junkUrl.containsMatchIn(href)) continue
-            if (isSkippableHost(href)) continue                     // no search-engine/social chrome
+            if (isSkippableHost(href)) continue
             val label = a.text().trim().ifBlank { a.attr("title").trim() }
-            if (label.length < 3) continue                          // skip icon/empty links
+            if (label.length < 3) continue
             into[href] = label.take(80)
         }
     }
-
-    // ------------------------------------------------------------------
-    // Search (DuckDuckGo, with clean target URLs). Optionally deep-read top hits.
-    // ------------------------------------------------------------------
-
 
     private fun searchWeb(query: String, deep: Boolean): String {
         val sweep = webSweep(query)
         val hits = sweep.hits
         if (hits.isEmpty()) {
-            // Blocked engines and a genuine empty index are completely different facts, and
-            // conflating them is what makes the assistant assert that something isn't real.
             return if (sweep.blocked.isNotEmpty()) {
                 "SEARCH UNAVAILABLE for \"$query\". Engines tried: ${sweep.tried.joinToString(", ")}; " +
                     "blocked by anti-bot checks: ${sweep.blocked.joinToString(", ")}. " +
@@ -229,13 +201,8 @@ class WebResearchTool : AgentTool {
         return sb.toString()
     }
 
-    /** Results handed to the model. More than this just burns context on weaker hits. */
     private val MAX_RESULTS = 8
 
-    /**
-     * Outcome of a search sweep. [hits] are results that genuinely match the query; [weak]
-     * are near-misses kept separate so they can be labelled rather than read as answers.
-     */
     private data class SweepResult(
         val hits: List<SearchHit>,
         val weak: List<SearchHit>,
@@ -243,15 +210,6 @@ class WebResearchTool : AgentTool {
         val blocked: List<String>,
     )
 
-    /**
-     * Query several independent sources and merge.
-     *
-     * Bing and DuckDuckGo now answer scrapers with a captcha interstitial (HTTP 200/202 with
-     * a challenge body), so a first-wins chain over them silently degraded to "no results" —
-     * which the model reported as "that doesn't exist". This runs a scrape-friendly engine
-     * plus two JSON APIs that don't gate bots, and reports blocked engines separately from
-     * a genuine zero-result answer.
-     */
     private fun webSweep(query: String): SweepResult {
         val q = URLEncoder.encode(query, "UTF-8")
         val tried = mutableListOf<String>()
@@ -264,9 +222,7 @@ class WebResearchTool : AgentTool {
             produced.forEach { hits.putIfAbsent(it.url, it) }
         }
 
-        // Mojeek: independent index, scrape-friendly, good on natural-language queries.
         consume("Mojeek", mojeek(q))
-        // GitHub: the highest-signal source for developer names that general engines bury.
         consume("GitHub", githubRepos(query))
 
         if (hits.isEmpty()) {
@@ -294,9 +250,6 @@ class WebResearchTool : AgentTool {
         )
     }
 
-    // Pure-noise SEO domains that carry no informational value for research/coding queries
-    // (crossword solvers, wallpaper dumps, lyric mills, content farms). Filtered from
-    // results so they don't rank above real sources or waste a deep-read slot.
     private val fillerDomain = Regex(
         "(crossword|wordplays|wallpaper|lyrics|azlyrics|answers\\.com|" +
         "coursehero|scribd|slideshare|quizlet|pinterest\\.|tumblr\\.|" +
@@ -304,7 +257,6 @@ class WebResearchTool : AgentTool {
         RegexOption.IGNORE_CASE,
     )
 
-    /** Remove obvious filler-domain hits, but never return empty — keep originals if all filtered. */
     private fun dropFiller(hits: List<SearchHit>): List<SearchHit> {
         val kept = hits.filterNot { fillerDomain.containsMatchIn(it.url) }
         return if (kept.isNotEmpty()) kept else hits
@@ -315,7 +267,6 @@ class WebResearchTool : AgentTool {
         val doc = Jsoup.parse(html, "https://www.mojeek.com/")
         val out = ArrayList<SearchHit>()
         val seen = HashSet<String>()
-        // Each result: <li> … <h2><a class="title" href="…">Title</a></h2> <p class="s">snippet</p>
         for (a in doc.select("a.title[href]")) {
             val url = a.absUrl("href")
             if (!url.startsWith("http") || url.contains("mojeek.com") || !seen.add(url)) continue
@@ -333,11 +284,8 @@ class WebResearchTool : AgentTool {
         val doc = Jsoup.parse(html, "https://www.bing.com/")
         val out = ArrayList<SearchHit>()
         val seen = HashSet<String>()
-        // b_algo is the classic organic-result container; the looser selectors catch the
-        // newer markup Bing serves to some clients.
         val results = doc.select("li.b_algo").ifEmpty { doc.select("#b_results > li, .b_algoheader") }
         for (li in results) {
-            // Bing wraps the <h2> title inside the result anchor: <a href><h2>title</h2></a>.
             val a = li.selectFirst("a:has(h2)") ?: li.selectFirst("h2 a[href]")
                 ?: li.selectFirst("a[href^=http]") ?: continue
             val url = a.absUrl("href")
@@ -373,7 +321,6 @@ class WebResearchTool : AgentTool {
         return out
     }
 
-    /** Turn a DuckDuckGo redirect (…/l/?uddg=<encoded real url>) into the real target URL. */
     private fun cleanTarget(href: String): String {
         val marker = "uddg="
         val idx = href.indexOf(marker)
@@ -385,8 +332,6 @@ class WebResearchTool : AgentTool {
         return href
     }
 
-    // ------------------------------------------------------------------
-
     private fun httpGet(url: String): String? = runCatching {
         val request = Request.Builder()
             .url(url)
@@ -397,7 +342,6 @@ class WebResearchTool : AgentTool {
         client.newCall(request).execute().use { resp -> resp.body?.string() }
     }.getOrNull()
 
-    /** GET returning parsed body only for a 2xx that isn't an anti-bot interstitial. */
     private fun httpGetJson(url: String, bearer: String? = null): String? = runCatching {
         val b = Request.Builder()
             .url(url)
@@ -409,11 +353,6 @@ class WebResearchTool : AgentTool {
         }
     }.getOrNull()
 
-    /**
-     * Search engines increasingly answer scrapers with a JS/captcha interstitial that still
-     * carries HTTP 200. Treating that as "zero results" is dangerous here: the model then
-     * reports the subject doesn't exist. Detect it so it can be reported as a blocked engine.
-     */
     private fun isChallengePage(html: String?): Boolean {
         if (html == null) return true
         if (html.length < 60_000 && Regex("(?i)(captcha|are you a robot|unusual traffic|" +
@@ -421,11 +360,6 @@ class WebResearchTool : AgentTool {
                 .containsMatchIn(html)) return true
         return false
     }
-
-    // ------------------------------------------------------------------
-    // GitHub repository search — unauthenticated works, and it is by far the best
-    // source for developer-specific names that general engines rank poorly.
-    // ------------------------------------------------------------------
 
     private fun githubRepos(query: String, limit: Int = 4): List<SearchHit> {
         val q = URLEncoder.encode(query, "UTF-8")
@@ -453,11 +387,6 @@ class WebResearchTool : AgentTool {
         }.getOrDefault(emptyList())
     }
 
-    // ------------------------------------------------------------------
-    // Wikipedia — a JSON API that never serves a bot challenge, so it is the
-    // last line of defence when every scraped engine is blocked.
-    // ------------------------------------------------------------------
-
     private fun wikipedia(query: String, limit: Int = 3): List<SearchHit> {
         val q = URLEncoder.encode(query, "UTF-8")
         val body = httpGetJson(
@@ -480,41 +409,20 @@ class WebResearchTool : AgentTool {
     }
 }
 
-/**
- * Relevance ranking for search results, kept separate from network I/O so it can be
- * unit-tested offline — this is the logic that decides what the model reads first.
- */
 internal object SearchRanker {
-    // Words that carry no matching signal, so they shouldn't count toward coverage.
     private val stopWords = setOf(
         "what", "whats", "who", "why", "how", "when", "where", "which", "the", "a", "an",
         "is", "are", "was", "were", "does", "do", "did", "for", "of", "to", "in", "on",
         "and", "or", "vs", "with", "about", "can", "should", "it", "its", "this", "that",
     )
 
-    /**
-     * Order results by how well they actually match the query.
-     *
-     * Web indexes stem and fuzzy-match aggressively: searching "WinNative" returned nine
-     * pages about "Winnats Pass" (a hill in Derbyshire) ahead of the GitHub project of that
-     * exact name. Results were previously emitted in engine order, so the model read nine
-     * irrelevant hits first and concluded the term was unrelated to anything. Hits that
-     * don't contain any meaningful query token are demoted, and dropped entirely when
-     * genuine matches exist.
-     */
     fun rank(query: String, hits: List<SearchHit>): List<Pair<SearchHit, Int>> {
         if (hits.isEmpty()) return emptyList()
         val raw = query.lowercase().trim()
         val tokens = raw.split(Regex("[^a-z0-9.+#]+"))
             .filter { it.length >= 3 && it !in stopWords }
-        // Score against the CONTENT of the question, not its wording. Matching the literal
-        // "what is llama.cpp" rewarded SEO posts titled with the question and pushed the
-        // official llama.cpp repository down to third place.
         val phrase = tokens.joinToString(" ").ifBlank { raw }
         val squashed = phrase.replace(Regex("[^a-z0-9]"), "")
-        // Match whole words only. Substring matching let "not", "real" and "thing" all
-        // "match" inside the single word "notrealthings", scoring an unrelated YouTube
-        // channel as a 60%-coverage hit for a nonsense query.
         val tokenPatterns = tokens.map { Regex("""\b${Regex.escape(it)}\b""") }
 
         fun score(h: SearchHit): Int {
@@ -527,9 +435,6 @@ internal object SearchRanker {
             if (title.contains(phrase)) s += 100
             if (squashed.length >= 4 && urlSquashed.contains(squashed)) s += 80
             if (snippet.contains(phrase)) s += 30
-            // The thing literally NAMED the query beats things merely mentioning it: a repo
-            // called "WinNative" should outrank a sibling repo from the same org that simply
-            // has more stars.
             val slug = url.trimEnd('/').substringAfterLast('/').replace(Regex("[^a-z0-9]"), "")
             if (squashed.length >= 4 && slug == squashed) s += 60
 
@@ -538,17 +443,11 @@ internal object SearchRanker {
                 val present = tokenPatterns.count { it.containsMatchIn(haystack) }
                 val coverage = present.toDouble() / tokens.size
                 s += (40.0 * coverage).toInt()
-                // Matching only a stray common word ("not", "real") is not a match. Anything
-                // below half the query's meaningful tokens is a stemmed near-miss, and must
-                // not be presented to the model as an answer.
                 if (coverage < 0.5 && !title.contains(phrase)) s -= 100
             }
 
-            // Source priors: GitHub is authoritative for developer names that general
-            // indexes rank poorly; Wikipedia is a reliable definition for general terms.
             if (url.contains("github.com")) s += 25
             if (url.contains("wikipedia.org")) s += 10
-            // Official docs / package registries beat blog reposts.
             if (Regex("(docs?\\.|developer\\.|\\.dev/|readthedocs|npmjs\\.com|crates\\.io|pypi\\.org)")
                     .containsMatchIn(url)) s += 15
             return s
@@ -556,6 +455,4 @@ internal object SearchRanker {
 
         return hits.map { it to score(it) }.sortedByDescending { it.second }
     }
-
-
 }

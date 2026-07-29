@@ -59,7 +59,6 @@ fun OnboardingScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(24.dp),
         ) {
-            // Logo area
             Text(
                 text = "</>",
                 style = MaterialTheme.typography.displayLarge,
@@ -80,7 +79,6 @@ fun OnboardingScreen(
 
             Spacer(Modifier.height(16.dp))
 
-            // Permission tier selection
             ElevatedCard(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
@@ -103,7 +101,6 @@ fun OnboardingScreen(
                         color = TextSecondary,
                     )
 
-                    // Accept Tier
                     PermissionOptionCard(
                         title = "Accept — Full Storage Access",
                         description = "Prompts Android's system dialog for " +
@@ -124,7 +121,6 @@ fun OnboardingScreen(
                         },
                     )
 
-                    // Auto Tier
                     PermissionOptionCard(
                         title = "Auto — Shizuku / Root",
                         description = "Automatically grants permissions via Shizuku API " +
@@ -139,7 +135,6 @@ fun OnboardingScreen(
                         },
                     )
 
-                    // Bypass Tier
                     PermissionOptionCard(
                         title = "Bypass — Sandbox Mode",
                         description = "Scope the agent to the app's internal sandbox. " +

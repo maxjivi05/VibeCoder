@@ -1,9 +1,5 @@
 package com.coding.assistant.ui.components
 
-/**
- * Shared data models for the interactive diff viewer.
- * Used by both AgentLoop (diff computation) and DiffSheet (rendering).
- */
 data class DiffHunk(
     val filePath: String,
     val hunks: List<DiffLine>,

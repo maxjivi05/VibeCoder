@@ -34,7 +34,6 @@ class EditWorkspaceFile : AgentTool {
             val findRegex = args["findRegex"]?.toString() ?: ""
             val replaceString = args["replaceString"]?.toString() ?: ""
 
-            // File creation: if file doesn't exist, write replaceString as content
             if (!safeFileHelper.exists(filePath)) {
                 safeFileHelper.writeText(filePath, replaceString).fold(
                     onSuccess = {
@@ -60,7 +59,6 @@ class EditWorkspaceFile : AgentTool {
             }
             val originalContent = originalResult.getOrThrow()
 
-            // Empty findRegex means replace entire file content
             if (findRegex.isBlank()) {
                 safeFileHelper.writeText(filePath, replaceString).fold(
                     onSuccess = {
@@ -98,13 +96,11 @@ class EditWorkspaceFile : AgentTool {
                 )
             }
 
-            // Create backup (always try direct for backup, saved alongside original)
             try {
                 val backupFile = File(File(filePath).parentFile, "${File(filePath).name}.bak")
                 backupFile.writeText(originalContent)
             } catch (_: Exception) {}
 
-            // Write new content
             safeFileHelper.writeText(filePath, newContent).fold(
                 onSuccess = {
                     val newHash = sha256(newContent)

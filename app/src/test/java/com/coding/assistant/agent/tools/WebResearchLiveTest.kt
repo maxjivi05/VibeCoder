@@ -5,14 +5,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 
-/**
- * Live network probes for the research tool. These hit the real internet, so they are
- * skipped unless `-DliveNet=true` is passed — CI and offline builds stay green.
- *
- * Run with:  ./gradlew :app:testDebugUnitTest --tests '*WebResearchLiveTest*' -DliveNet=true
- */
 class WebResearchLiveTest {
-
     private val tool = WebResearchTool()
 
     private fun live() = assumeTrue(System.getProperty("liveNet") == "true")

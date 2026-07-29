@@ -29,7 +29,6 @@ data class WorkspaceProject(
 )
 
 class FileIndexer(private val context: Context) {
-
     companion object {
         private val SOURCE_EXTENSIONS = setOf(
             "kt", "kts", "java", "xml", "json", "gradle", "properties",
@@ -239,23 +238,16 @@ class FileIndexer(private val context: Context) {
         return LANGUAGE_MAP[ext] ?: ext.uppercase()
     }
 
-    // ==================================================================
-    // STRUCTURAL MAP (box-drawing tree)
-    // ==================================================================
-
     fun buildStructuralMap(project: WorkspaceProject): String {
         val sb = StringBuilder()
         sb.appendLine("Project: ${project.rootPath}")
         sb.appendLine("Files: ${project.fileCount}, Size: ${formatSize(project.totalSizeBytes)}")
         sb.appendLine()
 
-        // Build tree from file paths
         val tree = buildPathTree(project)
 
-        // Print tree
         printTree(sb, tree, "")
 
-        // Language breakdown
         if (project.languageBreakdown.isNotEmpty()) {
             sb.appendLine()
             sb.appendLine("Languages:")
@@ -265,7 +257,6 @@ class FileIndexer(private val context: Context) {
             }
         }
 
-        // Token estimate summary
         val totalEstimatedTokens = project.files.sumOf { it.estimatedTokens }
         sb.appendLine()
         sb.appendLine("Estimated tokens: ${formatNumber(totalEstimatedTokens)}")
@@ -314,7 +305,6 @@ class FileIndexer(private val context: Context) {
             }
         }
 
-        // Sort: directories first, then files, alphabetical
         fun sortTree(node: TreeNode) {
             node.children.sortWith(compareBy<TreeNode> { it.isFile }.thenBy { it.name.lowercase() })
             for (child in node.children) {

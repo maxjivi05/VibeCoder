@@ -10,7 +10,6 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 class CloneGitHubRepo : AgentTool {
-    /** Shared shell — used only to resolve the default target directory (cwd). */
     var shell: SimpleShell? = null
 
     override val name: String = "clone_github_repository"
@@ -43,7 +42,6 @@ class CloneGitHubRepo : AgentTool {
                 ?: File(cwd, repoName).absolutePath
             val targetFile = File(targetDir)
 
-            // Already cloned? Report it rather than clobbering.
             if (File(targetFile, ".git").exists()) {
                 return@withContext ToolResult.Success("Repository already present at $targetDir.")
             }

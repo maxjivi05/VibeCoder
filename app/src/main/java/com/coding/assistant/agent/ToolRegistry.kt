@@ -58,8 +58,6 @@ class ToolRegistry(
         editWorkspaceFile.safeFileHelper = safeFileHelper
 
         if (context != null) {
-            // Prefer the app-wide shared shell so the agent, workspace and git ops all
-            // use the same package prefix, PATH, env and working directory.
             val shared = (context.applicationContext as? com.coding.assistant.MainApplication)?.shell
             val sh = shared ?: SimpleShell(context).also { it.busyBox = BusyBoxManager(context) }
             runShellCommand.shell = sh
@@ -69,7 +67,6 @@ class ToolRegistry(
 
     fun setGitEnv(env: Map<String, String>) {
         runShellCommand.shell?.setEnvOverrides(env)
-        // The same token raises the GitHub API rate limit for repo search in web research.
         webResearchTool.githubToken = env["GH_TOKEN"] ?: env["GITHUB_TOKEN"]
     }
 
@@ -90,7 +87,6 @@ class ToolRegistry(
 
     fun getTool(name: String): AgentTool? = tools[name]
 
-    /** Parse a JSON object string into a flat arg map (nested objects kept as JSON strings). */
     private fun jsonToMap(s: String): Map<String, Any> = try {
         kotlinx.serialization.json.Json.parseToJsonElement(s).jsonObject.mapValues { (_, v) ->
             (v as? kotlinx.serialization.json.JsonPrimitive)?.let {
@@ -99,16 +95,9 @@ class ToolRegistry(
         }
     } catch (_: Exception) { emptyMap() }
 
-    /**
-     * Small models often mis-route tool calls — e.g. calling run_shell_command with
-     * write_file's args, or `command:"write_file"` with a nested `args` object. Detect those
-     * and dispatch to the tool the model actually meant, so the call succeeds instead of
-     * failing with a confusing "Missing arg: command" / "Cannot run program write_file".
-     */
     private fun normalizeCall(name: String, args: Map<String, Any>): Pair<String, Map<String, Any>> {
         if (name != "run_shell_command") return name to args
         val cmd = (args["command"] as? String)?.trim()
-        // A) run_shell_command wrapping another tool: {command:"write_file", args:{...}}
         if (!cmd.isNullOrBlank() && tools.containsKey(cmd) && cmd != "run_shell_command") {
             val inner = when (val raw = args["args"]) {
                 is String -> jsonToMap(raw)
@@ -117,7 +106,6 @@ class ToolRegistry(
             }
             return cmd to inner
         }
-        // B) run_shell_command handed a file-tool's args directly (no shell `command`).
         if (cmd.isNullOrBlank() && args.containsKey("filePath")) {
             val target = when {
                 args.containsKey("content") -> "write_file"
@@ -132,8 +120,6 @@ class ToolRegistry(
     suspend fun execute(rawName: String, rawArgs: Map<String, Any>, timeoutMs: Long? = null): ToolResult {
         val (name, args) = normalizeCall(rawName, rawArgs)
         val tool = tools[name] ?: return ToolResult.Error("Unknown tool: $name")
-        // Honor a caller-requested timeout (e.g. long `pkg install`/compile runs) with a
-        // buffer over the command's own timeout, capped so a tool can't hang forever.
         val effective = timeoutMs ?: run {
             val secs = (args["timeoutSeconds"] as? Number)?.toLong()
             if (secs != null) (secs * 1000 + 15_000).coerceIn(DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS)

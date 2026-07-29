@@ -7,30 +7,15 @@ import android.system.ErrnoException
 import androidx.documentfile.provider.DocumentFile
 import java.io.File
 
-/**
- * Helper for file I/O that falls back to SAF (Storage Access Framework)
- * when direct filesystem access fails (e.g., EROFS on external SD cards).
- * SAF writes use the tree URI the user granted via OpenDocumentTree.
- */
 class SafeFileHelper(
     private val context: Context?,
     private val workspaceRootUri: Uri?,
     private val workspaceRootName: String?,
 ) {
-
-    /**
-     * Resolve a model-supplied path to an absolute one. A relative path (e.g. "src/main.py")
-     * is resolved INSIDE the active project root, so the model works in the picked repo
-     * without needing to know its absolute location. Absolute paths pass through unchanged.
-     */
     private fun resolve(filePath: String): String {
         if (filePath.startsWith("/")) return filePath
         val root = workspaceRootName
         if (!root.isNullOrBlank() && root.startsWith("/")) return File(root, filePath).path
-        // No workspace selected: resolve into the app's default working dir (which the
-        // shell's cwd also points at) instead of "/", which is read-only. This is what
-        // lets the model create + run a script (e.g. write script.py, then `python
-        // script.py`) even with no repo open.
         context?.filesDir?.let { fd ->
             val base = File(fd, "projects").apply { mkdirs() }
             return File(base, filePath).path
@@ -49,10 +34,8 @@ class SafeFileHelper(
         return direct
     }
 
-    /** Result of a bounded read: text (≤ maxBytes), whether more remained, and total size. */
     data class ReadResult(val text: String, val truncated: Boolean, val totalBytes: Long)
 
-    /** Byte size of a file, or -1 if unknown. */
     fun size(filePath: String): Long {
         val path = resolve(filePath)
         val f = File(path)
@@ -64,10 +47,6 @@ class SafeFileHelper(
         return -1
     }
 
-    /**
-     * Read at most [maxBytes] bytes of a file as UTF-8 — never loads the whole file into
-     * memory, so a huge/binary file can't OOM the process.
-     */
     fun readTextLimited(filePath: String, maxBytes: Int): Result<ReadResult> {
         val cap = maxBytes.coerceAtLeast(1)
         val path = resolve(filePath)
@@ -136,10 +115,6 @@ class SafeFileHelper(
         return false
     }
 
-    // ==================================================================
-    // DIRECT FILESYSTEM
-    // ==================================================================
-
     private fun tryDirectRead(filePath: String): Result<String> {
         return try {
             val file = File(filePath)
@@ -162,10 +137,6 @@ class SafeFileHelper(
             Result.failure(e)
         }
     }
-
-    // ==================================================================
-    // SAF fallback
-    // ==================================================================
 
     private fun resolveSafFile(aiFilePath: String): DocumentFile? {
         val rootUri = workspaceRootUri ?: return null

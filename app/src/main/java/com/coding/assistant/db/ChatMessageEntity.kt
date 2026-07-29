@@ -13,7 +13,7 @@ data class ChatMessageEntity(
     val sessionId: String,
 
     @ColumnInfo(name = "role")
-    val role: String, // SYSTEM, USER, ASSISTANT, TOOL
+    val role: String,
 
     @ColumnInfo(name = "content")
     val content: String,

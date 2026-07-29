@@ -14,18 +14,11 @@ data class CatalogModel(
     val minRamMb: Int,
     val license: String,
     val supportedBackends: List<String> = listOf("CPU", "GPU"),
-    // Multimodal projector (mmproj) — the vision/audio encoder that must sit next to the
-    // .gguf for image/audio analysis to work. Downloaded alongside the model (best-effort).
-    // Null for text-only models. Without it the engine can't see images and would otherwise
-    // hallucinate descriptions, so it's a required companion for multimodal models.
     val mmprojRepo: String? = null,
     val mmprojFile: String? = null,
 )
 
 object ModelCatalog {
-    /**
-     * Every catalog entry, including ones the current engine cannot load — see [models].
-     */
     private val allModels: List<CatalogModel> = listOf(
         CatalogModel(
             id = "gemma-4-E4B-npu",
@@ -41,15 +34,9 @@ object ModelCatalog {
             minRamMb = 6144,
             license = "Gemma",
             supportedBackends = listOf("NPU", "CPU"),
-            // Gemma 4 E4B is multimodal — pull its vision/audio projector so images and
-            // audio actually work (otherwise the model can't see attachments).
             mmprojRepo = "google/gemma-4-E4B-it-qat-q4_0-gguf",
             mmprojFile = "mmproj-gemma-4-E4B-it-Q8_0.gguf",
         ),
-        // --- NPU-capable models (Q4_0 / MXFP4 — repacked onto the Hexagon HTP) ---
-        // Ordered by capability. The Hexagon backend accelerates MUL_MAT for ANY
-        // architecture as long as the weights are Q4_0/Q8_0/MXFP4; K-quants run on CPU.
-        // All URLs verified downloadable from Hugging Face.
         CatalogModel(
             id = "qwen3-4b-2507-npu",
             name = "Qwen3 4B Instruct 2507 (NPU)",
@@ -386,15 +373,6 @@ object ModelCatalog {
         ),
     )
 
-    /**
-     * The models the app can actually run.
-     *
-     * Inference goes through llama.cpp ([com.coding.assistant.ai.LlamaEngine]), which reads
-     * GGUF only. The `.litertlm` entries in [allModels] are LiteRT-LM format: offering them
-     * meant a multi-GB download that ended in "Failed to load model into llama.cpp". They
-     * stay in the list for reference but are never shown, searched, or auto-selected. If a
-     * LiteRT-LM engine is reintroduced, widen this filter to match the loaded backend.
-     */
     val models: List<CatalogModel> =
         allModels.filter { it.fileName.endsWith(".gguf", ignoreCase = true) }
 
@@ -415,11 +393,6 @@ object ModelCatalog {
 
     val defaultModel: CatalogModel get() = models.first()
 
-    /**
-     * The best NPU coding model that fits [deviceRamMb]: prefer the strongest dedicated coder
-     * whose minRam fits, falling back to the smaller Qwen coder / instruct. Used by the
-     * "Best for coding" one-tap switch — Gemma-E4B is weak at multi-step file/tool coding.
-     */
     fun bestCodingModel(deviceRamMb: Int): CatalogModel {
         val coders = listOf("qwen2.5-coder-7b-npu", "qwen3-4b-2507-npu", "qwen2.5-3b-npu")
             .mapNotNull { id -> models.find { it.id == id } }

@@ -23,7 +23,6 @@ import java.io.File
 import java.io.FileOutputStream
 
 class AudioCaptureService : Service() {
-
     companion object {
         private const val CHANNEL_ID = "voice_capture"
         private const val NOTIFICATION_ID = 1001
@@ -205,7 +204,6 @@ class AudioCaptureService : Service() {
                     continue
                 }
 
-                // Normalize audio level for UI waveform
                 val peak = frameBuffer.maxOf { abs(it.toFloat()).coerceAtLeast(1f) }
                 _audioLevel.value = (peak / Short.MAX_VALUE.toFloat()).coerceIn(0f, 1f)
 
@@ -226,10 +224,6 @@ class AudioCaptureService : Service() {
         audioRecord = null
         _audioLevel.value = 0f
     }
-
-    // ==================================================================
-    // NOTIFICATIONS
-    // ==================================================================
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -267,10 +261,6 @@ class AudioCaptureService : Service() {
         nm.notify(NOTIFICATION_ID, notification)
     }
 
-    // ==================================================================
-    // WAKE LOCK
-    // ==================================================================
-
     private fun acquireWakeLock() {
         try {
             val pm = getSystemService(POWER_SERVICE) as PowerManager
@@ -289,10 +279,6 @@ class AudioCaptureService : Service() {
             wakeLock = null
         } catch (_: Exception) {}
     }
-
-    // ==================================================================
-    // UTILITY
-    // ==================================================================
 
     private fun shortsToBytes(shorts: ShortArray, bytes: ByteArray) {
         for (i in shorts.indices) {

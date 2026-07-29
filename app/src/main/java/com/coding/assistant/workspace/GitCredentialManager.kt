@@ -10,7 +10,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 
 class GitCredentialManager(context: Context) {
-
     private val prefs: SharedPreferences by lazy {
         val masterKey = MasterKey.Builder(context)
             .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
@@ -69,7 +68,6 @@ class GitCredentialManager(context: Context) {
     }
 
     fun getAuthEnv(): Map<String, String> {
-        // Always keep git non-interactive so it never blocks on a credential prompt.
         val base = mapOf(
             "GIT_ASKPASS" to "/system/bin/echo",
             "GIT_TERMINAL_PROMPT" to "0",

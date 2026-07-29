@@ -18,7 +18,6 @@ import com.coding.assistant.ui.theme.CodingAssistantTheme
 import com.coding.assistant.ui.theme.NeuralBackground
 
 class MainActivity : ComponentActivity() {
-
     private lateinit var agentLoop: AgentLoop
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -28,9 +27,6 @@ class MainActivity : ComponentActivity() {
         val app = application as MainApplication
         val db = AppDatabase.getInstance(this)
 
-        // Size the model's token window to the device's RAM. This is the engine's real
-        // capacity (prompt + generation) — the KV cache is allocated for it, and the
-        // prompt must never exceed it or the native engine aborts.
         val am = getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager
         val memInfo = android.app.ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
         val ramGb = memInfo.totalMem / (1024L * 1024L * 1024L)
@@ -40,19 +36,14 @@ class MainActivity : ComponentActivity() {
             else -> 4096
         }
 
-        // llama.cpp engine — runs the Gemma 4 E4B q4_0 GGUF on the Hexagon NPU (HTP),
-        // falling back to CPU if the DSP isn't reachable.
         val engine = LlamaEngine(
             context = app,
             config = LlamaEngineConfig(
-                // The user-selected model (persisted); defaults to the Gemma 4 E4B NPU GGUF.
                 modelPath = app.modelManager.selectedModelPath(),
                 maxTokens = contextTokens,
             ),
         )
 
-        // Token counts come from the model's own vocab via JNI once it is loaded
-        // (chars/4 before that) — see LlamaEngine.countTokens.
         val session = GemmaSession(engine, contextWindow = contextTokens)
         val toolRegistry = ToolRegistry()
         val contextCompressor = ContextCompressor()
@@ -66,9 +57,7 @@ class MainActivity : ComponentActivity() {
             shell = app.shell,
         )
 
-        // Initialize shell and git env early so tools work even without an open workspace
         agentLoop.updateWorkspaceFileAccess(app, null, null)
-        // Feed the model the real, live tool descriptions (incl. BusyBox/pkg backend)
         session.updateToolDescriptions(toolRegistry.getToolDescriptions())
         session.setGitHubContext(app.gitCredentialManager.hasGitHubToken())
 

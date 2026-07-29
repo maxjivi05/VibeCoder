@@ -68,9 +68,7 @@ fun ChatScreen(
     thinkingText: String = "",
     engineReady: Boolean = false,
     engineLoading: Boolean = false,
-    /** Why the engine failed to load, when it did. Surfaced instead of a dead input box. */
     engineError: String? = null,
-    /** Whether the selected model's file is actually on disk. */
     modelDownloaded: Boolean = false,
     sessionName: String = "New Session",
     linkedWorkspace: String = "",
@@ -95,7 +93,6 @@ fun ChatScreen(
     onImportFile: (Uri) -> Unit = {},
     onImportPhoto: (Uri) -> Unit = {},
     onImportAudio: (Uri) -> Unit = {},
-    // Staged attachments: shown as chips above the input, sent with the next message.
     pendingAttachments: List<com.coding.assistant.ui.StagedAttachment> = emptyList(),
     onRemoveAttachment: (Int) -> Unit = {},
     isRecording: Boolean = false,
@@ -109,8 +106,6 @@ fun ChatScreen(
     var showShell by remember { mutableStateOf(false) }
     var showAttachMenu by remember { mutableStateOf(false) }
 
-    // Back within the Chat tab: close the session dialog / leave the Shell view first,
-    // taking priority over the app-level back handler while either is open.
     androidx.activity.compose.BackHandler(enabled = showSessionDialog || showShell) {
         when {
             showSessionDialog -> showSessionDialog = false
@@ -128,19 +123,13 @@ fun ChatScreen(
         uri?.let(onImportFile)
     }
 
-    // "At bottom" iff there is nothing more to scroll into view below. This is robust
-    // even for a streaming message taller than the screen (unlike offset math).
     val atBottom by remember { derivedStateOf { !listState.canScrollForward } }
-    // Stick-to-bottom intent: only keep pinned when the user is actually at the bottom.
-    // Re-evaluated when a scroll settles — programmatic scrolls end at the bottom (stays
-    // pinned); a user scroll-up ends above it (unpins) until they scroll back down.
     var autoScroll by remember { mutableStateOf(true) }
     LaunchedEffect(listState) {
         snapshotFlow { listState.isScrollInProgress }
             .collect { inProgress -> if (!inProgress) autoScroll = !listState.canScrollForward }
     }
 
-    // Scroll fully to the end, revealing the bottom of a taller-than-screen last item.
     suspend fun scrollToEnd() {
         val lastIdx = listState.layoutInfo.totalItemsCount - 1
         if (lastIdx < 0) return
@@ -152,11 +141,9 @@ fun ChatScreen(
         }
     }
 
-    // New message (incl. tall orange tool results) → pin to bottom if we were at bottom.
     LaunchedEffect(messages.size) {
         if (autoScroll && messages.isNotEmpty()) scrollToEnd()
     }
-    // Keep the bottom pinned as the streaming text (or tool output) grows.
     LaunchedEffect(streamingText, isStreaming) {
         if (autoScroll) scrollToEnd()
     }
@@ -171,11 +158,8 @@ fun ChatScreen(
         modifier = modifier,
         topBar = {
             Column(modifier = Modifier.statusBarsPadding()) {
-                // NPU / CPU / GPU usage strip — very top, compact.
                 UsageBar(usage = usage)
 
-                // Clear (left) · VibeCoder (center) · Compress (right) — directly under the
-                // monitors, almost touching, all on one row at the same height.
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -211,8 +195,6 @@ fun ChatScreen(
                     }
                 }
 
-                // Chat / Shell / Session control — tab between the conversation and the
-                // live shell, or open the session switcher to swap project/session.
                 ChatShellSessionToggle(
                     showShell = showShell,
                     shellCount = shellLog.size,
@@ -237,9 +219,6 @@ fun ChatScreen(
             Surface(
                 color = NeuralSurface,
                 tonalElevation = 4.dp,
-                // Sit directly on top of the keyboard (no black gap) when open, and just
-                // above the bottom nav bar when closed. The nav bar = the 80dp Material
-                // NavigationBar + the system gesture inset; pad by whichever is taller.
                 modifier = Modifier.windowInsetsPadding(
                     WindowInsets.ime.union(
                         WindowInsets.navigationBars.add(WindowInsets(bottom = 80.dp))
@@ -247,7 +226,6 @@ fun ChatScreen(
                 ),
             ) {
                 Column {
-                    // Staged attachments (chips) — shown above the input until sent.
                     if (pendingAttachments.isNotEmpty() || isRecording) {
                         AttachmentStrip(
                             attachments = pendingAttachments,
@@ -263,8 +241,6 @@ fun ChatScreen(
                     ) {
                         Box {
                             FilledIconButton(
-                                // While recording, the + becomes a Stop button; tapping it
-                                // ends the recording and stages the clip as an attachment.
                                 onClick = {
                                     if (isRecording) onStopRecording() else showAttachMenu = true
                                 },
@@ -358,7 +334,6 @@ fun ChatScreen(
                         Spacer(Modifier.width(4.dp))
 
                         val canSend = inputText.isNotBlank() || pendingAttachments.isNotEmpty()
-                        // Show Stop (red X) only while generating with nothing queued to send.
                         val showStop = (isThinking || isStreaming) && !canSend
                         FilledIconButton(
                             onClick = {
@@ -396,22 +371,12 @@ fun ChatScreen(
                 .padding(padding),
             verticalArrangement = Arrangement.spacedBy(0.dp),
         ) {
-            // Split the live stream: an intermediate tool-call round is "thinking" (its
-            // reasoning belongs in the collapsible card), whereas the model's final answer
-            // should type out live in a chat bubble. A tool round is identified by a call
-            // marker appearing in the stream.
             val streamHasToolCall = streamingText.let { s ->
                 s.contains("{\"function") || s.contains("\"function\"") ||
                     s.contains("<|tool_call") || s.contains("<tool_call") || s.contains("function_call")
             }
-            // The final answer as it streams in — shown as a live typewriter bubble below.
-            // Kept visible even after streaming stops (until the committed message replaces
-            // it) so the bubble never blinks away when typing finishes.
             val streamingAnswer = if (!streamHasToolCall) streamingText.trim() else ""
 
-            // Thinking indicator card — collapsed by default; expand (▼) to see the model's
-            // live reasoning + tool activity. The final answer is NOT shown here (it types
-            // into a chat bubble instead), so the user's thoughts stay out of the chat.
             val liveThinking = buildString {
                 if (thinkingText.isNotEmpty()) append(thinkingText)
                 if (streamingText.isNotEmpty() && streamHasToolCall) {
@@ -426,7 +391,6 @@ fun ChatScreen(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
 
-            // Model loading banner
             if (engineLoading) {
                 Surface(
                     color = NeuralSurfaceVariant,
@@ -455,14 +419,12 @@ fun ChatScreen(
             }
 
             if (showShell) {
-                // Shell view — live terminal of everything the session's shell ran.
                 ShellLogView(
                     entries = shellLog,
                     onClear = onClearShell,
                     modifier = Modifier.weight(1f),
                 )
             } else {
-                // Message list
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
@@ -474,10 +436,6 @@ fun ChatScreen(
                 ) {
                     if (messages.isEmpty() && !engineLoading) {
                         item {
-                            // Report the engine's ACTUAL state. This used to say "Model ready"
-                            // whenever the engine simply wasn't loading — so a fresh install
-                            // with no model, and a model that failed to load, both claimed
-                            // readiness next to a disabled input box and no explanation.
                             Text(
                                 text = when {
                                     engineError != null ->
@@ -504,13 +462,9 @@ fun ChatScreen(
                     ) { message ->
                         MessageBubble(message)
                     }
-                    // The model's final answer types out live here (typewriter) and STAYS on
-                    // screen — the committed message replaces this bubble seamlessly.
                     if (streamingAnswer.isNotEmpty()) {
                         item(key = "streaming_answer") { StreamingBubble(streamingAnswer) }
                     }
-                    // Live "executing command" chip — shown while a tool/command runs. Tap it
-                    // to jump to the Shell tab and watch that command's output stream.
                     if (runningCommand != null) {
                         item(key = "running_command") {
                             RunningCommandChip(
@@ -524,7 +478,6 @@ fun ChatScreen(
         }
     }
 
-    // Session switcher dialog — new / switch / rename / close.
     if (showSessionDialog) {
         SessionSwitcherDialog(
             sessions = sessions,
@@ -560,7 +513,6 @@ private fun SessionSwitcherDialog(
         title = { Text("Sessions") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                // New session
                 Surface(
                     color = MatrixGreen.copy(alpha = 0.12f),
                     shape = RoundedCornerShape(8.dp),
@@ -590,7 +542,6 @@ private fun SessionSwitcherDialog(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         if (editingId == s.sessionId) {
-                            // Inline rename
                             Row(
                                 modifier = Modifier.padding(8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -647,11 +598,9 @@ private fun SessionSwitcherDialog(
                                         }
                                     }
                                 }
-                                // Rename (pen)
                                 IconButton(onClick = { editingId = s.sessionId; editName = s.displayName }) {
                                     Icon(Icons.Default.Edit, contentDescription = "Rename", tint = TextTertiary, modifier = Modifier.size(16.dp))
                                 }
-                                // Close (archive)
                                 IconButton(onClick = { onCloseSession(s.sessionId) }) {
                                     Icon(Icons.Default.Close, contentDescription = "Close session", tint = PulsingRed, modifier = Modifier.size(16.dp))
                                 }
@@ -694,7 +643,6 @@ private fun ChatShellSessionToggle(
                 modifier = Modifier.weight(1f),
                 onClick = onShell,
             )
-            // Session is an action (opens the switcher), not a persistent view mode.
             ToggleSegment(
                 label = "Session",
                 selected = false,
@@ -745,7 +693,6 @@ private fun ToggleSegment(
     }
 }
 
-/** Facebook-style short timestamp: time of day for today, else date + time. */
 private fun formatMessageTime(ms: Long): String {
     return try {
         val now = System.currentTimeMillis()
@@ -782,7 +729,6 @@ private fun MessageBubble(message: ChatMessage) {
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
     ) {
-        // Small timestamp above each message, Facebook-style.
         Text(
             text = formatMessageTime(message.timestamp),
             style = MaterialTheme.typography.labelSmall,
@@ -794,7 +740,6 @@ private fun MessageBubble(message: ChatMessage) {
             horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
             verticalAlignment = Alignment.Bottom,
         ) {
-            // My messages: copy button just to the LEFT of the bubble.
             if (isUser) {
                 CopyChip(onClick = { doCopy() })
                 Spacer(Modifier.width(2.dp))
@@ -816,8 +761,6 @@ private fun MessageBubble(message: ChatMessage) {
                     .combinedClickable(onClick = {}, onLongClick = { doCopy() }),
             ) {
                 Column(modifier = Modifier.padding(12.dp)) {
-                    // Attached images/audio the user sent with this message — shown so it's
-                    // clear the media was included and handed to the model.
                     if (message.mediaPaths.isNotEmpty()) {
                         MessageMedia(message.mediaPaths)
                         if (message.content.isNotBlank()) Spacer(Modifier.height(8.dp))
@@ -859,8 +802,6 @@ private fun MessageBubble(message: ChatMessage) {
                         }
                     }
 
-                    // Clickable source buttons for any web resources this message referenced
-                    // (pages read/cited during research). Tapping opens the page in a browser.
                     if (!isUser && !isTool && message.role != MessageRole.SYSTEM) {
                         val sourceUrls = remember(message.sources, message.content) {
                             (message.sources + webUrlRegex.findAll(message.content).map { it.value.trimEnd('.', ',', ';', ')') })
@@ -906,7 +847,6 @@ private fun MessageBubble(message: ChatMessage) {
                     }
                 }
             }
-            // Model messages: copy button just to the RIGHT of the bubble.
             if (!isUser) {
                 Spacer(Modifier.width(2.dp))
                 CopyChip(onClick = { doCopy() })
@@ -977,8 +917,6 @@ private fun StreamingBubble(text: String) {
     }
 }
 
-// --- Live "executing command" chip — tap to jump to the Shell tab and watch it run. ---
-
 @Composable
 private fun RunningCommandChip(command: String, onClick: () -> Unit) {
     val transition = rememberInfiniteTransition(label = "cmdPulse")
@@ -1030,8 +968,6 @@ private fun RunningCommandChip(command: String, onClick: () -> Unit) {
     }
 }
 
-// --- Attached media rendered inside a sent message bubble ---
-
 @Composable
 private fun MessageMedia(paths: List<String>) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1081,8 +1017,6 @@ private fun MediaFallbackChip(icon: androidx.compose.ui.graphics.vector.ImageVec
         Text(name, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
     }
 }
-
-// --- Staged attachment chips (shown above the input until the message is sent) ---
 
 @Composable
 private fun AttachmentStrip(
@@ -1168,10 +1102,8 @@ private fun AttachmentChip(att: StagedAttachment, onRemove: () -> Unit) {
     }
 }
 
-// URLs cited in a message body; combined with tracked sources for the "Sources" buttons.
 private val webUrlRegex = Regex("""https?://[^\s<>"')\]]+""")
 
-/** A short, human-friendly label for a source URL: domain + a hint of the path. */
 private fun prettyUrl(url: String): String = runCatching {
     val u = java.net.URI(url)
     val host = (u.host ?: url).removePrefix("www.")

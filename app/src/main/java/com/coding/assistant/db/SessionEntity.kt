@@ -14,7 +14,7 @@ data class SessionEntity(
     val displayName: String,
 
     @ColumnInfo(name = "status")
-    val status: String = "active", // active, archived
+    val status: String = "active",
 
     @ColumnInfo(name = "message_count")
     val messageCount: Int = 0,

@@ -49,7 +49,6 @@ fun ThinkingCard(
                 modifier = Modifier.padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                // Header row
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -80,7 +79,6 @@ fun ThinkingCard(
                     )
                 }
 
-                // Expandable: the model's actual reasoning + tool activity for this turn.
                 AnimatedVisibility(visible = expanded) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         HorizontalDivider(color = CardBorder, thickness = 0.5.dp)

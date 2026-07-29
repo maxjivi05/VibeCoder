@@ -53,9 +53,6 @@ class RunShellCommand : AgentTool {
 
             val workingDir = sh.getWorkingDir()
 
-            // Root requested but the device isn't rooted (no `su`): don't fail with a cryptic
-            // "Cannot run program su" — just run the command normally. At targetSdk 28 the app
-            // can exec binaries + children without root anyway, so root is rarely needed.
             val rootProc = if (useRoot) runCatching {
                 ProcessBuilder("su", "-c", command).redirectErrorStream(true).start()
             }.getOrNull() else null

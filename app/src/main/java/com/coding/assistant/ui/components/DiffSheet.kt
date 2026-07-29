@@ -19,11 +19,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.coding.assistant.ui.theme.*
 
-/**
- * Interactive side-by-side Git-style diff viewer as a ModalBottomSheet.
- * Forces the agent to present code modifications for user approval
- * before writing to disk when Auto mode is disabled.
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DiffSheet(
@@ -52,7 +47,6 @@ fun DiffSheet(
                     .padding(horizontal = 16.dp)
                     .padding(bottom = 32.dp),
             ) {
-                // Header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -93,7 +87,6 @@ fun DiffSheet(
                 HorizontalDivider(color = CardBorder, thickness = 0.5.dp)
                 Spacer(Modifier.height(12.dp))
 
-                // Diff content — scrollable
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -117,7 +110,6 @@ fun DiffSheet(
 
                 Spacer(Modifier.height(20.dp))
 
-                // Action buttons
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -224,7 +216,6 @@ private fun DiffLineRow(line: DiffLine) {
             .background(bgColor)
             .padding(horizontal = 8.dp, vertical = 1.dp),
     ) {
-        // Line numbers
         Text(
             text = line.oldLineNumber?.toString()?.padStart(4) ?: "    ",
             style = MaterialTheme.typography.labelSmall,
@@ -240,7 +231,6 @@ private fun DiffLineRow(line: DiffLine) {
             modifier = Modifier.width(32.dp),
         )
 
-        // Prefix + content
         Text(
             text = "$prefix ${line.content}",
             style = MaterialTheme.typography.bodySmall,

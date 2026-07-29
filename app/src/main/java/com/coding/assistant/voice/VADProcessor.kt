@@ -29,7 +29,6 @@ class VADProcessor(
 
     val frameSize: Int = sampleRate * frameMs / 1000
 
-    // Ring buffer for context (3 seconds)
     private val ringBuffer = RingBuffer(sampleRate * 3)
 
     private var noiseFloor = -50f
@@ -50,7 +49,6 @@ class VADProcessor(
         val rms = computeRms(frame)
         val energyDb = if (rms > 1e-10f) 20f * log10(rms) else -80f
 
-        // Adaptive noise floor: fast attack, slow decay
         if (energyDb < noiseFloor) {
             noiseFloor += (energyDb - noiseFloor) * 0.05f
         } else {
@@ -58,10 +56,8 @@ class VADProcessor(
         }
         noiseFloor = noiseFloor.coerceIn(-60f, -20f)
 
-        // Spectral tilt: ratio of low-band (0-4kHz) to total energy
         val tilt = computeSpectralTilt(frame)
 
-        // VAD decision
         val signalToNoise = energyDb - noiseFloor
         val isSpeech = signalToNoise > energyThresholdDb && tilt > spectralTiltThreshold
 
