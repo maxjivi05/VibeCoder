@@ -2,317 +2,237 @@ package com.coding.assistant.agent
 
 import com.coding.assistant.ai.FunctionCall
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 class FunctionCallingInterpreter {
     sealed class ParseResult {
-        data class FunctionCallDetected(val calls: List<FunctionCall>) : ParseResult()
+        data class FunctionCallDetected(val calls: List<FunctionCall>, val prose: String) : ParseResult()
         data class TextOnly(val text: String) : ParseResult()
+        data class Malformed(val prose: String) : ParseResult()
     }
 
-    private val json = Json { ignoreUnknownKeys = true }
+    private class Found(val start: Int, val end: Int, val name: String, val args: String)
 
     fun parse(text: String): ParseResult {
-        val phases: List<(String) -> List<FunctionCall>> = listOf(
-            ::findRawJsonObjects,
-            ::findGemmaToolCalls,
-            ::findXmlStyleCalls,
-            ::findOpenAiStyle,
-            ::findMarkdownBlocks,
-            ::findBrokenStringCalls,
-            ::findJunkTokenCalls,
-        )
-        for (phase in phases) {
-            val calls = phase(text)
-            if (calls.isNotEmpty()) {
-                val deduped = calls.distinctBy { it.name + "|" + canonicalArgs(it.arguments) }
-                return ParseResult.FunctionCallDetected(deduped)
-            }
+        val found = listOf(::jsonCalls, ::taggedCalls)
+            .map { it(text) }
+            .filter { it.isNotEmpty() }
+            .minByOrNull { it.first().start }
+            ?: salvage(text)
+        if (found.isNotEmpty()) {
+            val calls = found.distinctBy { it.name + "|" + canonical(it.args) }
+                .map { FunctionCall(id = "call_${it.start}", name = it.name, arguments = it.args) }
+            return ParseResult.FunctionCallDetected(calls, proseWithout(text, found))
         }
-        return ParseResult.TextOnly(text)
+        val start = callStart.find(text) ?: return ParseResult.TextOnly(text)
+        return ParseResult.Malformed(clean(text.substring(0, start.range.first)))
     }
 
-    fun stripCallSyntax(text: String): String {
-        var s = text
-        s = s.replace(Regex("""```(?:json)?\s*\{[^`]*?"(?:function|name)"\s*:[^`]*?```""",
-            setOf(RegexOption.DOT_MATCHES_ALL)), "")
-        s = s.replace(Regex("""<function_call>.*?</function_call>""",
-            setOf(RegexOption.DOT_MATCHES_ALL)), "")
-        for (marker in listOf(""""function"\s*:""", """"name"\s*:\s*"[^"]+"\s*,\s*"arguments"""")) {
-            while (true) {
-                val m = Regex(marker).find(s) ?: break
-                val open = s.lastIndexOf('{', m.range.first).takeIf { it >= 0 } ?: break
-                val close = findMatchingBrace(s, open) ?: break
-                s = s.removeRange(open, close + 1)
-            }
-        }
-        s = s.replace(Regex("""<\|?/?(?:tool_call|tool_code|function_call|tool)[^>]*\|?>""" +
-            """\s*(?:call\s*:)?\s*\w*\s*\(?\s*""", RegexOption.DOT_MATCHES_ALL), "")
-        return s.trim()
+    fun visiblePart(partial: String): String {
+        val cut = callStart.find(partial)?.range?.first ?: openTail.find(partial)?.range?.first ?: return partial
+        return clean(partial.substring(0, cut))
     }
 
-    private fun canonicalArgs(args: String): String = try {
-        json.parseToJsonElement(args).jsonObject.entries
-            .sortedBy { it.key }
-            .joinToString(",") { "${it.key}=${it.value}" }
-    } catch (_: Exception) { args.trim() }
+    private fun proseWithout(text: String, found: List<Found>): String {
+        val out = StringBuilder()
+        var from = 0
+        for (call in found) {
+            out.append(text, from, call.start)
+            from = call.end
+        }
+        return clean(out.append(text, from, text.length).toString())
+    }
 
-    private fun findRawJsonObjects(text: String): List<FunctionCall> {
-        val out = mutableListOf<FunctionCall>()
-        val regex = Regex("""\{\s*"function"\s*:""", RegexOption.DOT_MATCHES_ALL)
-        for (match in regex.findAll(text)) {
+    private fun clean(text: String): String =
+        text.replace(emptyFence, "").replace(callTag, "").replace(openFence, "").trim()
+
+    private fun canonical(args: String): String =
+        objectOf(args)?.entries?.sortedBy { it.key }?.joinToString(",") { "${it.key}=${it.value}" } ?: args.trim()
+
+    private fun jsonCalls(text: String): List<Found> {
+        val out = ArrayList<Found>()
+        var from = 0
+        while (true) {
+            val match = jsonStart.find(text, from) ?: return out
             val start = match.range.first
-            val end = findMatchingBrace(text, start) ?: continue
-            parseJsonFunctionCall(text.substring(start, end + 1), start)?.let { out.add(it) }
-        }
-        return out
-    }
-
-    private fun findMarkdownBlocks(text: String): List<FunctionCall> {
-        val out = mutableListOf<FunctionCall>()
-        val fenceRegex = Regex("""```(?:json)?\s*\n?\s*(?=\{)""")
-        for (match in fenceRegex.findAll(text)) {
-            val start = text.indexOf('{', match.range.last)
-            if (start < 0) continue
-            val end = findMatchingBrace(text, start) ?: continue
-            val snippet = text.substring(start, end + 1)
-            val call = parseJsonFunctionCall(snippet, start)
-                ?: parseOpenAiObject(snippet, start)
-            if (call != null) out.add(call)
-        }
-        return out
-    }
-
-    private fun findXmlStyleCalls(text: String): List<FunctionCall> {
-        val out = mutableListOf<FunctionCall>()
-        val xmlRegex = Regex(
-            """<function_call>\s*(\w+)\s*\(\s*(\{.*?\})\s*\)\s*</function_call>""",
-            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.MULTILINE),
-        )
-        for (match in xmlRegex.findAll(text)) {
-            val argsStr = match.groupValues[2]
-            if (!isValidJsonObject(argsStr)) continue
-            out.add(
-                FunctionCall(
-                    id = "xml_${match.range.first}",
-                    name = match.groupValues[1],
-                    arguments = argsStr,
-                )
-            )
-        }
-        return out
-    }
-
-    private fun findOpenAiStyle(text: String): List<FunctionCall> {
-        val out = mutableListOf<FunctionCall>()
-        val regex = Regex("""\{\s*"name"\s*:""", RegexOption.DOT_MATCHES_ALL)
-        for (match in regex.findAll(text)) {
-            val start = match.range.first
-            val end = findMatchingBrace(text, start) ?: continue
-            parseOpenAiObject(text.substring(start, end + 1), start)?.let { out.add(it) }
-        }
-        return out
-    }
-
-    private fun parseOpenAiObject(snippet: String, start: Int): FunctionCall? = try {
-        val obj = json.parseToJsonElement(snippet).jsonObject
-        val name = obj["name"]?.jsonPrimitive?.content
-        val raw = obj["arguments"]
-        if (name == null || raw == null) null
-        else {
-            val prim = runCatching { raw.jsonPrimitive }.getOrNull()
-            val arguments = if (prim != null && prim.isString) prim.content else raw.toString()
-            FunctionCall(id = "openai_$start", name = name, arguments = arguments)
-        }
-    } catch (_: Exception) { null }
-
-    private fun findGemmaToolCalls(text: String): List<FunctionCall> {
-        val out = mutableListOf<FunctionCall>()
-        val regex = Regex("""<\|tool_call\|>\s*(\w+)\s*\(\s*(?=\{)""", RegexOption.DOT_MATCHES_ALL)
-        for (match in regex.findAll(text)) {
-            val start = text.indexOf('{', match.range.last)
-            if (start < 0) continue
-            val end = findMatchingBrace(text, start) ?: continue
-            val argsStr = text.substring(start, end + 1)
-            if (!isValidJsonObject(argsStr)) continue
-            out.add(
-                FunctionCall(
-                    id = "gemma_${match.range.first}",
-                    name = match.groupValues[1],
-                    arguments = argsStr,
-                )
-            )
-        }
-        return out
-    }
-
-    private fun findBrokenStringCalls(text: String): List<FunctionCall> {
-        val out = mutableListOf<FunctionCall>()
-        val regex = Regex("""\{\s*"function"\s*:""", RegexOption.DOT_MATCHES_ALL)
-        for (match in regex.findAll(text)) {
-            parseBrokenStringCall(text, match.range.first)?.let { out.add(it) }
-        }
-        return out
-    }
-
-    private fun parseBrokenStringCall(text: String, start: Int): FunctionCall? {
-        val slice = text.substring(start)
-        val name = Regex(""""function"\s*:\s*"([^"]+)"""").find(slice)?.groupValues?.get(1) ?: return null
-        val argMap = LinkedHashMap<String, String>()
-        for (key in listOf("filePath", "query", "command", "findRegex", "replaceString")) {
-            Regex(""""$key"\s*:\s*"((?:[^"\\]|\\.)*)"""").find(slice)
-                ?.let { argMap[key] = unescapeJson(it.groupValues[1]) }
-        }
-        val content = Regex(""""content"\s*:\s*"(.*)"\s*}\s*}""", RegexOption.DOT_MATCHES_ALL).find(slice)
-            ?: Regex(""""content"\s*:\s*"(.*)"\s*}""", RegexOption.DOT_MATCHES_ALL).find(slice)
-        content?.let { argMap["content"] = unescapeJson(it.groupValues[1]) }
-        if (argMap.isEmpty()) return null
-        return FunctionCall(id = "salvage_$start", name = name, arguments = buildArgsJson(argMap))
-    }
-
-    private fun unescapeJson(s: String): String = buildString {
-        var i = 0
-        while (i < s.length) {
-            val c = s[i]
-            if (c == '\\' && i + 1 < s.length) {
-                when (val n = s[i + 1]) {
-                    'n' -> append('\n'); 't' -> append('\t'); 'r' -> append('\r')
-                    '"' -> append('"'); '\\' -> append('\\'); '/' -> append('/')
-                    'b' -> append('\b')
-                    'u' -> {
-                        val hex = s.substring(i + 2, minOf(i + 6, s.length))
-                        hex.toIntOrNull(16)?.let { append(it.toChar()); i += 4 }
-                    }
-                    else -> { append('\\'); append(n) }
-                }
-                i += 2
-            } else { append(c); i++ }
+            val read = readObject(text, start)
+            val call = read?.let { (json, end) -> objectOf(json)?.let { toCall(it, start, end) } }
+            if (call != null) out += call
+            from = if (call != null) call.end else start + 1
         }
     }
 
-    private fun buildArgsJson(m: Map<String, String>): String = buildString {
-        append('{')
-        m.entries.forEachIndexed { i, (k, v) ->
-            if (i > 0) append(',')
-            append('"').append(k).append("\":")
-            append(kotlinx.serialization.json.JsonPrimitive(v).toString())
+    private fun toCall(obj: JsonObject, start: Int, end: Int): Found? {
+        val holder = obj["function"] as? JsonObject ?: obj
+        val named = holder["function"] ?: holder["tool"]
+        val name = ((named ?: holder["name"]) as? JsonPrimitive)?.content ?: return null
+        val raw = argumentKeys.firstNotNullOfOrNull { holder[it] }
+        val args = when {
+            raw is JsonObject -> raw.toString()
+            raw is JsonPrimitive && raw.isString -> raw.content.takeIf { objectOf(it) != null } ?: return null
+            raw == null && named != null -> "{}"
+            else -> return null
         }
-        append('}')
+        return Found(start, end, name, args)
     }
 
-    private fun findJunkTokenCalls(text: String): List<FunctionCall> {
-        val out = mutableListOf<FunctionCall>()
-        val head = Regex(
-            """(?:<\|?/?(?:tool_call|tool_code|function_call|tool)[^>]*\|?>|\bcall\s*:)\s*""" +
-                """(?:call\s*:)?\s*([A-Za-z_]\w*)\s*\(?\s*(?=\{)""",
-            RegexOption.DOT_MATCHES_ALL,
-        )
-        for (m in head.findAll(text)) {
-            val braceStart = text.indexOf('{', m.range.last)
-            if (braceStart < 0) continue
-            val braceEnd = findMatchingBrace(text, braceStart) ?: continue
-            val argsJson = normalizeArgs(text.substring(braceStart, braceEnd + 1)) ?: continue
-            out.add(FunctionCall(id = "junk_${m.range.first}", name = m.groupValues[1], arguments = argsJson))
-        }
-        return out
-    }
-
-    private fun normalizeArgs(raw: String): String? {
-        val quoted = raw.replace(Regex("""<\|?\s*["'`]\s*\|?>"""), "\"")
-        val sb = StringBuilder(quoted.length)
-        var i = 0
-        var inString = false
-        while (i < quoted.length) {
-            val c = quoted[i]
-            if (inString) {
-                sb.append(c)
-                when {
-                    c == '\\' && i + 1 < quoted.length -> { sb.append(quoted[i + 1]); i++ }
-                    c == '"' -> inString = false
-                }
-                i++
+    private fun taggedCalls(text: String): List<Found> {
+        val out = ArrayList<Found>()
+        var from = 0
+        while (true) {
+            val match = taggedStart.find(text, from) ?: return out
+            val brace = text.indexOf('{', match.range.last)
+            val read = readObject(text, brace)
+            if (read == null || objectOf(read.first) == null) {
+                from = match.range.last + 1
                 continue
             }
-            if (c == '"') { inString = true; sb.append(c); i++; continue }
-            if (c == '<') {
-                val m = Regex("""^</?\|?[A-Za-z_][A-Za-z0-9_ ]*\|?>""").find(quoted.substring(i))
-                if (m != null) { i += m.value.length; continue }
-            }
-            sb.append(c); i++
+            var end = read.second
+            taggedEnd.find(text, end)?.takeIf { it.range.first == end }?.let { end = it.range.last + 1 }
+            out += Found(match.range.first, end, match.groupValues[1], read.first)
+            from = end
         }
-        val keysQuoted = quoteBareKeys(sb.toString())
-        return if (isValidJsonObject(keysQuoted)) keysQuoted else null
     }
 
-    private fun quoteBareKeys(s: String): String {
-        val sb = StringBuilder(s.length + 16)
-        var i = 0
-        var inString = false
-        while (i < s.length) {
-            val c = s[i]
-            if (inString) {
-                sb.append(c)
-                when {
-                    c == '\\' && i + 1 < s.length -> { sb.append(s[i + 1]); i++ }
-                    c == '"' -> inString = false
-                }
-                i++
-                continue
-            }
-            if (c == '"') { inString = true; sb.append(c); i++; continue }
-            if (c == '{' || c == ',') {
-                val m = Regex("""^([{,]\s*)([A-Za-z_]\w*)(\s*:)""").find(s.substring(i))
-                if (m != null) {
-                    sb.append(m.groupValues[1]).append('"').append(m.groupValues[2]).append('"')
-                        .append(m.groupValues[3])
-                    i += m.value.length
-                    continue
-                }
-            }
-            sb.append(c); i++
-        }
-        return sb.toString()
-    }
-
-    private fun isValidJsonObject(s: String): Boolean = try {
-        json.parseToJsonElement(s).jsonObject; true
-    } catch (_: Exception) { false }
-
-    private fun findMatchingBrace(text: String, start: Int): Int? {
-        val open = text.indexOf('{', start)
-        if (open < 0) return null
+    private fun readObject(text: String, start: Int): Pair<String, Int>? {
+        if (start !in text.indices || text[start] != '{') return null
+        val out = StringBuilder()
         var depth = 0
-        var i = open
-        var inString = false
+        var i = start
         while (i < text.length) {
             val c = text[i]
-            if (inString) {
-                if (c == '\\') i++
-                else if (c == '"') inString = false
-            } else when (c) {
-                '"' -> inString = true
-                '{' -> depth++
-                '}' -> {
-                    depth--
-                    if (depth == 0) return i
+            val special = if (c == '<') quoteToken.matchAt(text, i) else null
+            when {
+                special != null -> {
+                    val open = special.range.last + 1
+                    val close = quoteToken.find(text, open) ?: return null
+                    out.append(JsonPrimitive(text.substring(open, close.range.first)).toString())
+                    i = close.range.last + 1
+                    continue
                 }
+                c == '"' -> {
+                    i = copyString(text, i, out) ?: return null
+                    continue
+                }
+                c == '<' -> {
+                    val tag = strayTag.matchAt(text, i) ?: return null
+                    i = tag.range.last + 1
+                    continue
+                }
+                c.isLetter() || c == '_' -> {
+                    val word = bareWord.matchAt(text, i) ?: return null
+                    val literal = word.value == "true" || word.value == "false" || word.value == "null"
+                    out.append(if (literal) word.value else JsonPrimitive(word.value).toString())
+                    i = word.range.last + 1
+                    continue
+                }
+                c == '{' || c == '[' -> depth++
+                c == '}' || c == ']' -> depth--
+            }
+            out.append(c)
+            i++
+            if (depth == 0) return out.toString() to i
+        }
+        return null
+    }
+
+    private fun copyString(text: String, start: Int, out: StringBuilder): Int? {
+        out.append('"')
+        var i = start + 1
+        while (i < text.length) {
+            val c = text[i]
+            when {
+                c == '"' -> {
+                    out.append('"')
+                    return i + 1
+                }
+                c == '\\' && i + 1 < text.length -> {
+                    if (text[i + 1] in ESCAPABLE) out.append(c).append(text[i + 1])
+                    else out.append("\\\\").append(text[i + 1])
+                    i++
+                }
+                c == '\n' -> out.append("\\n")
+                c == '\r' -> out.append("\\r")
+                c == '\t' -> out.append("\\t")
+                else -> out.append(c)
             }
             i++
         }
         return null
     }
 
-    private fun parseJsonFunctionCall(jsonStr: String, position: Int): FunctionCall? {
-        return try {
-            val obj = json.parseToJsonElement(jsonStr).jsonObject
-            val name = obj["function"]?.jsonPrimitive?.content ?: return null
-            val args = obj["args"]?.jsonObject?.toString() ?: "{}"
-            FunctionCall(
-                id = "fc_${position}",
-                name = name,
-                arguments = args,
-            )
-        } catch (_: Exception) { null }
+    private fun salvage(text: String): List<Found> {
+        val start = Regex("""\{\s*"function"\s*:\s*"([^"]+)"""").find(text) ?: return emptyList()
+        val body = text.substring(start.range.first).replace(trailingNoise, "")
+        val args = LinkedHashMap<String, JsonPrimitive>()
+        for (key in salvageKeys) {
+            Regex(""""$key"\s*:\s*"((?:[^"\\]|\\.)*)"\s*(?:,\s*"\w+"\s*:|\})""").find(body)
+                ?.let { args[key] = JsonPrimitive(unescape(it.groupValues[1])) }
+        }
+        Regex(""""content"\s*:\s*"(.*)"\s*\}\s*\}$""", RegexOption.DOT_MATCHES_ALL).find(body)
+            ?.let { args["content"] = JsonPrimitive(unescape(it.groupValues[1])) }
+        val name = start.groupValues[1]
+        val needed = salvageable[name] ?: return emptyList()
+        if (!args.keys.containsAll(needed)) return emptyList()
+        return listOf(Found(start.range.first, text.length, name, JsonObject(args).toString()))
+    }
+
+    private fun unescape(text: String): String = buildString {
+        var i = 0
+        while (i < text.length) {
+            val c = text[i]
+            if (c != '\\' || i + 1 >= text.length) {
+                append(c)
+                i++
+                continue
+            }
+            when (val n = text[i + 1]) {
+                'n' -> append('\n')
+                't' -> append('\t')
+                'r' -> append('\r')
+                'b' -> append('\b')
+                '"', '\\', '/' -> append(n)
+                'u' -> {
+                    val code = text.substring(i + 2, minOf(i + 6, text.length)).toIntOrNull(16)
+                    if (code != null) {
+                        append(code.toChar())
+                        i += 4
+                    } else append("\\u")
+                }
+                else -> append('\\').append(n)
+            }
+            i += 2
+        }
+    }
+
+    private fun objectOf(text: String): JsonObject? = runCatching { json.parseToJsonElement(text) as? JsonObject }.getOrNull()
+
+    private companion object {
+        const val ESCAPABLE = "\"\\/bfnrtu"
+        val json = Json { ignoreUnknownKeys = true }
+        val argumentKeys = listOf("args", "arguments", "parameters")
+        val jsonStart = Regex("""\{\s*"(?:function|tool|name|type)"\s*:""")
+        val taggedStart = Regex(
+            """(?:<\|?/?(?:tool_call|tool_code|function_call|tool)[^>{]*>|(?m:^)\s*call\s*:)\s*(?:call\s*:)?\s*([A-Za-z_]\w*)\s*\(?\s*(?=\{)""",
+        )
+        val taggedEnd = Regex("""\s*\)?\s*(?:<[/|]?(?:tool_call|tool_code|function_call|tool)\|?>)?""")
+        val callStart = Regex("""\{\s*"(?:function|tool)"\s*:\s*["{]|<\|?(?:tool_call|tool_code|function_call)\b""")
+        val openTail = Regex("""(?:```(?:json)?\s*)?\{\s*(?:"(?:\w*"?\s*:?\s*)?)?$|<\|?\w*$""")
+        val callTag = Regex("""<\|?/?(?:tool_call|tool_code|function_call)\|?>""")
+        val emptyFence = Regex("""```(?:json|tool_code|tool_call)?\s*```""")
+        val openFence = Regex("""```(?:json|tool_code|tool_call)?\s*$""")
+        val quoteToken = Regex("""<\|?\s*["'`]\s*\|?>""")
+        val strayTag = Regex("""</?\|?[A-Za-z_][A-Za-z0-9_ ]*\|?>""")
+        val bareWord = Regex("""[A-Za-z_][\w./-]*""")
+        val trailingNoise = Regex("""(?:\s|```|<\|?/?\w+\|?>)+$""")
+        val salvageKeys = listOf("filePath", "query", "command", "findText", "replaceText", "findRegex", "replaceString")
+        val salvageable = mapOf(
+            "write_file" to setOf("filePath", "content"),
+            "read_file" to setOf("filePath"),
+            "run_shell_command" to setOf("command"),
+            "execute_web_research" to setOf("query"),
+            "search_workspace" to setOf("query"),
+        )
     }
 }

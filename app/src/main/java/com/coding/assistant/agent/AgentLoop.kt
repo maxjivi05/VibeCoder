@@ -1,682 +1,525 @@
 package com.coding.assistant.agent
 
 import android.content.Context
-import android.net.Uri
 import android.util.Log
-import com.coding.assistant.ai.*
-import com.coding.assistant.db.AppDatabase
-import com.coding.assistant.db.ChatMessageEntity
+import com.coding.assistant.AppSettings
+import com.coding.assistant.R
+import com.coding.assistant.agent.tools.SimpleShell
+import com.coding.assistant.ai.ChatMessage
+import com.coding.assistant.ai.ChatSession
+import com.coding.assistant.ai.FunctionCall
+import com.coding.assistant.ai.LlamaEngine
+import com.coding.assistant.ai.MessageRole
+import com.coding.assistant.ai.ModelOutput
 import com.coding.assistant.db.SessionEntity
 import com.coding.assistant.db.ToolLogEntity
-import com.coding.assistant.ui.components.DiffHunk
-import com.coding.assistant.ui.components.DiffLine
-import com.coding.assistant.ui.components.DiffLineType
-import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.*
+import com.coding.assistant.workspace.GitService
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.serialization.builtins.ListSerializer
-import kotlinx.serialization.json.*
-
-private const val TAG = "AgentLoop"
+import kotlinx.coroutines.withContext
 
 data class AgentState(
-    val isThinking: Boolean = false,
+    val busy: Boolean = false,
+    val isCompressing: Boolean = false,
     val currentTool: String? = null,
-    val contextUtilization: Float = 0f,
-    val messageCount: Int = 0,
-    val lastError: String? = null,
-    val streamingText: String = "",
-    val isStreaming: Boolean = false,
     val runningCommand: String? = null,
-    val pendingDiff: DiffProposal? = null,
-    val sessionName: String = "New Session",
-    val linkedWorkspace: String = "",
+    val streamingText: String = "",
     val thinkingText: String = "",
-)
-
-data class DiffProposal(
-    val filePath: String,
-    val findRegex: String,
-    val replaceString: String,
-    val originalContent: String,
-    val proposedContent: String,
-    val diffHunks: List<DiffHunk>,
+    val contextUtilization: Float = 0f,
+    val pendingApproval: ApprovalRequest? = null,
+    val sessionId: String = "",
+    val sessionName: String = "",
+    val linkedWorkspace: String = "",
+    val notice: String? = null,
 )
 
 class AgentLoop(
-    val session: GemmaSession,
+    private val context: Context,
+    val session: ChatSession,
     val engine: LlamaEngine,
-    private val toolRegistry: ToolRegistry,
-    private val contextCompressor: ContextCompressor,
-    private val db: AppDatabase,
-    sessionId: String = "session_${System.currentTimeMillis()}",
-    sessionName: String = "Session",
-    private val shell: com.coding.assistant.agent.tools.SimpleShell? = null,
+    val workspace: ToolWorkspace,
+    private val tools: ToolRegistry,
+    private val store: SessionStore,
+    private val settings: AppSettings,
+    private val shell: SimpleShell,
+    private val git: GitService,
+    private val projectContext: (maxChars: Int) -> String,
+    private val openProject: suspend (path: String) -> Unit,
 ) {
-    var sessionId: String = sessionId
-        private set(value) {
-            field = value
-            shell?.sessionTag = value
-        }
-    private val _state = MutableStateFlow(AgentState(sessionName = sessionName))
+    private val compressor = ContextCompressor()
+    private val interpreter = FunctionCallingInterpreter()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val turnMutex = Mutex()
+
+    private val _state = MutableStateFlow(AgentState(sessionName = context.getString(R.string.new_session)))
     val state: StateFlow<AgentState> = _state
-
     val messages: StateFlow<List<ChatMessage>> = session.messages
+    val sessions: Flow<List<SessionEntity>> = store.sessions
+    val taskMemory: StateFlow<TaskMemory> = workspace.memory
+    val changedFiles: StateFlow<List<String>> = workspace.checkpoints.changedFiles
 
-    private val streamer get() = engine.getStreamer()
-    private val json = Json { ignoreUnknownKeys = true }
-    private val functionParser = FunctionCallingInterpreter()
-
-    private var autoCommitEnabled = false
-    private var diffApprovalEnabled = true
-
-    private var pendingApproval: CompletableDeferred<Boolean>? = null
-
-    private val agentMutex = Mutex()
-    private val agentScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    @Volatile
-    private var currentAgentJob: Job? = null
+    @Volatile private var turnJob: Job? = null
+    @Volatile private var approval: CompletableDeferred<Boolean>? = null
+    private val turnSources = LinkedHashSet<String>()
 
     init {
-        shell?.sessionTag = sessionId
-        CoroutineScope(Dispatchers.IO).launch {
-            try {
-                db.sessionDao().upsert(
-                    SessionEntity(
-                        sessionId = sessionId,
-                        displayName = sessionName,
-                    )
-                )
-            } catch (e: Exception) { Log.w(TAG, "session upsert failed", e) }
-        }
+        session.taskState = { workspace.memory.value.render() }
+        useSession(newId())
     }
 
-    companion object {
-        private const val COMPRESSION_THRESHOLD = 0.7f
-        private const val MAX_TOOL_ROUNDS = 16
-        private const val UI_STREAM_INTERVAL_MS = 50L
+    private fun newId() = "session_${System.currentTimeMillis()}"
+
+    private fun useSession(id: String) {
+        shell.sessionTag = id
+        _state.update { it.copy(sessionId = id) }
     }
 
-    fun setAutoCommit(enabled: Boolean) { autoCommitEnabled = enabled }
-    fun setDiffApproval(enabled: Boolean) { diffApprovalEnabled = enabled }
+    private val sessionId: String get() = _state.value.sessionId
 
-    var workspaceContextProvider: (() -> String)? = null
-
-    fun updateWorkspaceFileAccess(context: Context, rootUri: Uri?, rootName: String?) {
-        toolRegistry.setWorkspace(context, rootUri, rootName)
-        if (context is com.coding.assistant.MainApplication) {
-            toolRegistry.setGitEnv(context.gitCredentialManager.getAuthEnv())
-        }
+    private fun replaceTurn(block: suspend () -> Unit): Job = synchronized(this) {
+        val previous = turnJob
+        scope.launch {
+            previous?.cancelAndJoin()
+            turnMutex.withLock { block() }
+        }.also { turnJob = it }
     }
 
-    fun processUserMessage(userText: String, mediaPaths: List<String> = emptyList()) {
-        currentAgentJob?.cancel()
-        engine.requestCancel()
-        currentAgentJob = agentScope.launch {
-            withContext(Dispatchers.IO) {
-                workspaceContextProvider?.let { provider ->
-                    runCatching {
-                        val ctx = provider()
-                        session.setWorkspaceContext(ctx)
-                        Log.i(TAG, "workspace context: ${ctx.lineSequence().take(5).joinToString(" | ")}")
-                    }.onFailure { Log.w(TAG, "workspace context refresh failed", it) }
-                }
-                session.addUserMessage(userText, mediaPaths)
-
-                try {
-                    db.chatDao().insertMessage(
-                        ChatMessageEntity(
-                            sessionId = sessionId,
-                            role = "USER",
-                            content = userText,
-                            tokenCount = session.countTokens(userText),
-                        )
-                    )
-                    db.sessionDao().touch(sessionId)
-                } catch (e: Exception) { Log.w(TAG, "persist user message failed", e) }
-
-                _state.value = _state.value.copy(messageCount = session.getHistory().size)
-
-                agentMutex.withLock {
-                    runAgent()
-                }
-            }
-        }
+    fun processUserMessage(text: String, mediaPaths: List<String> = emptyList()) {
+        if (text.isBlank() && mediaPaths.isEmpty()) return
+        replaceTurn { runTurn(text, mediaPaths) }
     }
 
     fun cancelGeneration() {
-        currentAgentJob?.cancel()
-        currentAgentJob = null
-        engine.requestCancel()
+        shell.killRunning()
+        turnJob?.cancel()
     }
 
-    private fun appendThinking(text: String) {
-        if (text.isBlank()) return
-        val cur = _state.value.thinkingText
-        val sep = if (cur.isEmpty() || cur.endsWith("\n")) "" else "\n"
-        _state.value = _state.value.copy(thinkingText = (cur + sep + text).takeLast(24_000))
+    fun answerApproval(approved: Boolean) {
+        approval?.complete(approved)
     }
 
-    private val turnSources = LinkedHashSet<String>()
+    fun dismissNotice() = _state.update { it.copy(notice = null) }
 
-    private suspend fun generateOnce(
-        prompt: String,
-        mediaPaths: List<String>,
-    ): LlamaEngine.GenerationResult = coroutineScope {
-        val partial = StringBuilder()
-        var lastEmit = 0L
-        val collectorJob = launch(Dispatchers.Default) {
-            streamer.textFlow
-                .takeWhile { it != NpuStreamer.STREAM_END && it != NpuStreamer.STREAM_ERROR }
-                .collect { chunk ->
-                    partial.append(chunk)
-                    val now = System.currentTimeMillis()
-                    if (now - lastEmit >= UI_STREAM_INTERVAL_MS) {
-                        lastEmit = now
-                        _state.value = _state.value.copy(streamingText = partial.toString())
-                    }
-                }
-        }
-        val result = try {
-            withContext(Dispatchers.IO) {
-                engine.generate(prompt, mediaPaths, keepHeadTokens = session.systemTokenCount())
-            }
-        } finally {
-            collectorJob.cancel()
-        }
-        result
-    }
-
-    private suspend fun runAgent(): String {
-        var finalResponse = ""
-        _state.value = _state.value.copy(thinkingText = "")
+    private suspend fun runTurn(text: String, mediaPaths: List<String>) {
+        _state.update { it.copy(busy = true, streamingText = "", thinkingText = "", notice = null) }
         turnSources.clear()
+        workspace.checkpoints.beginTurn()
+        try {
+            if (_state.value.linkedWorkspace.isBlank() && session.getHistory().size <= 1) linkCurrentProject()
+            store.create(currentRow(text))
+            record(session.addUserMessage(text, mediaPaths))
+            if (!engine.isInitialized()) {
+                engine.initialize().onFailure {
+                    finish(context.getString(R.string.agent_no_model, it.message.orEmpty()))
+                    return
+                }
+            }
+            runSteps()
+        } catch (e: CancellationException) {
+            withContext(NonCancellable) { keepPartial() }
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "turn failed", e)
+            finish(context.getString(R.string.agent_failed, e.message ?: e.javaClass.simpleName))
+        } finally {
+            withContext(NonCancellable) { endTurn(text) }
+        }
+    }
 
-        var toolRounds = 0
-        var lastCallSig: String? = null
-        var repeatCount = 0
+    private fun currentRow(firstText: String): SessionEntity {
+        val placeholder = context.getString(R.string.new_session)
+        val name = _state.value.sessionName.takeIf { it != placeholder }
+            ?: firstText.lineSequence().first().trim().take(TITLE_LENGTH).ifBlank { placeholder }
+        _state.update { it.copy(sessionName = name) }
+        return SessionEntity(
+            sessionId = sessionId,
+            displayName = name,
+            linkedWorkspace = _state.value.linkedWorkspace,
+            workspacePath = workspace.project?.path.orEmpty(),
+        )
+    }
 
-        val turnHasMedia = session.currentTurnHasMedia()
+    private suspend fun record(message: ChatMessage) {
+        withContext(NonCancellable) { store.save(sessionId, message) }
+    }
 
-        while (true) {
-            checkAndCompressContext()
+    private suspend fun finish(text: String) {
+        val sources = (turnSources + extractUrls(text)).take(MAX_SOURCES)
+        record(session.addAssistantMessage(text, sources = sources))
+        _state.update { it.copy(streamingText = "") }
+    }
+
+    private suspend fun keepPartial() {
+        val partial = _state.value.streamingText.trim()
+        val stopped = context.getString(R.string.agent_stopped)
+        finish(if (partial.isEmpty()) stopped else "$partial\n\n$stopped")
+    }
+
+    private suspend fun endTurn(request: String) {
+        workspace.checkpoints.publish()
+        store.setMemory(sessionId, workspace.memory.value)
+        store.setMessageCount(sessionId, session.messages.value.size)
+        if (settings.value.autoCommit) autoCommit(request)
+        _state.update {
+            it.copy(
+                busy = false, isCompressing = false, currentTool = null, runningCommand = null, streamingText = "",
+                pendingApproval = null, contextUtilization = session.getContextUtilization(),
+            )
+        }
+    }
+
+    private suspend fun autoCommit(request: String) {
+        val project = workspace.project ?: return
+        val root = git.findRoot(project)?.canonicalFile ?: return
+        val paths = changedFiles.value.mapNotNull { workspace.files.fileFor(it)?.canonicalFile }
+            .filter { it.startsWith(root) }
+            .map { it.relativeTo(root).path }
+        if (paths.isEmpty()) return
+        val subject = request.lineSequence().first().trim().take(SUBJECT_LENGTH)
+            .ifBlank { context.getString(R.string.commit_default) }
+        val outcome = runCatching { git.commit(root, subject, paths) }
+            .getOrElse { context.getString(R.string.commit_failed, it.message.orEmpty()) }
+        _state.update { it.copy(notice = outcome) }
+    }
+
+    fun refreshContext() {
+        session.contextWindow = engine.contextTokens
+        workspace.resultLimit = session.maxMessageChars
+        session.updateToolDescriptions(tools.describe())
+        session.setUserInstructions(settings.value.customInstructions)
+        session.setWorkspaceContext(projectContext((engine.contextTokens * PROJECT_SHARE).toInt() * CHARS_PER_TOKEN))
+        session.recountTokens()
+        _state.update { it.copy(contextUtilization = session.getContextUtilization()) }
+    }
+
+    private suspend fun runSteps() {
+        var lastSignature = ""
+        var repeats = 0
+        var emptyReplies = 0
+        repeat(MAX_STEPS) {
+            refreshContext()
+            compressIfNeeded(force = false)
             session.ensureFitsContext(engine.promptBudgetTokens)
 
-            _state.value = _state.value.copy(isThinking = true, isStreaming = true, streamingText = "")
-
-            val prompt = session.buildPrompt()
-            val genResult = generateOnce(prompt, session.collectMediaPaths())
-
-            _state.value = _state.value.copy(
-                isStreaming = false,
-                lastError = genResult.error,
-                streamingText = genResult.text.ifBlank { _state.value.streamingText },
-            )
-
-            val responseText = genResult.text
-                .substringBefore("<|user|>")
-                .substringBefore("<|system|>")
-                .substringBefore("<|assistant|>")
-                .substringBefore("<end_of_turn>")
-                .substringBefore("<|im_end|>")
-                .substringBefore("<|eot_id|>")
-                .trim()
-
-            if (responseText.isEmpty()) {
-                val why = genResult.error ?: streamer.lastError
-                    ?: "the model returned an empty response"
-                Log.w(TAG, "empty generation: $why")
-                val msg = "⚠️ I couldn't produce a response — $why."
-                session.addAssistantMessage(msg)
-                _state.value = _state.value.copy(isThinking = false, streamingText = "")
-                finalResponse = msg
-                persistAssistant(msg)
-                break
-            }
-
-            when (val parseResult = functionParser.parse(responseText)) {
-                is FunctionCallingInterpreter.ParseResult.FunctionCallDetected -> {
-                    val prose = functionParser.stripCallSyntax(responseText)
-                    if (turnHasMedia && prose.length >= 20) {
-                        extractUrls(prose).forEach { turnSources.add(it) }
-                        session.addAssistantMessage(prose, sources = turnSources.toList().take(8))
-                        _state.value = _state.value.copy(isThinking = false, streamingText = "")
-                        finalResponse = prose
-                        persistAssistant(prose)
-                        break
-                    }
-                    toolRounds++
-                    val sig = parseResult.calls.joinToString(";") { "${it.name}(${it.arguments})" }
-                    if (sig == lastCallSig) repeatCount++ else { repeatCount = 0; lastCallSig = sig }
-
-                    if (repeatCount >= 2 || toolRounds > MAX_TOOL_ROUNDS) {
-                        val reason = if (repeatCount >= 2)
-                            "I'm repeating the same step without making progress"
-                        else "I've hit the step limit for one turn (${MAX_TOOL_ROUNDS} tool calls)"
-                        val msg = buildString {
-                            if (prose.isNotEmpty()) { append(prose); append("\n\n") }
-                            append("⚠️ Stopping here: $reason. Tell me how you'd like to proceed, " +
-                                "or break the task into smaller steps.")
-                        }
-                        session.addAssistantMessage(msg)
-                        _state.value = _state.value.copy(isThinking = false, streamingText = "")
-                        finalResponse = msg
-                        persistAssistant(msg)
-                        break
-                    }
-
-                    _state.value = _state.value.copy(streamingText = "")
-                    appendThinking(responseText.trim())
-                    val callsToExecute = handleToolCalls(prose, parseResult.calls)
-                    executeToolCalls(callsToExecute)
+            val result = generate()
+            val output = ModelOutput.parse(result.text)
+            appendThinking(output.thinking)
+            if (output.answer.isEmpty()) {
+                if (result.error == null && emptyReplies++ == 0) {
+                    record(session.addNote("Your last reply was empty. Answer the user, or call one tool."))
+                    return@repeat
                 }
+                finish(context.getString(R.string.agent_empty, result.error ?: context.getString(R.string.agent_no_text)))
+                return
+            }
+            when (val parsed = interpreter.parse(output.answer)) {
                 is FunctionCallingInterpreter.ParseResult.TextOnly -> {
-                    extractUrls(responseText).forEach { turnSources.add(it) }
-                    session.addAssistantMessage(responseText, sources = turnSources.toList().take(8))
-                    _state.value = _state.value.copy(isThinking = false, streamingText = "")
-                    finalResponse = responseText
-                    persistAssistant(responseText)
-                    break
+                    finish(output.answer)
+                    return
+                }
+                is FunctionCallingInterpreter.ParseResult.Malformed -> {
+                    record(session.addAssistantMessage(parsed.prose))
+                    record(session.addToolResult("", MALFORMED))
+                    if (++repeats >= MAX_REPEATS) {
+                        finish(context.getString(R.string.agent_repeating))
+                        return
+                    }
+                }
+                is FunctionCallingInterpreter.ParseResult.FunctionCallDetected -> {
+                    val signature = parsed.calls.joinToString(";") { "${it.name}(${it.arguments})" }
+                    repeats = if (signature == lastSignature) repeats + 1 else 0
+                    lastSignature = signature
+                    record(session.addAssistantMessage(parsed.prose, parsed.calls))
+                    _state.update { it.copy(streamingText = "") }
+                    if (repeats >= MAX_REPEATS) {
+                        finish(context.getString(R.string.agent_repeating))
+                        return
+                    }
+                    parsed.calls.forEach { runCall(it) }
                 }
             }
         }
+        finish(context.getString(R.string.agent_step_limit, MAX_STEPS))
+    }
 
-        _state.value = _state.value.copy(
-            contextUtilization = session.getContextUtilization(),
+    private suspend fun generate(): LlamaEngine.GenerationResult {
+        _state.update { it.copy(streamingText = "") }
+        val partial = StringBuilder()
+        val earlierThinking = _state.value.thinkingText
+        var lastEmit = 0L
+        return engine.generate(
+            prompt = session.buildPrompt(),
+            mediaPaths = session.collectMediaPaths(),
+            keepHeadTokens = session.systemTokenCount(),
+        ) { piece ->
+            partial.append(piece)
+            val now = System.currentTimeMillis()
+            if (now - lastEmit >= STREAM_INTERVAL_MS) {
+                lastEmit = now
+                val output = ModelOutput.parse(partial.toString())
+                val visible = interpreter.visiblePart(output.answer)
+                _state.update {
+                    it.copy(streamingText = visible, thinkingText = joinThinking(earlierThinking, output.thinking))
+                }
+            }
+        }.also { _state.update { it.copy(thinkingText = earlierThinking) } }
+    }
+
+    private fun joinThinking(earlier: String, text: String): String = when {
+        text.isBlank() -> earlier
+        earlier.isBlank() -> text
+        else -> "$earlier\n\n$text"
+    }.takeLast(MAX_THINKING)
+
+    private fun appendThinking(text: String) = _state.update { it.copy(thinkingText = joinThinking(it.thinkingText, text)) }
+
+    private suspend fun runCall(call: FunctionCall) {
+        currentCoroutineContext().ensureActive()
+        val args = ToolRegistry.parseArgs(call.arguments)
+        val resolved = args?.let { tools.resolve(call.name, it) }
+        val label = args?.let { describe(it) }.orEmpty()
+        _state.update { it.copy(currentTool = resolved?.tool?.name ?: call.name, runningCommand = label.ifBlank { null }) }
+        appendThinking("▸ ${call.name} $label".trim())
+        val started = System.currentTimeMillis()
+        val result = when {
+            args == null -> ToolResult.Error("The arguments are not valid JSON")
+            resolved == null -> ToolResult.Error("Unknown tool \"${call.name}\". Available: ${tools.names().joinToString()}")
+            else -> reviewAndRun(resolved)
+        }
+        val text = when (result) {
+            is ToolResult.Success -> result.output
+            is ToolResult.Error -> "Error: ${result.message}"
+        }
+        record(session.addToolResult(call.id, text))
+        store.saveToolLog(
+            ToolLogEntity(
+                sessionId = sessionId, toolName = call.name, argumentsJson = call.arguments.take(MAX_LOG),
+                resultText = text.take(MAX_LOG), durationMs = System.currentTimeMillis() - started,
+                success = result is ToolResult.Success,
+            ),
         )
-
-        return finalResponse
+        if (resolved?.tool?.name == WEB && result is ToolResult.Success) collectSources(resolved.args, result.output)
+        appendThinking(text.take(MAX_SHOWN_RESULT))
+        _state.update { it.copy(currentTool = null, runningCommand = null) }
     }
 
-    private suspend fun persistAssistant(content: String, toolCallsJson: String? = null) {
-        try {
-            db.chatDao().insertMessage(
-                ChatMessageEntity(
-                    sessionId = sessionId,
-                    role = "ASSISTANT",
-                    content = content,
-                    toolCallsJson = toolCallsJson,
-                    tokenCount = session.countTokens(content),
-                )
-            )
-        } catch (e: Exception) { Log.w(TAG, "persist assistant message failed", e) }
+    private suspend fun reviewAndRun(call: ToolRegistry.Call): ToolResult {
+        val request = try {
+            call.tool.review(call.args)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return ToolResult.Error("${call.tool.name} could not be checked: ${e.message}")
+        }
+        if (request != null && (request.mandatory || settings.value.askBeforeEdits) && !askUser(request)) {
+            return ToolResult.Error("The user declined this. Do not try it again; ask what they want instead.")
+        }
+        return tools.execute(call)
     }
 
-    private val urlRegex = Regex("""https?://[^\s<>"')\]]+""")
+    private suspend fun askUser(request: ApprovalRequest): Boolean {
+        val answer = CompletableDeferred<Boolean>()
+        approval = answer
+        _state.update { it.copy(pendingApproval = request) }
+        return try {
+            answer.await()
+        } finally {
+            approval = null
+            _state.update { it.copy(pendingApproval = null) }
+        }
+    }
+
+    private fun describe(args: ToolArgs): String =
+        args.word("command", "filePath", "query", "repoUrl", "tool", "action", "connector", "goal").orEmpty().take(MAX_LABEL)
 
     private fun extractUrls(text: String): List<String> =
-        urlRegex.findAll(text).map { it.value.trimEnd('.', ',', ';', ':') }.distinct().toList()
+        urlPattern.findAll(text).map { it.value.trimEnd('.', ',', ';', ':') }.distinct().toList()
 
-    private fun collectSources(args: Map<String, Any>, result: ToolResult) {
-        val q = args["query"]?.toString()?.trim().orEmpty()
-        if (q.startsWith("http")) {
-            turnSources.add(q)
+    private fun collectSources(args: ToolArgs, output: String) {
+        val query = args.word("query", "url").orEmpty()
+        if (query.startsWith("http")) turnSources += query
+        else readPagePattern.findAll(output).forEach { turnSources += it.groupValues[1] }
+    }
+
+    private suspend fun compressIfNeeded(force: Boolean): Boolean {
+        val budget = engine.promptBudgetTokens
+        val used = session.promptTokens()
+        if (!force && used < budget * COMPRESS_AT) return false
+        val keep = if (force) 0 else (budget * KEEP_SHARE).toInt()
+        val requestChars = ((budget - SUMMARY_TOKENS) * CHARS_PER_TOKEN * 3 / 4).coerceAtLeast(2_000)
+        val prep = compressor.prepareCompression(session.getHistory(), keep, requestChars)
+        if (prep.toSummarize.isEmpty()) return false
+        val utilization = session.getContextUtilization()
+        _state.update { it.copy(isCompressing = true) }
+        try {
+            val prompt = session.render(listOf("system", "user"), listOf(ContextCompressor.INSTRUCTIONS, prep.request))
+            val reply = engine.generate(prompt, maxTokens = SUMMARY_TOKENS)
+            val result = compressor.applyCompression(ModelOutput.parse(reply.text).answer, prep)
+            session.replaceHistory(result.retainedMessages)
+            session.recountTokens()
+            store.saveSnapshot(
+                compressor.buildSnapshotEntity(sessionId, result, prep, session.promptTokens(), utilization),
+            )
+        } finally {
+            _state.update { it.copy(isCompressing = false, contextUtilization = session.getContextUtilization()) }
+        }
+        return true
+    }
+
+    fun compressNow() {
+        if (_state.value.busy) return
+        replaceTurn {
+            _state.update { it.copy(busy = true) }
+            try {
+                refreshContext()
+                val done = engine.isInitialized() && compressIfNeeded(force = true)
+                if (!done) _state.update { it.copy(notice = context.getString(R.string.nothing_to_compress)) }
+            } finally {
+                _state.update { it.copy(busy = false) }
+            }
+        }
+    }
+
+    fun undoLastTurn() {
+        if (_state.value.busy) return
+        replaceTurn {
+            workspace.checkpoints.undo().fold(
+                onSuccess = { files ->
+                    if (files.isEmpty()) return@fold
+                    record(session.addNote("The user undid your last file changes: ${files.joinToString()} are back to how they were."))
+                    _state.update { it.copy(notice = context.resources.getQuantityString(R.plurals.files_restored, files.size, files.size)) }
+                },
+                onFailure = { error -> _state.update { it.copy(notice = context.getString(R.string.undo_failed, error.message.orEmpty())) } },
+            )
+        }
+    }
+
+    fun resumeLatest() {
+        replaceTurn { store.latest()?.let { open(it) } }
+    }
+
+    fun switchToSession(id: String) {
+        if (id == sessionId) return
+        replaceTurn { store.find(id)?.let { open(it) } }
+    }
+
+    private suspend fun open(row: SessionEntity) {
+        val loaded = store.load(row.sessionId)
+        useSession(row.sessionId)
+        workspace.checkpoints.beginTurn()
+        workspace.memory.value = TaskMemory.decode(row.taskMemory)
+        session.restore(
+            loaded.messages,
+            loaded.summary?.let { compressor.summaryMessage(it, 0) },
+            loaded.coveredUntil,
+        )
+        store.setActive(row.sessionId, true)
+        _state.update {
+            it.copy(
+                sessionName = row.displayName, linkedWorkspace = row.linkedWorkspace, thinkingText = "",
+                streamingText = "", notice = null, contextUtilization = session.getContextUtilization(),
+            )
+        }
+        if (row.workspacePath.isNotBlank() && row.workspacePath != workspace.project?.path) openProject(row.workspacePath)
+    }
+
+    fun startNewSession() {
+        replaceTurn { resetToNew() }
+    }
+
+    private fun resetToNew() {
+        useSession(newId())
+        session.reset()
+        workspace.memory.value = TaskMemory()
+        workspace.checkpoints.beginTurn()
+        _state.update {
+            AgentState(sessionId = it.sessionId, sessionName = context.getString(R.string.new_session))
+        }
+        linkCurrentProject()
+    }
+
+    fun renameSession(id: String, name: String) {
+        if (name.isBlank()) return
+        if (id == sessionId) _state.update { it.copy(sessionName = name.trim()) }
+        scope.launch { store.rename(id, name.trim()) }
+    }
+
+    fun closeSession(id: String) = leave(id) { store.setActive(id, false) }
+
+    fun deleteSession(id: String) = leave(id) { store.delete(id) }
+
+    private fun leave(id: String, action: suspend () -> Unit) {
+        if (id != sessionId) {
+            scope.launch { action() }
             return
         }
-        val deep = args["deep"] == true || args["deep"]?.toString() == "true"
-        if (deep && result is ToolResult.Success) {
-            Regex("""###[^\n(]*\((https?://[^)\s]+)\)""").findAll(result.output)
-                .forEach { turnSources.add(it.groupValues[1]) }
+        replaceTurn {
+            action()
+            val next = store.latest()
+            if (next != null) open(next) else resetToNew()
         }
-    }
-
-    private suspend fun handleToolCalls(
-        prose: String,
-        calls: List<FunctionCall>,
-    ): List<Pair<FunctionCall, Map<String, Any>>> {
-        session.addAssistantMessage(prose, calls)
-        val callsJson = runCatching {
-            json.encodeToString(ListSerializer(FunctionCall.serializer()), calls)
-        }.getOrNull()
-        persistAssistant(prose, callsJson)
-        return calls.map { call -> call to parseArgs(call.arguments) }
-    }
-
-    private suspend fun executeToolCalls(calls: List<Pair<FunctionCall, Map<String, Any>>>) {
-        for ((call, args) in calls) {
-            val runningLabel = when (call.name) {
-                "run_shell_command" -> args["command"]?.toString()?.trim()
-                "execute_web_research" -> "web: ${args["query"]?.toString()?.trim().orEmpty()}"
-                "read_file", "write_file", "edit_workspace_file" ->
-                    "${call.name}: ${args["filePath"]?.toString()?.trim().orEmpty()}"
-                else -> call.name
-            }?.takeIf { it.isNotBlank() }
-            _state.value = _state.value.copy(currentTool = call.name, runningCommand = runningLabel)
-            val argPreview = args.entries.joinToString(", ") { "${it.key}=${it.value}" }.take(160)
-            appendThinking("🔧 ${call.name}($argPreview)")
-
-            val startTime = System.currentTimeMillis()
-            val result = if (call.name == "edit_workspace_file" && diffApprovalEnabled) {
-                requestDiffApprovalAndExecute(call, args)
-            } else {
-                toolRegistry.execute(call.name, args)
-            }
-            val duration = System.currentTimeMillis() - startTime
-            session.addToolResult(call.id, formatToolResult(result))
-            persistToolLog(call, args, result, duration)
-
-            if (call.name == "execute_web_research") collectSources(args, result)
-            appendThinking(formatToolResult(result).take(1200))
-
-            _state.value = _state.value.copy(currentTool = null, runningCommand = null)
-        }
-    }
-
-    private suspend fun requestDiffApprovalAndExecute(
-        call: FunctionCall,
-        args: Map<String, Any>,
-    ): ToolResult {
-        val filePath = args["filePath"]?.toString() ?: ""
-        val findRegex = args["findRegex"]?.toString() ?: ""
-        val replaceString = args["replaceString"]?.toString() ?: ""
-
-        if (filePath.isBlank() || findRegex.isBlank()) {
-            return toolRegistry.execute(call.name, args)
-        }
-
-        val originalContent = readFileContent(filePath)
-        val diff = computeDiff(filePath, originalContent, findRegex, replaceString)
-
-        if (diff == null) {
-            return toolRegistry.execute(call.name, args)
-        }
-
-        pendingApproval?.complete(false)
-
-        val approval = CompletableDeferred<Boolean>()
-        pendingApproval = approval
-        _state.value = _state.value.copy(
-            pendingDiff = DiffProposal(
-                filePath = filePath,
-                findRegex = findRegex,
-                replaceString = replaceString,
-                originalContent = originalContent,
-                proposedContent = diff.second,
-                diffHunks = diff.first,
-            )
-        )
-
-        val approved = try {
-            approval.await()
-        } finally {
-            if (pendingApproval === approval) pendingApproval = null
-            _state.value = _state.value.copy(pendingDiff = null)
-        }
-
-        return if (approved) {
-            toolRegistry.execute(call.name, args)
-        } else {
-            ToolResult.Error("User rejected the proposed changes to $filePath")
-        }
-    }
-
-    fun approveDiff(approved: Boolean) {
-        pendingApproval?.complete(approved)
-    }
-
-    private suspend fun persistToolLog(
-        call: FunctionCall,
-        args: Map<String, Any>,
-        result: ToolResult,
-        durationMs: Long = 0,
-    ) {
-        try {
-            db.toolLogDao().insert(
-                ToolLogEntity(
-                    sessionId = sessionId,
-                    toolName = call.name,
-                    argumentsJson = call.arguments,
-                    resultText = formatToolResult(result),
-                    durationMs = durationMs,
-                    success = result is ToolResult.Success,
-                )
-            )
-        } catch (e: Exception) { Log.w(TAG, "persist tool log failed", e) }
-    }
-
-    private fun parseArgs(argsJson: String): Map<String, Any> {
-        return try {
-            val obj = json.parseToJsonElement(argsJson).jsonObject
-            obj.mapValues { (_, v) ->
-                when (v) {
-                    is JsonPrimitive -> when {
-                        v.isString -> v.content
-                        v.content == "true" -> true
-                        v.content == "false" -> false
-                        else -> v.content.toDoubleOrNull() ?: v.content
-                    }
-                    else -> v.toString()
-                }
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "could not parse tool args: ${argsJson.take(200)}", e)
-            emptyMap()
-        }
-    }
-
-    private fun formatToolResult(result: ToolResult): String = when (result) {
-        is ToolResult.Success -> result.output
-        is ToolResult.Error -> "Error: ${result.message}"
-    }
-
-    private suspend fun checkAndCompressContext() {
-        val util = session.getContextUtilization()
-        _state.value = _state.value.copy(contextUtilization = util)
-
-        if (util < COMPRESSION_THRESHOLD) return
-
-        val history = session.getHistory()
-        val prep = contextCompressor.prepareCompression(history)
-        if (prep.toSummarize.isEmpty()) return
-
-        val summary = if (prep.summarizationPrompt.isNotBlank()) {
-            summarize(prep.summarizationPrompt)
-        } else ""
-
-        val result = contextCompressor.applyCompression(summary, prep)
-
-        try {
-            db.contextSnapshotDao().insert(
-                contextCompressor.buildSnapshotEntity(
-                    sessionId = sessionId,
-                    result = result,
-                    prep = prep,
-                    utilizationBefore = util,
-                )
-            )
-        } catch (e: Exception) { Log.w(TAG, "persist context snapshot failed", e) }
-
-        session.replaceHistory(result.retainedMessages)
-        Log.i(TAG, "compressed context: ${result.evictedCount} messages evicted, " +
-            "${result.tokenSavings} tokens saved")
-
-        _state.value = _state.value.copy(
-            contextUtilization = session.getContextUtilization(),
-        )
-    }
-
-    private suspend fun summarize(prompt: String): String = withContext(Dispatchers.IO) {
-        engine.generate(prompt).text.trim()
-    }
-
-    private fun readFileContent(filePath: String): String {
-        return toolRegistry.readText(filePath).getOrElse { "" }
-    }
-
-    private fun computeDiff(
-        filePath: String,
-        original: String,
-        findRegex: String,
-        replaceString: String,
-    ): Pair<List<DiffHunk>, String>? {
-        return try {
-            val regex = Regex(findRegex, setOf(RegexOption.MULTILINE))
-            val modified = original.replace(regex, replaceString)
-            if (modified == original) return null
-
-            val origLines = original.lines()
-            val modLines = modified.lines()
-            val lines = mutableListOf<DiffLine>()
-
-            val maxLen = maxOf(origLines.size, modLines.size)
-            for (i in 0 until maxLen) {
-                val orig = origLines.getOrElse(i) { "" }
-                val mod = modLines.getOrElse(i) { "" }
-                when {
-                    i >= origLines.size -> lines.add(
-                        DiffLine(DiffLineType.ADDITION, null, i + 1, mod)
-                    )
-                    i >= modLines.size -> lines.add(
-                        DiffLine(DiffLineType.DELETION, i + 1, null, orig)
-                    )
-                    orig != mod -> {
-                        lines.add(DiffLine(DiffLineType.DELETION, i + 1, i + 1, orig))
-                        lines.add(DiffLine(DiffLineType.ADDITION, i + 1, i + 1, mod))
-                    }
-                    else -> lines.add(
-                        DiffLine(DiffLineType.UNCHANGED, i + 1, i + 1, orig)
-                    )
-                }
-            }
-
-            val diffHunk = DiffHunk(filePath = filePath, hunks = lines.take(200))
-            Pair(listOf(diffHunk), modified)
-        } catch (e: Exception) {
-            Log.w(TAG, "diff computation failed for $filePath", e)
-            null
-        }
-    }
-
-    val sessions: Flow<List<SessionEntity>> = db.sessionDao().getAllSessions()
-
-    private suspend fun persistCurrentMeta() {
-        try {
-            val existing = db.sessionDao().getSession(sessionId)
-            val row = (existing ?: SessionEntity(sessionId, _state.value.sessionName)).copy(
-                displayName = _state.value.sessionName,
-                messageCount = _state.value.messageCount,
-                lastActiveMs = System.currentTimeMillis(),
-                linkedWorkspace = _state.value.linkedWorkspace,
-            )
-            db.sessionDao().upsert(row)
-        } catch (e: Exception) { Log.w(TAG, "persist session meta failed", e) }
-    }
-
-    private suspend fun loadSessionMessages(sid: String) {
-        val rows = try {
-            db.chatDao().getMessagesOnce(sid)
-        } catch (e: Exception) {
-            Log.w(TAG, "load session messages failed", e); emptyList()
-        }
-        session.reset()
-        for (r in rows) {
-            when (r.role) {
-                "USER" -> session.addUserMessage(r.content)
-                "ASSISTANT" -> {
-                    val calls = r.toolCallsJson?.let {
-                        runCatching {
-                            json.decodeFromString(ListSerializer(FunctionCall.serializer()), it)
-                        }.getOrNull()
-                    } ?: emptyList()
-                    session.addAssistantMessage(r.content, calls)
-                }
-                "TOOL" -> session.addToolResult("", r.toolResult ?: r.content)
-                else -> {}
-            }
-        }
-    }
-
-    suspend fun startNewSession(name: String = "New Session") {
-        persistCurrentMeta()
-        cancelGeneration()
-        sessionId = "session_${System.currentTimeMillis()}"
-        session.reset()
-        try {
-            db.sessionDao().upsert(SessionEntity(sessionId = sessionId, displayName = name))
-        } catch (e: Exception) { Log.w(TAG, "new session upsert failed", e) }
-        _state.value = _state.value.copy(
-            sessionName = name,
-            messageCount = 0,
-            contextUtilization = 0f,
-            linkedWorkspace = "",
-        )
-    }
-
-    suspend fun switchToSession(targetId: String) {
-        if (targetId == sessionId) return
-        persistCurrentMeta()
-        cancelGeneration()
-        val target = db.sessionDao().getSession(targetId) ?: return
-        sessionId = targetId
-        loadSessionMessages(targetId)
-        try {
-            db.sessionDao().touch(targetId)
-            db.sessionDao().setStatus(targetId, "active")
-        } catch (e: Exception) { Log.w(TAG, "session switch bookkeeping failed", e) }
-        _state.value = _state.value.copy(
-            sessionName = target.displayName,
-            messageCount = session.getHistory().count { it.role != MessageRole.SYSTEM },
-            linkedWorkspace = target.linkedWorkspace,
-            contextUtilization = session.getContextUtilization(),
-        )
-    }
-
-    fun renameSession(targetId: String, name: String) {
-        CoroutineScope(Dispatchers.IO).launch {
-            try {
-                val existing = db.sessionDao().getSession(targetId)
-                db.sessionDao().upsert((existing ?: SessionEntity(targetId, name)).copy(displayName = name))
-            } catch (e: Exception) { Log.w(TAG, "rename session failed", e) }
-        }
-        if (targetId == sessionId) _state.value = _state.value.copy(sessionName = name)
-    }
-
-    suspend fun closeSession(targetId: String) {
-        try {
-            db.sessionDao().setStatus(targetId, "archived")
-        } catch (e: Exception) { Log.w(TAG, "archive session failed", e) }
-        if (targetId == sessionId) {
-            val next = try {
-                db.sessionDao().getAllSessionsOnce()
-                    .filter { it.status == "active" && it.sessionId != targetId }
-                    .maxByOrNull { it.lastActiveMs }
-            } catch (e: Exception) { Log.w(TAG, "pick next session failed", e); null }
-            if (next != null) switchToSession(next.sessionId) else startNewSession()
-        }
-    }
-
-    fun setLinkedWorkspace(workspaceName: String) {
-        _state.value = _state.value.copy(linkedWorkspace = workspaceName)
-        CoroutineScope(Dispatchers.IO).launch {
-            try {
-                db.sessionDao().setWorkspace(sessionId, workspaceName)
-            } catch (e: Exception) { Log.w(TAG, "set linked workspace failed", e) }
-        }
-    }
-
-    fun renameCurrentSession(name: String) = renameSession(sessionId, name)
-
-    fun closeCurrentSession() {
-        CoroutineScope(Dispatchers.IO).launch { closeSession(sessionId) }
     }
 
     fun clearContext() {
-        session.reset()
-        _state.value = _state.value.copy(
-            contextUtilization = 0f,
-            messageCount = 0,
-        )
+        replaceTurn {
+            store.clear(sessionId)
+            session.reset()
+            workspace.memory.value = TaskMemory()
+            workspace.checkpoints.beginTurn()
+            _state.update {
+                it.copy(streamingText = "", thinkingText = "", contextUtilization = session.getContextUtilization())
+            }
+        }
     }
 
-    suspend fun compressNow() {
-        checkAndCompressContext()
+    private fun linkCurrentProject() {
+        _state.update { it.copy(linkedWorkspace = workspace.project?.name.orEmpty()) }
     }
 
-    fun reset() {
-        cancelGeneration()
-        session.reset()
-        _state.value = AgentState()
-        CoroutineScope(Dispatchers.IO).launch { engine.release() }
+    fun onProjectChanged() {
+        linkCurrentProject()
+        scope.launch {
+            store.setWorkspace(sessionId, _state.value.linkedWorkspace, workspace.project?.path.orEmpty())
+        }
+    }
+
+    private companion object {
+        const val TAG = "AgentLoop"
+        const val WEB = "execute_web_research"
+        const val MAX_STEPS = 40
+        const val MAX_REPEATS = 2
+        const val STREAM_INTERVAL_MS = 50L
+        const val COMPRESS_AT = 0.8f
+        const val KEEP_SHARE = 0.35f
+        const val PROJECT_SHARE = 0.12f
+        const val SUMMARY_TOKENS = 700
+        const val CHARS_PER_TOKEN = 3
+        const val MAX_THINKING = 24_000
+        const val MAX_SHOWN_RESULT = 1_200
+        const val MAX_LOG = 20_000
+        const val MAX_LABEL = 160
+        const val MAX_SOURCES = 8
+        const val TITLE_LENGTH = 48
+        const val SUBJECT_LENGTH = 72
+        const val MALFORMED =
+            "Error: the tool call was cut off or is not valid JSON, so nothing was run. Send it again as one JSON object. " +
+                "Escape quotes and newlines, and split very large files into several smaller edits."
+        val urlPattern = Regex("""https?://[^\s<>"')\]]+""")
+        val readPagePattern = Regex("""###[^\n(]*\((https?://[^)\s]+)\)""")
     }
 }

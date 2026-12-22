@@ -40,7 +40,7 @@ target_compile_options(mtmd PRIVATE -O3 -fexceptions)
 set_target_properties(mtmd PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_link_libraries(mtmd PUBLIC llama ggml ggml-base)
 
-add_library(llama_jni SHARED llama_jni.cpp)
+add_library(llama_jni SHARED llama_jni.cpp idle_memory.cpp)
 
 target_include_directories(llama_jni PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include

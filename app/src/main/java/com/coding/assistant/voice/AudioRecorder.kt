@@ -36,6 +36,7 @@ class AudioRecorder(private val context: Context) {
         return if (f.exists() && f.length() > 44L) f.absolutePath else null
     }
 
+    @android.annotation.SuppressLint("MissingPermission")
     private fun recordLoop(f: File) {
         val minBuf = AudioRecord.getMinBufferSize(
             sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
@@ -52,6 +53,7 @@ class AudioRecorder(private val context: Context) {
             record.startRecording()
             while (recording) {
                 val n = record.read(buf, 0, buf.size)
+                if (n < 0) break
                 if (n > 0) { raf.write(buf, 0, n); dataBytes += n }
             }
         } finally {

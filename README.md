@@ -1,15 +1,14 @@
 # VibeCoder
 
-An on-device AI coding assistant for Android. Runs a local GGUF model through llama.cpp on
-the Snapdragon Hexagon NPU (falling back to CPU), and gives it real tools: a shell with a
-bundled Termux userland, file read/write/edit, git, and web research.
+An on-device coding agent for Android. It runs a local GGUF model through llama.cpp, on the
+Snapdragon Hexagon NPU where possible and on the CPU otherwise, and gives it real tools: files,
+a shell with a Termux userland, git, GitHub, web research and MCP connectors.
 
 ## Requirements
 
-- Android device, `arm64-v8a` only
-- Android NDK `27.3.13750724`, CMake 3.22.1
-- ~6 GB RAM for the default model (Gemma 4 E4B q4_0); the context window is sized from
-  device RAM at startup
+- Android 8.1 or newer, `arm64-v8a` only
+- 4 GB of memory or more; the app picks a model and context size that fit the device
+- To build: JDK 21, Android SDK 36, NDK `27.3.13750724`, CMake 3.22.1
 
 ## Build
 
@@ -21,22 +20,61 @@ bundled Termux userland, file read/write/edit, git, and web research.
 ./gradlew :app:testDebugUnitTest
 ```
 
-The prebuilt llama.cpp / Hexagon shared libraries are committed under
-`app/src/main/jniLibs/arm64-v8a/` and `app/src/main/assets/hexagon/`; `native/llama-hexagon/`
-holds the staging copies. See `BAZEL_BUILD.md` for the NPU bridge build notes.
+Add `-DliveNet=true` to the test command to include the tests that query live web and model
+services. The prebuilt llama.cpp and Hexagon libraries are committed under
+`app/src/main/jniLibs/arm64-v8a/` and `app/src/main/assets/hexagon/`.
 
 ## Layout
 
+Paths are relative to `app/src/main/`.
+
 | Path | What lives there |
 | --- | --- |
-| `app/src/main/cpp/llama_jni.cpp` | JNI bridge: tokenize → decode → sample, prefix caching, mtmd |
-| `app/src/main/java/.../ai/` | Engine, session/prompt construction, streaming |
-| `app/src/main/java/.../agent/` | Agent loop, tool-call parsing, tool registry, context compression |
-| `app/src/main/java/.../workspace/` | Project indexing, git integration |
-| `app/src/test/` | JVM unit tests for prompt building, parsing and compression |
+| `cpp/llama_jni.cpp` | JNI bridge: tokenize, decode, sample, prefix cache, images and audio |
+| `cpp/idle_memory.cpp` | Pages idle model memory out to zRAM |
+| `java/.../ai/` | Engine, memory planner, prompt building, output parsing |
+| `java/.../agent/` | Agent loop, task memory, compression, checkpoints, approvals |
+| `java/.../agent/tools/` | The tools the model can call |
+| `java/.../connectors/` | MCP client and connector presets |
+| `java/.../downloader/` | Model catalog, scan, ranking, downloads |
+| `java/.../workspace/` | Projects, indexing, git |
+| `java/.../ui/` | Compose screens and components |
+
+## Models
+
+A small built-in list works offline. Twice a day, and when you tap refresh on the Models screen,
+the app asks Hugging Face for new GGUF models from Google, Qwen, ggml-org, unsloth and bartowski.
+It keeps those that support tool calls, that the bundled llama.cpp can load (it reads the
+architecture names out of `libllama.so`) and that fit in memory. "Best for this device" weighs
+size, speed, release date, adoption and coding focus; models larger than half the device's memory
+rank lower. Models that need a newer runtime are counted but not offered.
+
+## Memory and context
+
+- The context window is sized from free memory and the model's own dimensions. Settings can cap it.
+- A model that does not fit comfortably is read from storage on demand and runs on the CPU, slower.
+- An app cannot create a zRAM device. While idle, the engine hands its cold memory to the one Android
+  already has with `MADV_PAGEOUT`.
+- The goal, plan, notes and changed files are stored apart from the chat and sent with every request,
+  so they survive compression and restarts.
+- When the context fills up, older turns are summarised. The visible chat stays complete.
+
+## Safety
+
+Risky shell commands, root, pushes, GitHub writes, connector writes and edits outside the project
+always ask first. Edits inside the project can ask too. Every turn can be undone. Tokens are stored
+encrypted and removed from shell output.
 
 ## Notes
 
-`targetSdk` is pinned to 28 deliberately: it places the app in the `untrusted_app_27`
-SELinux domain, which is what allows binaries in app storage to `exec`. Raising it breaks
-the bundled shell toolchain.
+`targetSdk` is pinned to 28 deliberately: it places the app in the `untrusted_app_27` SELinux
+domain, which is what allows binaries in app storage to `exec`. Raising it breaks the bundled shell
+toolchain.
+
+## Credits and licence
+
+- [llama.cpp](https://github.com/ggml-org/llama.cpp), ggml and mtmd (MIT)
+- [DroidDeck](https://github.com/Droid-Deck/DroidDeck) for the idle memory page-out approach
+- [Termux](https://github.com/termux/termux-packages) packages for the shell userland
+- [JGit](https://www.eclipse.org/jgit/), [jsoup](https://jsoup.org), [OkHttp](https://square.github.io/okhttp/),
+  [Shizuku](https://github.com/RikkaApps/Shizuku), [XZ for Java](https://tukaani.org/xz/java.html)

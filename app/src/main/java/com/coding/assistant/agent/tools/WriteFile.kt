@@ -1,65 +1,66 @@
 package com.coding.assistant.agent.tools
 
 import com.coding.assistant.agent.AgentTool
-import com.coding.assistant.agent.SafeFileHelper
+import com.coding.assistant.agent.ApprovalRequest
+import com.coding.assistant.agent.DiffBuilder
+import com.coding.assistant.agent.ToolArgs
+import com.coding.assistant.agent.ToolProperty
 import com.coding.assistant.agent.ToolResult
 import com.coding.assistant.agent.ToolSchema
-import com.coding.assistant.agent.ToolProperty
+import com.coding.assistant.agent.ToolWorkspace
+import com.coding.assistant.agent.text
+import com.coding.assistant.agent.word
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-class WriteFile : AgentTool {
-    var safeFileHelper: SafeFileHelper = SafeFileHelper(null, null, null)
-
-    override val name: String = "write_file"
-    override val description: String =
-        "Write content to a file, creating parent directories as needed. The path may be " +
-        "relative to the active project root (e.g. \"src/main.py\") — the file is created " +
-        "inside the project — or absolute. Use this to create or overwrite files."
-    override val schema: ToolSchema = ToolSchema(
+class WriteFile(private val workspace: ToolWorkspace) : AgentTool {
+    override val name = "write_file"
+    override val description = "Create a file, or replace a whole file, with the complete content."
+    override val schema = ToolSchema(
         name = name,
         description = description,
         parameters = mapOf(
-            "filePath" to ToolProperty(type = "string", description = "File path — relative to the active project root (e.g. \"src/main.py\") or absolute"),
-            "content" to ToolProperty(type = "string", description = "Full content to write to the file"),
+            "filePath" to ToolProperty("string", "Path relative to the project, or absolute"),
+            "content" to ToolProperty("string", "The complete file content"),
         ),
         required = listOf("filePath", "content"),
     )
 
-    override suspend fun execute(args: Map<String, Any>): ToolResult = withContext(Dispatchers.IO) {
-        try {
-            val filePath = args["filePath"]?.toString()
-                ?: return@withContext ToolResult.Error("Missing required arg: filePath")
-            val content = args["content"]?.toString()
-                ?: return@withContext ToolResult.Error("Missing required arg: content")
+    override suspend fun review(args: ToolArgs): ApprovalRequest? = withContext(Dispatchers.IO) {
+        val path = args.word("filePath") ?: return@withContext null
+        val content = args.text("content") ?: return@withContext null
+        if (isPlaceholder(content)) return@withContext null
+        val outside = !workspace.isInsideProject(path)
+        val exists = runCatching { workspace.files.exists(path) }.getOrDefault(false)
+        if (!exists && !outside) return@withContext null
+        val before = if (exists) workspace.files.readText(path).getOrDefault("") else ""
+        if (exists && before == content) return@withContext null
+        ApprovalRequest(
+            ApprovalRequest.Kind.EDIT, path, DiffBuilder.build(path, before, content), mandatory = outside,
+        )
+    }
 
-            val stripped = content.trim()
-            val looksLikePlaceholder = stripped == "..." || stripped.length < 3 ||
-                Regex("""^<!--\s*(content|to be|placeholder|\.\.\.|todo|fill|generated).*-->$""",
-                    RegexOption.IGNORE_CASE).containsMatchIn(stripped) ||
-                Regex("""^(/\*\s*\.\.\.\s*\*/|//\s*\.\.\.|content( goes)? here|placeholder|todo)\.?$""",
-                    RegexOption.IGNORE_CASE).matches(stripped)
-            if (looksLikePlaceholder) {
-                return@withContext ToolResult.Error(
-                    "Refused to write placeholder content to $filePath (\"${stripped.take(40)}\"). " +
-                    "Write the COMPLETE, real file content in one write_file call — no stubs or " +
-                    "\"fill in later\" placeholders."
-                )
-            }
-
-            safeFileHelper.writeText(filePath, content).fold(
-                onSuccess = {
-                    ToolResult.Success(
-                        "File written: $filePath\n" +
-                        "Size: ${content.length} bytes"
-                    )
-                },
-                onFailure = { e ->
-                    ToolResult.Error("Write failed: ${e.message}")
-                }
+    override suspend fun execute(args: ToolArgs): ToolResult = withContext(Dispatchers.IO) {
+        val path = args.word("filePath") ?: return@withContext ToolResult.Error("Missing required arg: filePath")
+        val content = args.text("content") ?: return@withContext ToolResult.Error("Missing required arg: content")
+        if (isPlaceholder(content)) {
+            return@withContext ToolResult.Error(
+                "Refused to write placeholder content to $path. Send the complete, real file content.",
             )
-        } catch (e: Exception) {
-            ToolResult.Error("Write failed: ${e.message}")
         }
+        workspace.write(path, content).fold(
+            onSuccess = { ToolResult.Success("Wrote $path (${content.lines().size} lines)") },
+            onFailure = { ToolResult.Error("Write failed: ${it.message}") },
+        )
+    }
+
+    private fun isPlaceholder(content: String): Boolean = placeholder.matches(content.trim())
+
+    private companion object {
+        val placeholder = Regex(
+            """\.\.\.|<!--\s*(?:content|to be|placeholder|\.\.\.|todo|fill|generated)[^>]*-->|""" +
+                """/\*\s*\.\.\.\s*\*/|(?://|#)\s*\.\.\.|(?:content(?: goes)? here|placeholder|todo)\.?""",
+            RegexOption.IGNORE_CASE,
+        )
     }
 }

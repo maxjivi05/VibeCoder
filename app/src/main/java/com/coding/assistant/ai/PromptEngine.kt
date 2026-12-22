@@ -1,7 +1,7 @@
 package com.coding.assistant.ai
 
 interface PromptEngine {
-    val hasChatTemplate: Boolean
+    val architecture: String
 
     fun countTokens(text: String): Int
 

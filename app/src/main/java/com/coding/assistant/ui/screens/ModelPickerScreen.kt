@@ -1,498 +1,217 @@
 package com.coding.assistant.ui.screens
 
-import androidx.compose.animation.*
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.FileOpen
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.coding.assistant.MainApplication
+import com.coding.assistant.R
 import com.coding.assistant.downloader.CatalogModel
 import com.coding.assistant.downloader.DeviceCompatChecker
-import com.coding.assistant.downloader.ModelCatalog
+import com.coding.assistant.downloader.ModelRanking
 import com.coding.assistant.downloader.ModelDownloadService
-import com.coding.assistant.ui.theme.*
-import com.coding.assistant.workspace.WorkspaceManager
+import com.coding.assistant.ui.components.ConfirmDialog
+import com.coding.assistant.ui.components.DownloadProgress
+import com.coding.assistant.ui.components.MessageBanner
+import com.coding.assistant.ui.components.ScreenHeader
+import com.coding.assistant.ui.components.fileSize
+import com.coding.assistant.ui.theme.MatrixGreen
+import com.coding.assistant.ui.theme.NeuralSurface
+import com.coding.assistant.ui.theme.TerminalAmber
+import com.coding.assistant.ui.theme.TextPrimary
+import com.coding.assistant.ui.theme.TextSecondary
+import com.coding.assistant.ui.theme.TextTertiary
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ModelPickerScreen(
-    onBack: () -> Unit,
-    onDownloadStarted: () -> Unit = {},
-    onSelectModel: (CatalogModel) -> Unit = {},
-    modifier: Modifier = Modifier,
-) {
-    val context = LocalContext.current
-    val app = context.applicationContext as MainApplication
-    val compatChecker = remember { DeviceCompatChecker(context) }
-    val compabilities = remember { compatChecker.getCapabilities() }
-    val bestModels = remember { compatChecker.bestForDevice().take(3) }
-    val selectedActive by app.modelManager.selectedModel.collectAsState()
-    var refreshTick by remember { mutableIntStateOf(0) }
+fun ModelPickerScreen(app: MainApplication, onBack: () -> Unit) {
+    val manager = app.modelManager
+    val selected by manager.selectedModel.collectAsStateWithLifecycle()
+    val imported by manager.imported.collectAsStateWithLifecycle()
+    val download by ModelDownloadService.state.collectAsStateWithLifecycle()
+    val device = remember { DeviceCompatChecker(app).getCapabilities() }
+    var query by rememberSaveable { mutableStateOf("") }
+    var family by rememberSaveable { mutableStateOf<String?>(null) }
+    var deleting by remember { mutableStateOf<CatalogModel?>(null) }
+    var revision by remember { mutableIntStateOf(0) }
 
-    var searchQuery by remember { mutableStateOf("") }
-    var selectedFamily by remember { mutableStateOf<String?>(null) }
-    var selectedModel by remember { mutableStateOf<CatalogModel?>(null) }
-
-    val families = remember { ModelCatalog.families }
-
-    val displayModels = remember(searchQuery, selectedFamily) {
-        val fromSearch = if (searchQuery.isBlank()) ModelCatalog.models
-                         else ModelCatalog.search(searchQuery)
-        if (selectedFamily != null) fromSearch.filter { it.family == selectedFamily }
-        else fromSearch
+    val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) app.scope.launch { manager.importModel(uri) }
     }
 
-    Scaffold(
-        modifier = modifier,
-        containerColor = NeuralBackground,
-        topBar = {
-            CenterAlignedTopAppBar(
-                title = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.ModelTraining,
-                            contentDescription = null,
-                            tint = MatrixGreen,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Text(
-                            text = "Model Hub",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = TextPrimary,
-                        )
-                    }
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = TextSecondary)
-                    }
-                },
-                colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
-                    containerColor = NeuralBackground,
-                ),
-            )
-            HorizontalDivider(color = GridLine, thickness = 0.5.dp)
-        },
-    ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-        ) {
-            Surface(
-                color = NeuralSurface,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                shape = RoundedCornerShape(12.dp),
-            ) {
-                Column(modifier = Modifier.padding(12.dp)) {
-                    Text("Device: ${compabilities.socName}", style = MaterialTheme.typography.labelSmall, color = TextTertiary)
-                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        Text("RAM: ${compabilities.totalRamMb}MB", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-                        Text("Free: ${compabilities.availableRamMb}MB", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-                        if (compabilities.hasNpu) {
-                            Surface(color = MatrixGreen.copy(alpha = 0.15f), shape = RoundedCornerShape(4.dp)) {
-                                Text(" NPU ", style = MaterialTheme.typography.labelSmall, color = MatrixGreen, modifier = Modifier.padding(horizontal = 4.dp))
-                            }
-                        }
-                    }
+    val catalog by manager.catalog.collectAsStateWithLifecycle()
+    val scanning by manager.scanning.collectAsStateWithLifecycle()
+    val best = remember(catalog) { manager.recommended() }
+    LaunchedEffect(Unit) { manager.scanForModels(force = false) }
+
+    val models = remember(query, family, catalog) {
+        ModelRanking.sorted(catalog.models, device.totalRamMb).filter {
+            (family == null || it.family == family) &&
+                (query.isBlank() || it.name.contains(query.trim(), true) || it.description.contains(query.trim(), true))
+        }
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        ScreenHeader(stringResource(R.string.models_title), onBack) {
+            if (scanning) {
+                CircularProgressIndicator(Modifier.padding(12.dp).size(24.dp), strokeWidth = 2.dp)
+            } else {
+                IconButton(onClick = { app.scope.launch { manager.scanForModels(force = true) } }) {
+                    Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.models_scan), tint = TextSecondary)
                 }
             }
-
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                placeholder = { Text("Search models...") },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                singleLine = true,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = MatrixGreen.copy(alpha = 0.5f),
-                    cursorColor = MatrixGreen,
-                    unfocusedTextColor = TextPrimary,
-                    focusedTextColor = TextPrimary,
-                ),
-                trailingIcon = {
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { searchQuery = "" }) {
-                            Icon(Icons.Default.Clear, contentDescription = "Clear", tint = TextTertiary)
-                        }
-                    }
-                },
-            )
-
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(vertical = 4.dp),
-            ) {
+            IconButton(onClick = { importer.launch(arrayOf("*/*")) }) {
+                Icon(Icons.Default.FileOpen, contentDescription = stringResource(R.string.model_import), tint = MatrixGreen)
+            }
+        }
+        OutlinedTextField(
+            value = query, onValueChange = { query = it }, singleLine = true,
+            placeholder = { Text(stringResource(R.string.models_search), color = TextTertiary) },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        )
+        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            item { FilterChip(family == null, { family = null }, { Text(stringResource(R.string.models_all)) }) }
+            items(catalog.models.map { it.family }.distinct()) { name ->
+                FilterChip(family == name, { family = if (family == name) null else name }, { Text(name) })
+            }
+        }
+        DownloadProgress(app, Modifier.padding(horizontal = 16.dp))
+        LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            catalog.error?.let { item { MessageBanner(stringResource(R.string.models_scan_failed, it)) } }
+            if (imported.isNotEmpty()) {
+                item { Text(stringResource(R.string.models_imported), style = MaterialTheme.typography.labelSmall, color = TextTertiary) }
+            }
+            items(imported + models, key = { it.id }) { model ->
+                val present = remember(model, download, revision, imported) { manager.isModelDownloaded(model.fileName) }
+                ModelRow(
+                    model = model,
+                    present = present,
+                    recommended = model.id == best.id,
+                    inUse = selected.id == model.id && present,
+                    fits = model.imported || device.canRun(model),
+                    downloading = download.active && download.fileName in listOf(model.fileName, model.mmprojFile),
+                    onUse = {
+                        if (manager.missingFiles(model).isNotEmpty()) manager.download(model)
+                        app.useModel(model)
+                    },
+                    onDownload = {
+                        manager.selectModel(model)
+                        manager.download(model)
+                    },
+                    onDelete = { deleting = model },
+                    modifier = Modifier.animateItem(),
+                )
+            }
+            if (catalog.unsupported > 0) {
                 item {
-                    FilterChip(
-                        selected = selectedFamily == null,
-                        onClick = { selectedFamily = null },
-                        label = { Text("All", style = MaterialTheme.typography.labelSmall) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MatrixGreen.copy(alpha = 0.2f),
-                            selectedLabelColor = MatrixGreen,
-                        ),
-                    )
-                }
-                items(families) { family ->
-                    FilterChip(
-                        selected = selectedFamily == family,
-                        onClick = { selectedFamily = if (selectedFamily == family) null else family },
-                        label = { Text(family, style = MaterialTheme.typography.labelSmall) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MatrixGreen.copy(alpha = 0.2f),
-                            selectedLabelColor = MatrixGreen,
-                        ),
-                    )
-                }
-            }
-
-            if (searchQuery.isBlank() && selectedFamily == null) {
-                Surface(
-                    color = MatrixGreen.copy(alpha = 0.05f),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                    shape = RoundedCornerShape(8.dp),
-                ) {
-                    Column(modifier = Modifier.padding(8.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Icon(Icons.Default.Star, contentDescription = null, tint = TerminalAmber, modifier = Modifier.size(14.dp))
-                            Text("Recommended for this device", style = MaterialTheme.typography.labelSmall, color = TerminalAmber)
-                        }
-                        Spacer(Modifier.height(4.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            for (m in bestModels) {
-                                AssistChip(
-                                    onClick = { selectedModel = m },
-                                    label = { Text(m.name.split(" ").take(2).joinToString(" "), style = MaterialTheme.typography.labelSmall) },
-                                    colors = AssistChipDefaults.assistChipColors(
-                                        containerColor = NeuralSurfaceVariant,
-                                        labelColor = MatrixGreen,
-                                    ),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            Text(
-                text = "${displayModels.size} models",
-                style = MaterialTheme.typography.labelSmall,
-                color = TextTertiary,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-            )
-
-            LazyColumn(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(displayModels, key = { it.id }) { model ->
-                    ModelCard(
-                        model = model,
-                        compat = compatChecker.isCompatible(model, compabilities),
-                        isDownloaded = app.modelManager.isModelDownloaded(model.fileName),
-                        onClick = { selectedModel = model },
+                    Text(
+                        pluralStringResource(R.plurals.models_unsupported, catalog.unsupported, catalog.unsupported),
+                        style = MaterialTheme.typography.bodySmall, color = TextTertiary,
                     )
                 }
             }
         }
     }
 
-    val detail = selectedModel
-    if (detail != null) {
-        refreshTick
-        ModelDetailDialog(
-            model = detail,
-            compat = compatChecker.isCompatible(detail, compabilities),
-            isDownloaded = app.modelManager.isModelDownloaded(detail.fileName),
-            isSelected = selectedActive.id == detail.id,
-            onDismiss = { selectedModel = null },
-            onDownload = {
-                selectedModel = null
-                ModelDownloadService.startDownload(
-                    context, detail.hfRepo, detail.fileName, detail.mmprojRepo, detail.mmprojFile,
-                )
-                onDownloadStarted()
-            },
-            onSelect = {
-                selectedModel = null
-                onSelectModel(detail)
-                onBack()
-            },
-            onDelete = {
-                app.modelManager.deleteModel(detail.fileName)
-                refreshTick++
-                selectedModel = null
-            },
+    deleting?.let { model ->
+        ConfirmDialog(
+            stringResource(R.string.delete_model_confirm, model.name), stringResource(R.string.delete),
+            onConfirm = { app.deleteModel(model).invokeOnCompletion { revision++ } },
+            onDismiss = { deleting = null },
         )
     }
 }
 
 @Composable
-private fun ModelCard(
+private fun ModelRow(
     model: CatalogModel,
-    compat: com.coding.assistant.downloader.Compatibility,
-    isDownloaded: Boolean,
-    onClick: () -> Unit,
+    present: Boolean,
+    recommended: Boolean,
+    inUse: Boolean,
+    fits: Boolean,
+    downloading: Boolean,
+    onUse: () -> Unit,
+    onDownload: () -> Unit,
+    onDelete: () -> Unit,
+    modifier: Modifier,
 ) {
-    Surface(
-        color = NeuralSurface,
-        shape = RoundedCornerShape(12.dp),
-        tonalElevation = 2.dp,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick),
-    ) {
-        Row(
-            modifier = Modifier
-                .padding(12.dp)
-                .fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Surface(
-                color = when (model.family) {
-                    "Gemma" -> MatrixGreen.copy(alpha = 0.15f)
-                    "Phi" -> ElectricBlue.copy(alpha = 0.15f)
-                    "Qwen" -> CyberPurple.copy(alpha = 0.15f)
-                    "SmolLM" -> TerminalAmber.copy(alpha = 0.15f)
-                    "Mistral" -> PulsingRed.copy(alpha = 0.15f)
-                    "OLMo" -> NeonCyan.copy(alpha = 0.15f)
-                    "DeepSeek" -> TerminalAmber.copy(alpha = 0.15f)
-                    "MiniCPM" -> ElectricBlue.copy(alpha = 0.15f)
-                    else -> MatrixGreen.copy(alpha = 0.15f)
-                },
-                shape = RoundedCornerShape(8.dp),
-                modifier = Modifier.size(40.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = when (model.family) {
-                            "Gemma" -> Icons.Default.PlayArrow
-                            "Phi" -> Icons.Default.AutoFixHigh
-                            "Qwen" -> Icons.Default.Psychology
-                            "SmolLM" -> Icons.Default.Whatshot
-                            "Mistral" -> Icons.Default.AcUnit
-                            "OLMo" -> Icons.Default.Eco
-                            "DeepSeek" -> Icons.Default.Explore
-                            else -> Icons.Default.ModelTraining
-                        },
-                        contentDescription = null,
-                        tint = when (model.family) {
-                            "Gemma" -> MatrixGreen
-                            "Phi" -> ElectricBlue
-                            "Qwen" -> CyberPurple
-                            "SmolLM" -> TerminalAmber
-                            "Mistral" -> PulsingRed
-                            "OLMo" -> NeonCyan
-                            "DeepSeek" -> TerminalAmber
-                            else -> MatrixGreen
-                        },
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
+    Surface(color = NeuralSurface, shape = RoundedCornerShape(12.dp), modifier = modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (recommended) {
+                Text(stringResource(R.string.model_recommended), style = MaterialTheme.typography.labelSmall, color = MatrixGreen)
             }
-
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = model.name,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = TextPrimary,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+            Text(model.name, style = MaterialTheme.typography.titleMedium, color = if (inUse) MatrixGreen else TextPrimary)
+            if (model.description.isNotEmpty()) {
+                Text(model.description, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+            }
+            val details = listOf(model.parameterCount, model.quantization, model.released.take(7), model.license).filter { it.isNotEmpty() }
+            Text(
+                (details + fileSize(model.totalBytes)).joinToString(" · "),
+                style = MaterialTheme.typography.labelSmall, color = TextTertiary,
+            )
+            if (!fits) {
+                Text(
+                    stringResource(R.string.model_too_big, fileSize(model.minRamMb * 1024L * 1024L)),
+                    style = MaterialTheme.typography.bodySmall, color = TerminalAmber,
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                when {
+                    inUse -> Text(
+                        stringResource(R.string.model_in_use), style = MaterialTheme.typography.labelLarge,
+                        color = MatrixGreen, modifier = Modifier.weight(1f),
                     )
-                    if (isDownloaded) {
+                    present -> Button(onClick = onUse) { Text(stringResource(R.string.model_use)) }
+                    else -> Button(onClick = onDownload, enabled = fits && !downloading) {
+                        Text(stringResource(R.string.model_download, fileSize(model.totalBytes)))
+                    }
+                }
+                if (present) {
+                    IconButton(onClick = onDelete) {
                         Icon(
-                            Icons.Default.CheckCircle,
-                            contentDescription = "Downloaded",
-                            tint = MatrixGreen,
-                            modifier = Modifier.size(14.dp),
-                        )
-                    }
-                }
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = "${model.parameterCount} · ${model.quantization} · ${model.contextSize / 1024}K ctx",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextTertiary,
-                    maxLines = 1,
-                )
-            }
-
-            Column(horizontalAlignment = Alignment.End) {
-                Text(
-                    text = formatSize(model.fileSizeBytes),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TextSecondary,
-                )
-                if (compat.compatible) {
-                    Surface(
-                        color = MatrixGreen.copy(alpha = 0.15f),
-                        shape = RoundedCornerShape(4.dp),
-                    ) {
-                        Text(
-                            text = "✓",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MatrixGreen,
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
-                        )
-                    }
-                } else {
-                    Surface(
-                        color = PulsingRed.copy(alpha = 0.1f),
-                        shape = RoundedCornerShape(4.dp),
-                    ) {
-                        Text(
-                            text = "✗",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = PulsingRed,
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                            Icons.Default.Delete, contentDescription = stringResource(R.string.delete),
+                            tint = TextTertiary, modifier = Modifier.size(20.dp),
                         )
                     }
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun ModelDetailDialog(
-    model: CatalogModel,
-    compat: com.coding.assistant.downloader.Compatibility,
-    isDownloaded: Boolean,
-    isSelected: Boolean,
-    onDismiss: () -> Unit,
-    onDownload: () -> Unit,
-    onSelect: () -> Unit,
-    onDelete: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = NeuralSurface,
-        titleContentColor = TextPrimary,
-        textContentColor = TextSecondary,
-        title = {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(
-                    Icons.Default.ModelTraining,
-                    contentDescription = null,
-                    tint = MatrixGreen,
-                    modifier = Modifier.size(20.dp),
-                )
-                Text(model.name, color = TextPrimary)
-            }
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(model.description, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-
-                HorizontalDivider(color = GridLine, thickness = 0.5.dp)
-
-                DetailRow("Family", model.family)
-                DetailRow("Parameters", model.parameterCount)
-                DetailRow("Quantization", model.quantization)
-                DetailRow("Context", "${model.contextSize} tokens")
-                DetailRow("File size", formatSize(model.fileSizeBytes))
-                DetailRow("Min RAM", "${model.minRamMb}MB")
-                DetailRow("License", model.license)
-                DetailRow("Backends", model.supportedBackends.joinToString(", ").uppercase())
-
-                HorizontalDivider(color = GridLine, thickness = 0.5.dp)
-
-                if (compat.compatible) {
-                    Surface(color = MatrixGreen.copy(alpha = 0.1f), shape = RoundedCornerShape(6.dp)) {
-                        Text(
-                            text = "Compatible: ${compat.reason}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MatrixGreen,
-                            modifier = Modifier.padding(8.dp),
-                        )
-                    }
-                } else {
-                    Surface(color = PulsingRed.copy(alpha = 0.1f), shape = RoundedCornerShape(6.dp)) {
-                        Text(
-                            text = "Not compatible: ${compat.reason}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = PulsingRed,
-                            modifier = Modifier.padding(8.dp),
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            if (isDownloaded) {
-                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    TextButton(onClick = onDelete) { Text("Delete", color = PulsingRed) }
-                    TextButton(onClick = onSelect, enabled = !isSelected) {
-                        Text(
-                            if (isSelected) "Selected ✓" else "Select",
-                            color = if (isSelected) TextTertiary else MatrixGreen,
-                        )
-                    }
-                }
-            } else {
-                TextButton(onClick = onDownload, enabled = compat.compatible) {
-                    Text(
-                        if (compat.compatible) "Download" else "Incompatible",
-                        color = if (compat.compatible) MatrixGreen else TextTertiary,
-                    )
-                }
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
-            }
-        },
-    )
-}
-
-@Composable
-private fun DetailRow(label: String, value: String) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = TextTertiary)
-        Text(value, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-    }
-}
-
-private fun formatSize(bytes: Long): String {
-    return when {
-        bytes >= 1_000_000_000 -> "${"%.1f".format(bytes / 1_000_000_000f)}GB"
-        bytes >= 1_000_000 -> "${"%.0f".format(bytes / 1_000_000f)}MB"
-        bytes >= 1_000 -> "${"%.0f".format(bytes / 1_000f)}KB"
-        else -> "$bytes B"
     }
 }

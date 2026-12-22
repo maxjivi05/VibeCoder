@@ -27,4 +27,10 @@ data class SessionEntity(
 
     @ColumnInfo(name = "linked_workspace", defaultValue = "")
     val linkedWorkspace: String = "",
+
+    @ColumnInfo(name = "workspace_path", defaultValue = "")
+    val workspacePath: String = "",
+
+    @ColumnInfo(name = "task_memory", defaultValue = "")
+    val taskMemory: String = "",
 )

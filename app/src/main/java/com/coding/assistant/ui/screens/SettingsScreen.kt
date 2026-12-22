@@ -1,878 +1,262 @@
 package com.coding.assistant.ui.screens
 
-import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.*
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.coding.assistant.BuildConfig
 import com.coding.assistant.MainApplication
+import com.coding.assistant.R
 import com.coding.assistant.ai.LlamaEngine
-import com.coding.assistant.downloader.ImportState
+import com.coding.assistant.ai.MemoryFit
+import com.coding.assistant.downloader.DeviceCompatChecker
 import com.coding.assistant.downloader.ModelDownloadService
-import com.coding.assistant.permissions.PermissionTier
-import com.coding.assistant.ui.components.AutoGitToggle
-import com.coding.assistant.ui.theme.*
+import com.coding.assistant.ui.components.DownloadProgress
+import com.coding.assistant.ui.components.GitHubTokenDialog
+import com.coding.assistant.ui.components.MessageBanner
+import com.coding.assistant.ui.components.ScreenHeader
+import com.coding.assistant.ui.components.SectionCard
+import com.coding.assistant.ui.components.SwitchRow
+import com.coding.assistant.ui.components.ValueRow
+import com.coding.assistant.ui.components.fileSize
+import com.coding.assistant.ui.components.rememberStorageRequest
+import com.coding.assistant.ui.components.shortTokens
+import com.coding.assistant.ui.theme.MatrixGreen
+import com.coding.assistant.ui.theme.PulsingRed
+import com.coding.assistant.ui.theme.TerminalAmber
+import com.coding.assistant.ui.theme.TextPrimary
+import com.coding.assistant.ui.theme.TextSecondary
+import com.coding.assistant.ui.theme.TextTertiary
+import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(
-    engineState: LlamaEngine.EngineState = LlamaEngine.EngineState.Uninitialized,
-    onLoadModel: () -> Unit = {},
-    onUnloadModel: () -> Unit = {},
-    onBrowseModels: () -> Unit = {},
-    autoCommitEnabled: Boolean = false,
-    lastCommitMessage: String? = null,
-    onToggleAutoCommit: (Boolean) -> Unit = {},
-    initialInstructions: String = "",
-    onSaveInstructions: (String) -> Unit = {},
-    codingModelName: String = "",
-    codingModelDownloaded: Boolean = false,
-    codingModelSizeLabel: String = "",
-    codingModelActive: Boolean = false,
-    onUseCodingModel: () -> Unit = {},
-    modifier: Modifier = Modifier,
-) {
-    val context = LocalContext.current
-    val app = context.applicationContext as MainApplication
-    val permissionStatus by app.permissionManager.status.collectAsState()
-    val downloadState by ModelDownloadService.downloadState.collectAsState()
-    val importState by app.modelManager.importState.collectAsState()
-
-    val scope = rememberCoroutineScope()
-
-    val importLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
-    ) { uri: Uri? ->
-        if (uri != null) {
-            scope.launch {
-                app.modelManager.importModel(uri)
-            }
-        }
-    }
-
-    Scaffold(
-        modifier = modifier,
-        topBar = {
-            CenterAlignedTopAppBar(
-                title = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Settings,
-                            contentDescription = null,
-                            tint = MatrixGreen,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Text(
-                            text = "Settings",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = TextPrimary,
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
-                    containerColor = NeuralBackground,
-                ),
-            )
-            HorizontalDivider(color = GridLine, thickness = 0.5.dp)
-        },
-    ) { padding ->
+fun SettingsScreen(app: MainApplication, onOpenModels: () -> Unit, onOpenConnectors: () -> Unit) {
+    Column(Modifier.fillMaxSize()) {
+        ScreenHeader(stringResource(R.string.tab_settings))
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            val selectedModel by app.modelManager.selectedModel.collectAsState()
-            val selectedFile = app.modelManager.getModelFile(selectedModel.fileName)
-            val selectedDownloaded = selectedFile.exists() && selectedFile.length() > 0
-            val allReady = selectedDownloaded
-            val isLoaded = engineState is LlamaEngine.EngineState.Ready
-            val isLoading = engineState is LlamaEngine.EngineState.Loading
-
-            SettingsCard(
-                title = "Model Management",
-                icon = Icons.Default.Memory,
-            ) {
-                if (downloadState.isDownloading) {
-                    DownloadProgressSection(downloadState = downloadState)
-                } else if (importState.isImporting) {
-                    ImportProgressSection(importState = importState)
-                } else {
-                    ModelStatusRow(
-                        label = "Status",
-                        value = when {
-                            isLoading -> "Loading…"
-                            isLoaded -> "Loaded ✓"
-                            selectedDownloaded -> "Ready to load"
-                            else -> "Not downloaded"
-                        },
-                        valueColor = when {
-                            isLoaded -> MatrixGreen
-                            selectedDownloaded -> TerminalAmber
-                            else -> PulsingRed
-                        },
-                    )
-                    ModelStatusRow(
-                        label = selectedModel.name,
-                        value = if (selectedDownloaded) "✓ ${formatSize(selectedFile.length())}" else "✗ Missing",
-                        valueColor = if (selectedDownloaded) MatrixGreen else PulsingRed,
-                    )
-
-                    Spacer(Modifier.height(8.dp))
-
-                    OutlinedButton(
-                        onClick = onBrowseModels,
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            contentColor = MatrixGreen,
-                        ),
-                        shape = RoundedCornerShape(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.GridView,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text("Browse All Models")
-                    }
-
-                    Spacer(Modifier.height(12.dp))
-
-                    var showDeleteConfirm by remember { mutableStateOf(false) }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (allReady) {
-                            Button(
-                                onClick = { showDeleteConfirm = true },
-                                modifier = Modifier.weight(1f),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = PulsingRed,
-                                    contentColor = NeuralBackground,
-                                ),
-                                shape = RoundedCornerShape(8.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Delete,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text("Delete", maxLines = 1)
-                            }
-                        } else {
-                            Button(
-                                onClick = {
-                                    ModelDownloadService.startDownload(
-                                        context, selectedModel.hfRepo, selectedModel.fileName,
-                                        selectedModel.mmprojRepo, selectedModel.mmprojFile,
-                                    )
-                                },
-                                modifier = Modifier.weight(1f),
-                                enabled = !downloadState.isDownloading,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MatrixGreen,
-                                    contentColor = NeuralBackground,
-                                ),
-                                shape = RoundedCornerShape(8.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Download,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text("Download")
-                            }
-                        }
-
-                        OutlinedButton(
-                            onClick = {
-                                importLauncher.launch(
-                                    arrayOf(
-                                        "application/octet-stream",
-                                        "*/*",
-                                    )
-                                )
-                            },
-                            modifier = Modifier.weight(1f),
-                            enabled = !importState.isImporting,
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = ElectricBlue,
-                            ),
-                            shape = RoundedCornerShape(8.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.FileOpen,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text("Import")
-                        }
-                    }
-
-                    if (showDeleteConfirm) {
-                        AlertDialog(
-                            onDismissRequest = { showDeleteConfirm = false },
-                            title = { Text("Delete Model") },
-                            text = {
-                                Text("This will permanently delete the model from your device. " +
-                                     "You will need to download it again to use the AI assistant. Continue?")
-                            },
-                            confirmButton = {
-                                TextButton(
-                                    onClick = {
-                                        app.modelManager.deleteModel(selectedModel.fileName)
-                                        showDeleteConfirm = false
-                                    },
-                                    colors = ButtonDefaults.textButtonColors(
-                                        contentColor = PulsingRed,
-                                    ),
-                                ) {
-                                    Text("Delete")
-                                }
-                            },
-                            dismissButton = {
-                                TextButton(onClick = { showDeleteConfirm = false }) {
-                                    Text("Cancel")
-                                }
-                            },
-                            containerColor = NeuralSurface,
-                            titleContentColor = TextPrimary,
-                            textContentColor = TextSecondary,
-                        )
-                    }
-
-                    Spacer(Modifier.height(12.dp))
-                    HorizontalDivider(color = GridLine, thickness = 0.5.dp)
-                    Spacer(Modifier.height(12.dp))
-
-                    val engineStatusText: String
-                    val engineStatusColor: androidx.compose.ui.graphics.Color
-                    when (engineState) {
-                        is LlamaEngine.EngineState.Ready -> {
-                            engineStatusText = "Loaded"
-                            engineStatusColor = MatrixGreen
-                        }
-                        is LlamaEngine.EngineState.Loading -> {
-                            engineStatusText = "Loading..."
-                            engineStatusColor = TerminalAmber
-                        }
-                        is LlamaEngine.EngineState.Error -> {
-                            engineStatusText = "Error: ${engineState.message}"
-                            engineStatusColor = PulsingRed
-                        }
-                        is LlamaEngine.EngineState.Uninitialized -> {
-                            engineStatusText = "Not loaded"
-                            engineStatusColor = TextTertiary
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "Engine",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary,
-                        )
-                        Text(
-                            text = engineStatusText,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace,
-                            color = engineStatusColor,
-                        )
-                    }
-
-                    Spacer(Modifier.height(8.dp))
-
-                    Button(
-                        onClick = {
-                            when (engineState) {
-                                is LlamaEngine.EngineState.Ready -> onUnloadModel()
-                                else -> onLoadModel()
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        enabled = when (engineState) {
-                            is LlamaEngine.EngineState.Loading -> false
-                            else -> true
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = when (engineState) {
-                                is LlamaEngine.EngineState.Ready -> PulsingRed
-                                else -> MatrixGreen
-                            },
-                            contentColor = NeuralBackground,
-                            disabledContainerColor = NeuralSurfaceVariant,
-                        ),
-                        shape = RoundedCornerShape(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = when (engineState) {
-                                is LlamaEngine.EngineState.Ready -> Icons.Default.Stop
-                                else -> Icons.Default.PlayArrow
-                            },
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            when (engineState) {
-                                is LlamaEngine.EngineState.Ready -> "Unload"
-                                is LlamaEngine.EngineState.Loading -> "Loading..."
-                                else -> "Load"
-                            }
-                        )
-                    }
-
-                    if (engineState is LlamaEngine.EngineState.Error) {
-                        Spacer(Modifier.height(8.dp))
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = PulsingRed.copy(alpha = 0.1f),
-                        ) {
-                            Text(
-                                text = "Engine error: ${engineState.message}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = PulsingRed,
-                                modifier = Modifier.padding(8.dp),
-                            )
-                        }
-                    }
-
-                    if (downloadState.isComplete) {
-                        Spacer(Modifier.height(8.dp))
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = MatrixGreen.copy(alpha = 0.1f),
-                        ) {
-                            Text(
-                                text = "✓ Download complete! Tap Load to activate the model.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MatrixGreen,
-                                modifier = Modifier.padding(8.dp),
-                            )
-                        }
-                    }
-
-                    if (downloadState.error != null) {
-                        Spacer(Modifier.height(8.dp))
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = PulsingRed.copy(alpha = 0.1f),
-                        ) {
-                            Text(
-                                text = "Error: ${downloadState.error}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = PulsingRed,
-                                modifier = Modifier.padding(8.dp),
-                            )
-                        }
-                    }
-
-                    if (importState.error != null) {
-                        Spacer(Modifier.height(8.dp))
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = PulsingRed.copy(alpha = 0.1f),
-                        ) {
-                            Text(
-                                text = "Import error: ${importState.error}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = PulsingRed,
-                                modifier = Modifier.padding(8.dp),
-                            )
-                        }
-                    }
-
-                    if (importState.success) {
-                        Spacer(Modifier.height(8.dp))
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = MatrixGreen.copy(alpha = 0.1f),
-                        ) {
-                            Text(
-                                text = "✓ Model imported successfully! Tap Load to activate.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MatrixGreen,
-                                modifier = Modifier.padding(8.dp),
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (codingModelName.isNotBlank() && !codingModelActive) {
-                SettingsCard(title = "Best for Coding", icon = Icons.Default.Code) {
-                    Text(
-                        text = "For reliable \"build me an app\" tasks, use a dedicated coding model. " +
-                            "$codingModelName follows multi-step file/tool tasks far better than the " +
-                            "default on the same NPU.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary,
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Button(
-                        onClick = onUseCodingModel,
-                        modifier = Modifier.fillMaxWidth(),
-                        enabled = !downloadState.isDownloading,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = ElectricBlue,
-                            contentColor = NeuralBackground,
-                        ),
-                        shape = RoundedCornerShape(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (codingModelDownloaded) Icons.Default.PlayArrow else Icons.Default.Download,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            if (codingModelDownloaded) "Use $codingModelName"
-                            else "Download $codingModelName${if (codingModelSizeLabel.isNotBlank()) " ($codingModelSizeLabel)" else ""}"
-                        )
-                    }
-                }
-            }
-
-            var instructionsText by remember(initialInstructions) { mutableStateOf(initialInstructions) }
-            var instructionsSaved by remember { mutableStateOf(false) }
-            SettingsCard(title = "Custom Instructions", icon = Icons.Default.Edit) {
-                Text(
-                    text = "Your own instructions, added to every model's hidden system prompt and kept " +
-                        "until you change them. e.g. \"Always write TypeScript\", \"Prefer functional " +
-                        "style\", \"Explain your plan before coding\".",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary,
-                )
-                Spacer(Modifier.height(10.dp))
-                OutlinedTextField(
-                    value = instructionsText,
-                    onValueChange = { instructionsText = it; instructionsSaved = false },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 110.dp),
-                    placeholder = { Text("Instructions the model should always follow…") },
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = MatrixGreen,
-                        unfocusedBorderColor = NeuralSurfaceVariant,
-                        cursorColor = MatrixGreen,
-                        focusedTextColor = TextPrimary,
-                        unfocusedTextColor = TextPrimary,
-                    ),
-                )
-                Spacer(Modifier.height(10.dp))
-                Button(
-                    onClick = { onSaveInstructions(instructionsText.trim()); instructionsSaved = true },
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MatrixGreen,
-                        contentColor = NeuralBackground,
-                    ),
-                    shape = RoundedCornerShape(8.dp),
-                ) {
-                    Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (instructionsSaved) "Saved ✓" else "Save Instructions")
-                }
-            }
-
-            val permissionLauncher = rememberLauncherForActivityResult(
-                contract = ActivityResultContracts.StartActivityForResult(),
-            ) { result ->
-                val granted = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                    android.os.Environment.isExternalStorageManager()
-                } else {
-                    result.resultCode == android.app.Activity.RESULT_OK
-                }
-                app.permissionManager.onPermissionResult(granted)
-            }
-
-            SettingsCard(
-                title = "Storage Permissions",
-                icon = Icons.Default.Storage,
-            ) {
-                Text(
-                    text = permissionStatus.description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary,
-                )
-
-                Spacer(Modifier.height(12.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = { app.permissionManager.requestAcceptTier(permissionLauncher) },
-                        modifier = Modifier.weight(1f),
-                        enabled = !permissionStatus.canAccessGlobalStorage,
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MatrixGreen),
-                        shape = RoundedCornerShape(8.dp),
-                    ) {
-                        Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Accept", maxLines = 1)
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            scope.launch { app.permissionManager.requestAutoTier() }
-                        },
-                        modifier = Modifier.weight(1f),
-                        enabled = permissionStatus.shizukuAvailable && !permissionStatus.canAccessGlobalStorage,
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = ElectricBlue),
-                        shape = RoundedCornerShape(8.dp),
-                    ) {
-                        Icon(Icons.Default.Shield, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Auto", maxLines = 1)
-                    }
-                    OutlinedButton(
-                        onClick = { app.permissionManager.enableBypassMode() },
-                        modifier = Modifier.weight(1f),
-                        enabled = !permissionStatus.canAccessGlobalStorage && !permissionStatus.shizukuAvailable,
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = TerminalAmber),
-                        shape = RoundedCornerShape(8.dp),
-                    ) {
-                        Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Bypass", maxLines = 1)
-                    }
-                }
-
-                if (permissionStatus.canAccessGlobalStorage) {
-                    Spacer(Modifier.height(8.dp))
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = MatrixGreen.copy(alpha = 0.1f),
-                    ) {
-                        Text(
-                            text = "✓ Full storage access granted",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MatrixGreen,
-                            modifier = Modifier.padding(8.dp),
-                        )
-                    }
-                }
-
-                if (permissionStatus.shizukuAvailable) {
-                    Spacer(Modifier.height(8.dp))
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = ElectricBlue.copy(alpha = 0.1f),
-                    ) {
-                        Text(
-                            text = "Shizuku service available — auto-permission ready",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = ElectricBlue,
-                            modifier = Modifier.padding(8.dp),
-                        )
-                    }
-                }
-
-                if (permissionStatus.rootAvailable) {
-                    Spacer(Modifier.height(8.dp))
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = TerminalAmber.copy(alpha = 0.1f),
-                    ) {
-                        Text(
-                            text = "Root access detected — KernelSU available",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TerminalAmber,
-                            modifier = Modifier.padding(8.dp),
-                        )
-                    }
-                }
-            }
-
-            SettingsCard(
-                title = "Model & Acceleration",
-                icon = Icons.Default.Memory,
-            ) {
-                SettingsRow(
-                    label = "Model",
-                    value = "Gemma 4 E4B (QAT)",
-                )
-                SettingsRow(
-                    label = "Runtime",
-                    value = "LiteRT-LM + QNN HTP",
-                )
-                SettingsRow(
-                    label = "Chipset",
-                    value = "Snapdragon 8 Elite Gen 5",
-                )
-                SettingsRow(
-                    label = "NPU",
-                    value = "Hexagon (0.80V undervolt)",
-                )
-                SettingsRow(
-                    label = "Context",
-                    value = "128K tokens",
-                )
-                SettingsRow(
-                    label = "Quantization",
-                    value = "W4A16 per-block",
-                )
-            }
-
-            SettingsCard(
-                title = "Workspace",
-                icon = Icons.Default.Folder,
-            ) {
-                val wsState by app.workspaceManager.state.collectAsState()
-                if (wsState.activeProject != null) {
-                    SettingsRow(
-                        label = "Active",
-                        value = wsState.activeProject!!.rootPath.substringAfterLast("/"),
-                    )
-                    SettingsRow(
-                        label = "Files indexed",
-                        value = "${wsState.activeProject!!.fileCount}",
-                    )
-                } else {
-                    Text(
-                        text = "No active workspace",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextTertiary,
-                    )
-                }
-                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                AutoGitToggle(
-                    autoCommitEnabled = autoCommitEnabled,
-                    onToggle = onToggleAutoCommit,
-                    lastCommitMessage = lastCommitMessage,
-                )
-            }
-
-            if (permissionStatus.sandboxMode) {
-                SettingsCard(
-                    title = "Sandbox Mode",
-                    icon = Icons.Default.Shield,
-                ) {
-                    val sandbox = app.bypassController.sandboxPath
-                    Text(
-                        text = sandbox.absolutePath,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = FontFamily.Monospace,
-                        color = TextSecondary,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "Size: ${app.bypassController.sandboxSizeBytes() / 1024} KB",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextTertiary,
-                    )
-                }
-            }
-
-            SettingsCard(
-                title = "About",
-                icon = Icons.Default.Info,
-            ) {
-                Text(
-                    text = "VibeCoder v1.0.0",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TextPrimary,
-                )
-                Text(
-                    text = "On-Device AI Coding Agent\n" +
-                           "Gemma 4 E4B • LiteRT-LM • QNN NPU",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextTertiary,
-                )
+            ModelSection(app, onOpenModels)
+            PerformanceSection(app)
+            AgentSection(app)
+            InstructionsSection(app)
+            ConnectionsSection(app, onOpenConnectors)
+            StorageSection(app)
+            SectionCard(stringResource(R.string.settings_about), Icons.Default.Info) {
+                ValueRow(stringResource(R.string.version), BuildConfig.VERSION_NAME)
             }
         }
     }
 }
 
 @Composable
-private fun SettingsCard(
-    title: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    ElevatedCard(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.elevatedCardColors(containerColor = NeuralSurface),
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = MatrixGreen,
-                    modifier = Modifier.size(20.dp),
-                )
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = TextPrimary,
-                )
-            }
-            Spacer(Modifier.height(12.dp))
-            content()
+private fun ModelSection(app: MainApplication, onOpenModels: () -> Unit) {
+    val selected by app.modelManager.selectedModel.collectAsStateWithLifecycle()
+    val engineState by app.engine.state.collectAsStateWithLifecycle()
+    val download by ModelDownloadService.state.collectAsStateWithLifecycle()
+    val present = remember(selected, download, engineState) { app.modelManager.isModelDownloaded(selected.fileName) }
+
+    SectionCard(stringResource(R.string.settings_model), Icons.Default.Memory) {
+        val (label, color) = when {
+            engineState is LlamaEngine.EngineState.Ready -> R.string.model_loaded to MatrixGreen
+            engineState is LlamaEngine.EngineState.Loading -> R.string.model_loading to TerminalAmber
+            present -> R.string.model_not_loaded to TextTertiary
+            else -> R.string.model_missing to PulsingRed
         }
-    }
-}
-
-@Composable
-private fun SettingsRow(label: String, value: String) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 2.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodySmall,
-            color = TextSecondary,
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodySmall,
-            fontFamily = FontFamily.Monospace,
-            color = TextPrimary,
-        )
-    }
-}
-
-@Composable
-private fun ModelStatusRow(label: String, value: String, valueColor: androidx.compose.ui.graphics.Color) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 2.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodySmall,
-            color = TextSecondary,
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodySmall,
-            color = valueColor,
-            fontFamily = FontFamily.Monospace,
-        )
-    }
-}
-
-@Composable
-private fun DownloadProgressSection(downloadState: ModelDownloadService.DownloadState) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(
-            text = downloadState.statusText,
-            style = MaterialTheme.typography.bodySmall,
-            color = TextPrimary,
-        )
-        LinearProgressIndicator(
-            progress = { downloadState.overallProgress },
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(6.dp)
-                .clip(RoundedCornerShape(3.dp)),
-            color = MatrixGreen,
-            trackColor = NeuralSurfaceVariant,
-        )
-        Text(
-            text = "${formatSize(downloadState.bytesDownloaded)} / ${formatSize(downloadState.totalBytes)}",
-            style = MaterialTheme.typography.labelSmall,
-            color = TextTertiary,
-        )
-        if (downloadState.currentFile.isNotEmpty()) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(
-                    text = downloadState.currentFile,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    text = "${(downloadState.fileProgress * 100).toInt()}%",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TextTertiary,
-                )
+        ValueRow(selected.name, stringResource(label), color)
+        (engineState as? LlamaEngine.EngineState.Error)?.let { MessageBanner(it.message) }
+        DownloadProgress(app)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = onOpenModels, modifier = Modifier.weight(1f)) { Text(stringResource(R.string.browse_models)) }
+            when {
+                engineState is LlamaEngine.EngineState.Ready ->
+                    OutlinedButton(onClick = app::unloadModel, modifier = Modifier.weight(1f)) { Text(stringResource(R.string.unload_model)) }
+                present -> Button(
+                    onClick = app::loadModel, enabled = engineState !is LlamaEngine.EngineState.Loading, modifier = Modifier.weight(1f),
+                ) { Text(stringResource(R.string.load_model)) }
+                !download.active -> Button(onClick = { app.modelManager.download(selected) }, modifier = Modifier.weight(1f)) {
+                    Text(stringResource(R.string.model_download, fileSize(selected.totalBytes)))
+                }
+            }
+        }
+        val catalog by app.modelManager.catalog.collectAsStateWithLifecycle()
+        val coder = remember(catalog) { app.modelManager.recommended() }
+        if (coder.id != selected.id && !download.active) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.model_recommended), style = MaterialTheme.typography.labelSmall, color = TextTertiary)
+                    Text(coder.name, style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+                }
+                val ready = remember(coder, download) { app.modelManager.isModelDownloaded(coder.fileName) }
+                TextButton(onClick = { if (ready) app.useModel(coder) else app.modelManager.download(coder) }) {
+                    Text(if (ready) stringResource(R.string.model_use) else stringResource(R.string.model_download, fileSize(coder.totalBytes)))
+                }
             }
         }
     }
 }
 
+private val contextChoices = listOf(0, 4096, 8192, 16384, 32768)
+
 @Composable
-private fun ImportProgressSection(importState: ImportState) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(
-            text = importState.statusText,
-            style = MaterialTheme.typography.bodySmall,
-            color = TextPrimary,
+private fun PerformanceSection(app: MainApplication) {
+    val settings by app.settings.state.collectAsStateWithLifecycle()
+    val engineState by app.engine.state.collectAsStateWithLifecycle()
+    val device = remember { DeviceCompatChecker(app).getCapabilities() }
+    val loaded = engineState is LlamaEngine.EngineState.Ready
+
+    SectionCard(stringResource(R.string.settings_performance), Icons.Default.Speed) {
+        SwitchRow(
+            stringResource(R.string.use_npu), checked = settings.allowNpu && device.isSnapdragon, enabled = device.isSnapdragon,
+            help = if (device.isSnapdragon) null else stringResource(R.string.npu_unavailable),
+            onChange = { on ->
+                app.settings.update { it.copy(allowNpu = on) }
+                app.engine.allowNpu = on
+                app.reloadModel()
+            },
         )
-        if (importState.progress > 0f) {
-            LinearProgressIndicator(
-                progress = { importState.progress },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(6.dp)
-                    .clip(RoundedCornerShape(3.dp)),
-                color = ElectricBlue,
-                trackColor = NeuralSurfaceVariant,
-            )
-        } else {
-            LinearProgressIndicator(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(6.dp)
-                    .clip(RoundedCornerShape(3.dp)),
-                color = ElectricBlue,
-                trackColor = NeuralSurfaceVariant,
+        Text(stringResource(R.string.context_size), style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            contextChoices.forEach { size ->
+                FilterChip(
+                    selected = settings.contextLimit == size,
+                    onClick = {
+                        if (settings.contextLimit != size) {
+                            app.settings.update { it.copy(contextLimit = size) }
+                            app.engine.contextLimit = size
+                            app.reloadModel()
+                        }
+                    },
+                    label = { Text(if (size == 0) stringResource(R.string.context_auto) else shortTokens(size)) },
+                )
+            }
+        }
+        if (loaded) {
+            val plan = app.engine.lastPlan
+            ValueRow(stringResource(R.string.running_on), app.engine.activeBackend)
+            ValueRow(stringResource(R.string.context_active), stringResource(R.string.context_tokens, shortTokens(app.engine.contextTokens)))
+            if (settings.contextLimit > app.engine.contextTokens) {
+                Text(stringResource(R.string.context_reduced), style = MaterialTheme.typography.bodySmall, color = TerminalAmber)
+            }
+            ValueRow(
+                stringResource(R.string.memory_mode),
+                stringResource(if (plan?.fit == MemoryFit.PAGED) R.string.memory_paged else R.string.memory_comfortable),
             )
         }
     }
 }
 
-private fun formatSize(bytes: Long): String {
-    return when {
-        bytes >= 1_000_000_000 -> "%.1f GB".format(bytes / 1_000_000_000.0)
-        bytes >= 1_000_000 -> "%.1f MB".format(bytes / 1_000_000.0)
-        bytes >= 1_000 -> "%.1f KB".format(bytes / 1_000.0)
-        else -> "$bytes B"
+@Composable
+private fun AgentSection(app: MainApplication) {
+    val settings by app.settings.state.collectAsStateWithLifecycle()
+    SectionCard(stringResource(R.string.settings_agent), Icons.Default.SmartToy) {
+        SwitchRow(stringResource(R.string.ask_before_edits), settings.askBeforeEdits, { on -> app.settings.update { it.copy(askBeforeEdits = on) } })
+        SwitchRow(stringResource(R.string.auto_commit), settings.autoCommit, { on -> app.settings.update { it.copy(autoCommit = on) } })
+        SwitchRow(
+            stringResource(R.string.sandbox_mode), settings.sandbox, { on -> app.settings.update { it.copy(sandbox = on) } },
+            help = stringResource(R.string.sandbox_help),
+        )
+    }
+}
+
+@Composable
+private fun InstructionsSection(app: MainApplication) {
+    val settings by app.settings.state.collectAsStateWithLifecycle()
+    var text by rememberSaveable { mutableStateOf(settings.customInstructions) }
+    SectionCard(stringResource(R.string.settings_instructions), Icons.Default.Edit) {
+        OutlinedTextField(
+            value = text, onValueChange = { text = it }, textStyle = MaterialTheme.typography.bodyMedium,
+            placeholder = { Text(stringResource(R.string.instructions_hint), color = TextTertiary) },
+            modifier = Modifier.fillMaxWidth().heightIn(min = 96.dp),
+        )
+        if (text.trim() != settings.customInstructions) {
+            Button(onClick = { app.settings.update { it.copy(customInstructions = text.trim()) } }) { Text(stringResource(R.string.save)) }
+        }
+    }
+}
+
+@Composable
+private fun ConnectionsSection(app: MainApplication, onOpenConnectors: () -> Unit) {
+    val hasToken by app.gitCredentialManager.hasToken.collectAsStateWithLifecycle()
+    val connectors by app.connectors.connectors.collectAsStateWithLifecycle()
+    var editing by remember { mutableStateOf(false) }
+    SectionCard(stringResource(R.string.settings_connections), Icons.Default.Hub) {
+        LinkRow(
+            stringResource(R.string.github_token),
+            stringResource(if (hasToken) R.string.connected else R.string.not_connected),
+        ) { editing = true }
+        val active = connectors.count { it.enabled }
+        LinkRow(stringResource(R.string.connectors), pluralStringResource(R.plurals.connectors_active, active, active), onOpenConnectors)
+    }
+    if (editing) GitHubTokenDialog(app) { editing = false }
+}
+
+@Composable
+private fun LinkRow(label: String, value: String, onClick: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+            Text(value, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+        }
+        TextButton(onClick = onClick) { Text(stringResource(R.string.change)) }
+    }
+}
+
+@Composable
+private fun StorageSection(app: MainApplication) {
+    val status by app.permissionManager.status.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    var failed by remember { mutableStateOf(false) }
+    val request = rememberStorageRequest(app.permissionManager) { failed = !it }
+    SectionCard(stringResource(R.string.settings_storage), Icons.Default.Storage) {
+        ValueRow(
+            stringResource(R.string.settings_storage),
+            stringResource(if (status.storageGranted) R.string.storage_granted else R.string.storage_denied),
+            if (status.storageGranted) MatrixGreen else TerminalAmber,
+        )
+        if (!status.storageGranted) {
+            Button(onClick = request) { Text(stringResource(R.string.grant)) }
+            if (status.canAutoGrant) {
+                OutlinedButton(onClick = { scope.launch { failed = !app.permissionManager.autoGrant() } }) {
+                    Text(stringResource(R.string.grant_auto))
+                }
+            }
+            if (failed) MessageBanner(stringResource(R.string.grant_failed), onDismiss = { failed = false })
+        }
     }
 }

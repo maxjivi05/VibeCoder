@@ -3,62 +3,62 @@ package com.coding.assistant.agent
 import com.coding.assistant.ai.ChatMessage
 import com.coding.assistant.ai.MessageRole
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ContextCompressorTest {
     private val compressor = ContextCompressor()
 
+    private fun message(role: MessageRole, text: String, tokens: Int, time: Long) =
+        ChatMessage(role = role, content = text, tokenCount = tokens, timestamp = time)
+
     private fun history(turns: Int): List<ChatMessage> = buildList {
-        add(ChatMessage(MessageRole.SYSTEM, "system prompt", tokenCount = 100))
+        add(message(MessageRole.SYSTEM, "system prompt", 100, 0))
         repeat(turns) { i ->
-            add(ChatMessage(MessageRole.USER, "user $i", tokenCount = 50))
-            add(ChatMessage(MessageRole.ASSISTANT, "assistant $i", tokenCount = 50))
+            add(message(MessageRole.USER, "user $i", 50, i * 2L + 1))
+            add(message(MessageRole.ASSISTANT, "assistant $i", 50, i * 2L + 2))
         }
     }
 
-    @Test
-    fun `summary survives compression`() {
-        val prep = compressor.prepareCompression(history(10))
-        val result = compressor.applyCompression("User is refactoring the auth module.", prep)
+    private fun prepare(messages: List<ChatMessage>) = compressor.prepareCompression(messages, 500, 6000)
 
-        val summary = result.retainedMessages.firstOrNull {
-            it.content.contains(ContextCompressor.SUMMARY_PREFIX)
-        }
-        assertTrue("summary message must be present", summary != null)
-        assertTrue(summary!!.content.contains("refactoring the auth module"))
-        assertEquals("must be evictable, not pinned as SYSTEM", MessageRole.USER, summary.role)
-        assertTrue("summary is context, not chat", !summary.uiVisible)
+    @Test
+    fun `summary survives compression and stays hidden from the chat`() {
+        val result = compressor.applyCompression("User is refactoring the auth module.", prepare(history(10)))
+        assertTrue(result.summary in result.retainedMessages)
+        assertTrue(result.summary.content.contains("refactoring the auth module"))
+        assertEquals(MessageRole.USER, result.summary.role)
+        assertFalse(result.summary.uiVisible)
     }
 
     @Test
-    fun `compression retains the system prompt and the newer half`() {
-        val prep = compressor.prepareCompression(history(10))
+    fun `compression keeps the system prompt and the newest turns`() {
+        val prep = prepare(history(10))
         val result = compressor.applyCompression("summary text", prep)
-
         assertEquals(1, result.retainedMessages.count { it.role == MessageRole.SYSTEM })
         assertTrue(result.retainedMessages.any { it.content == "user 9" })
         assertTrue(result.retainedMessages.none { it.content == "user 0" })
         assertEquals(10, result.evictedCount)
-        assertTrue("compression must free tokens", result.tokenSavings > 0)
+        assertEquals(MessageRole.USER, prep.toKeep.first().role)
+        assertEquals(10L, result.coversUntil)
     }
 
     @Test
     fun `failed summarization still evicts but says so`() {
-        val prep = compressor.prepareCompression(history(10))
-        val result = compressor.applyCompression("   ", prep)
-        val notice = result.retainedMessages.first {
-            it.content.contains(ContextCompressor.SUMMARY_PREFIX)
-        }
-        assertTrue(notice.content.contains("no longer available"))
+        val result = compressor.applyCompression("   ", prepare(history(10)))
+        assertTrue(result.summary.content.contains("no longer available"))
     }
 
     @Test
-    fun `token estimate uses recorded counts`() {
-        val msgs = listOf(
-            ChatMessage(MessageRole.USER, "x", tokenCount = 500),
-            ChatMessage(MessageRole.ASSISTANT, "y", tokenCount = 250),
-        )
-        assertEquals(750, compressor.estimateTokens(msgs))
+    fun `a single turn cannot be compressed away`() {
+        assertTrue(prepare(history(1)).toSummarize.isEmpty())
+    }
+
+    @Test
+    fun `an earlier summary is carried into the next one`() {
+        val first = compressor.applyCompression("Uses Room.", prepare(history(10)))
+        val prep = compressor.prepareCompression(first.retainedMessages, 100, 6000)
+        assertTrue(prep.request.contains("EARLIER SUMMARY:\nUses Room."))
     }
 }

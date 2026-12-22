@@ -1,479 +1,152 @@
 package com.coding.assistant.downloader
 
 import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import android.os.IBinder
-import androidx.core.app.NotificationCompat
-import com.coding.assistant.MainActivity
-import kotlinx.coroutines.*
+import androidx.core.content.ContextCompat
+import com.coding.assistant.Notifications
+import com.coding.assistant.R
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import java.io.File
-import java.io.FileOutputStream
-import java.io.RandomAccessFile
-import java.net.HttpURLConnection
-import java.net.URL
-import java.security.MessageDigest
+
+data class DownloadState(
+    val phase: Phase = Phase.IDLE,
+    val fileName: String = "",
+    val bytes: Long = 0,
+    val total: Long = 0,
+    val error: String? = null,
+) {
+    enum class Phase { IDLE, DOWNLOADING, VERIFYING }
+
+    val active: Boolean get() = phase != Phase.IDLE
+    val progress: Float get() = if (total > 0) (bytes.toFloat() / total).coerceIn(0f, 1f) else 0f
+}
 
 class ModelDownloadService : Service() {
-    companion object {
-        private const val CHANNEL_ID = "model_download"
-        private const val NOTIFICATION_ID = 2001
+    private data class Item(val repo: String, val source: String, val fileName: String)
 
-        private val MODELS: List<ModelArtifact>
-            get() = ModelCatalog.defaultModel.let { m ->
-                buildList {
-                    add(
-                        ModelArtifact(
-                            name = m.name,
-                            fileName = m.fileName,
-                            url = "https://huggingface.co/${m.hfRepo}/resolve/main/${m.fileName}",
-                            sha256 = "",
-                            sizeBytes = m.fileSizeBytes,
-                        )
-                    )
-                    if (m.mmprojRepo != null && m.mmprojFile != null) {
-                        add(
-                            ModelArtifact(
-                                name = "${m.name} vision/audio projector",
-                                fileName = m.mmprojFile,
-                                url = "https://huggingface.co/${m.mmprojRepo}/resolve/main/${m.mmprojFile}",
-                                sha256 = "",
-                                sizeBytes = 0L,
-                            )
-                        )
-                    }
-                }
-            }
-
-        private val _downloadState = MutableStateFlow(DownloadState())
-        val downloadState: StateFlow<DownloadState> = _downloadState
-
-        fun startDownload(
-            context: Context,
-            hfRepo: String? = null,
-            fileName: String? = null,
-            mmprojRepo: String? = null,
-            mmprojFile: String? = null,
-        ) {
-            val intent = Intent(context, ModelDownloadService::class.java).apply {
-                hfRepo?.let { putExtra("hf_repo", it) }
-                fileName?.let { putExtra("file_name", it) }
-                mmprojRepo?.let { putExtra("mmproj_repo", it) }
-                mmprojFile?.let { putExtra("mmproj_file", it) }
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
-            }
-        }
-
-        fun cancelDownload(context: Context) {
-            context.stopService(Intent(context, ModelDownloadService::class.java))
-        }
-    }
-
-    data class ModelArtifact(
-        val name: String,
-        val fileName: String,
-        val url: String,
-        val sha256: String,
-        val sizeBytes: Long,
-    )
-
-    data class DownloadState(
-        val isDownloading: Boolean = false,
-        val overallProgress: Float = 0f,
-        val currentFile: String = "",
-        val fileProgress: Float = 0f,
-        val bytesDownloaded: Long = 0,
-        val totalBytes: Long = MODELS.sumOf { it.sizeBytes },
-        val statusText: String = "Waiting to start",
-        val isComplete: Boolean = false,
-        val error: String? = null,
-    )
-
-    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-    private val modelsDir: File get() = File(filesDir, "models")
-
-    override fun onCreate() {
-        super.onCreate()
-        createNotificationChannel()
-        modelsDir.mkdirs()
-    }
+    private val scope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
+    private val downloader = ModelDownloader()
+    private val queue = ArrayDeque<Item>()
+    private var worker: Job? = null
+    private var lastNotified = 0L
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startForeground(NOTIFICATION_ID, createNotification("Starting download...", 0))
-
-        val customRepo = intent?.getStringExtra("hf_repo")
-        val customFile = intent?.getStringExtra("file_name")
-        val mmprojRepo = intent?.getStringExtra("mmproj_repo")
-        val mmprojFile = intent?.getStringExtra("mmproj_file")
-
-        if (customRepo != null && customFile != null) {
-            scope.launch {
-                downloadCustomModel(customRepo, customFile)
-                if (mmprojRepo != null && mmprojFile != null &&
-                    !File(modelsDir, mmprojFile).exists()) {
-                    runCatching { downloadCustomModel(mmprojRepo, mmprojFile) }
-                        .onFailure { android.util.Log.w("ModelDownload", "mmproj fetch failed: ${it.message}") }
-                }
-            }
-        } else {
-            scope.launch { downloadAllModels() }
+        startForeground(Notifications.DOWNLOAD_ID, notification(_state.value))
+        if (intent?.action == ACTION_CANCEL) {
+            finish(DownloadState())
+            return START_NOT_STICKY
         }
-
+        val repo = intent?.getStringExtra(EXTRA_REPO)
+        val sources = intent?.getStringArrayExtra(EXTRA_SOURCES).orEmpty()
+        intent?.getStringArrayExtra(EXTRA_FILES).orEmpty().zip(sources).forEach { (name, source) ->
+            if (repo != null) Item(repo, source, name).let { if (it !in queue && it.fileName != _state.value.fileName) queue += it }
+        }
+        if (worker?.isActive != true) worker = scope.launch { drain() }
         return START_NOT_STICKY
     }
 
-    private suspend fun downloadAllModels() {
-        _downloadState.value = DownloadState(
-            isDownloading = true,
-            totalBytes = MODELS.sumOf { it.sizeBytes },
-            statusText = "Preparing...",
-        )
-
-        var totalDownloaded = 0L
-        val totalBytes = MODELS.sumOf { it.sizeBytes }
-
-        for ((index, artifact) in MODELS.withIndex()) {
-            val targetFile = File(modelsDir, artifact.fileName)
-            val partFile = File(modelsDir, "${artifact.fileName}.part")
-
-            if (targetFile.exists() && verifySha256(targetFile, artifact.sha256)) {
-                totalDownloaded += targetFile.length()
-                _downloadState.value = _downloadState.value.copy(
-                    bytesDownloaded = totalDownloaded,
-                    overallProgress = totalDownloaded.toFloat() / totalBytes,
-                    statusText = "${artifact.name}: already downloaded ✓",
-                )
-                updateNotification(index, MODELS.size, totalBytes, totalDownloaded)
-                continue
-            }
-
+    private suspend fun drain() {
+        val dir = File(filesDir, "models").apply { mkdirs() }
+        while (true) {
+            val item = queue.removeFirstOrNull() ?: break
+            val target = File(dir, item.fileName)
+            if (target.exists()) continue
+            show(DownloadState(DownloadState.Phase.DOWNLOADING, item.fileName))
             try {
-                downloadWithResume(
-                    artifact = artifact,
-                    partFile = partFile,
-                    targetFile = targetFile,
-                    index = index,
-                    totalCount = MODELS.size,
-                    totalBytesAll = totalBytes.toFloat(),
-                ) { bytesIncrement ->
-                    totalDownloaded += bytesIncrement
-                    _downloadState.value = _downloadState.value.copy(
-                        bytesDownloaded = totalDownloaded,
-                        overallProgress = totalDownloaded.toFloat() / totalBytes,
-                    )
-                }
-            } catch (e: Exception) {
-                _downloadState.value = _downloadState.value.copy(
-                    isDownloading = false,
-                    error = "Failed to download ${artifact.name}: ${e.message}",
-                    statusText = "Error: ${artifact.name}",
+                downloader.download(
+                    url = "https://huggingface.co/${item.repo}/resolve/main/${item.source}",
+                    target = target,
+                    onProgress = { bytes, total -> show(DownloadState(DownloadState.Phase.DOWNLOADING, item.fileName, bytes, total)) },
+                    onVerify = { show(_state.value.copy(phase = DownloadState.Phase.VERIFYING)) },
                 )
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ModelDownloader.NotEnoughStorage) {
+                finish(DownloadState(error = getString(R.string.not_enough_storage)))
+                return
+            } catch (e: Exception) {
+                finish(DownloadState(error = getString(R.string.download_failed, item.fileName, e.message.orEmpty())))
                 return
             }
         }
+        finish(DownloadState())
+    }
 
-        _downloadState.value = _downloadState.value.copy(
-            isDownloading = false,
-            isComplete = true,
-            overallProgress = 1f,
-            statusText = "All models ready",
-        )
+    private fun show(state: DownloadState) {
+        val now = System.currentTimeMillis()
+        val changed = state.phase != _state.value.phase || state.fileName != _state.value.fileName
+        if (!changed && now - lastNotified < UPDATE_INTERVAL_MS) return
+        lastNotified = now
+        _state.value = state
+        getSystemService(NotificationManager::class.java).notify(Notifications.DOWNLOAD_ID, notification(state))
+    }
 
-        updateNotification(MODELS.size, MODELS.size, totalBytes, totalDownloaded)
-
-        delay(2000)
+    private fun finish(state: DownloadState) {
+        queue.clear()
+        _state.value = state
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
-    private suspend fun downloadCustomModel(hfRepo: String, fileName: String) {
-        val targetFile = File(modelsDir, fileName)
-        val partFile = File(modelsDir, "$fileName.part")
-
-        if (targetFile.exists()) {
-            _downloadState.value = DownloadState(
-                isDownloading = false,
-                isComplete = true,
-                statusText = "$fileName already downloaded ✓",
-            )
-            delay(1500)
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
-            return
-        }
-
-        val downloadUrl = "https://huggingface.co/$hfRepo/resolve/main/$fileName"
-
-        _downloadState.value = DownloadState(
-            isDownloading = true,
-            totalBytes = 0L,
-            currentFile = fileName,
-            statusText = "Downloading $fileName...",
-        )
-
-        try {
-            var offset = if (partFile.exists()) partFile.length() else 0L
-
-            val url = URL(downloadUrl)
-            var connection = url.openConnection() as HttpURLConnection
-            connection.setRequestProperty("Range", "bytes=$offset-")
-            connection.connectTimeout = 15_000
-            connection.readTimeout = 30_000
-            connection.connect()
-
-            val contentLength = connection.contentLengthLong
-            val code = connection.responseCode
-
-            if (code == HttpURLConnection.HTTP_OK && offset > 0) {
-                connection.disconnect()
-                offset = 0
-                partFile.delete()
-                connection = url.openConnection() as HttpURLConnection
-                connection.setRequestProperty("Range", "bytes=0-")
-                connection.connect()
-            }
-
-            val totalBytes = offset + maxOf(contentLength, 0L)
-
-            _downloadState.value = _downloadState.value.copy(
-                totalBytes = totalBytes,
-                fileProgress = if (totalBytes > 0) offset.toFloat() / totalBytes else 0f,
-            )
-
-            val inputStream = connection.inputStream
-            val raf = java.io.RandomAccessFile(partFile, "rw")
-            raf.seek(offset)
-
-            val buffer = ByteArray(256 * 1024)
-            var bytesInThisFile = offset
-            var bytesRead: Int
-
-            try {
-                while (inputStream.read(buffer).also { bytesRead = it } != -1) {
-                    raf.write(buffer, 0, bytesRead)
-                    bytesInThisFile += bytesRead
-                    _downloadState.value = _downloadState.value.copy(
-                        fileProgress = if (totalBytes > 0) bytesInThisFile.toFloat() / totalBytes else 0f,
-                        overallProgress = if (totalBytes > 0) bytesInThisFile.toFloat() / totalBytes else 0f,
-                        bytesDownloaded = bytesInThisFile,
-                    )
-                    updateNotification(1, 1, totalBytes, bytesInThisFile)
-                }
-            } finally {
-                raf.close()
-                inputStream.close()
-                connection.disconnect()
-            }
-
-            _downloadState.value = _downloadState.value.copy(
-                statusText = "Verifying $fileName...",
-            )
-
-            if (!verifySha256(partFile, "")) {
-            }
-
-            partFile.renameTo(targetFile)
-
-            _downloadState.value = DownloadState(
-                isDownloading = false,
-                isComplete = true,
-                statusText = "$fileName ready ✓",
-                bytesDownloaded = bytesInThisFile,
-                totalBytes = bytesInThisFile,
-                overallProgress = 1f,
-            )
-
-            updateNotification(1, 1, bytesInThisFile, bytesInThisFile)
-            delay(2000)
-        } catch (e: Exception) {
-            _downloadState.value = _downloadState.value.copy(
-                isDownloading = false,
-                error = "Download failed: ${e.message}",
-                statusText = "Error: $fileName",
-            )
-        }
-
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
-    }
-
-    private suspend fun downloadWithResume(
-        artifact: ModelArtifact,
-        partFile: File,
-        targetFile: File,
-        index: Int,
-        totalCount: Int,
-        totalBytesAll: Float,
-        onProgress: (Long) -> Unit,
-    ) {
-        var offset = if (partFile.exists()) partFile.length() else 0L
-
-        val url = URL(artifact.url)
-        var connection = url.openConnection() as HttpURLConnection
-        connection.setRequestProperty("Range", "bytes=$offset-")
-        connection.connectTimeout = 15_000
-        connection.readTimeout = 30_000
-        connection.connect()
-
-        val contentLength = connection.contentLengthLong
-        val code = connection.responseCode
-
-        if (code == HttpURLConnection.HTTP_OK && offset > 0) {
-            connection.disconnect()
-            offset = 0
-            partFile.delete()
-            connection = url.openConnection() as HttpURLConnection
-            connection.setRequestProperty("Range", "bytes=0-")
-            connection.connect()
-        }
-
-        _downloadState.value = _downloadState.value.copy(
-            currentFile = artifact.name,
-            fileProgress = 0f,
-            statusText = "Downloading ${artifact.name}...",
-        )
-        updateNotification(index, totalCount, totalBytesAll.toLong(), offset)
-
-        val inputStream = connection.inputStream
-        val raf = RandomAccessFile(partFile, "rw")
-        raf.seek(offset)
-
-        val buffer = ByteArray(256 * 1024)
-        var bytesInThisFile = offset
-        var lastNotificationUpdate = 0L
-        var bytesRead: Int
-
-        try {
-            while (inputStream.read(buffer).also { bytesRead = it } != -1) {
-                raf.write(buffer, 0, bytesRead)
-                bytesInThisFile += bytesRead
-
-                onProgress(bytesRead.toLong())
-
-                _downloadState.value = _downloadState.value.copy(
-                    fileProgress = if (contentLength > 0)
-                        bytesInThisFile.toFloat() / (offset + contentLength)
-                    else 0f,
-                )
-
-                val now = System.currentTimeMillis()
-                if (now - lastNotificationUpdate > 500) {
-                    updateNotification(index, totalCount, totalBytesAll.toLong(), bytesInThisFile)
-                    lastNotificationUpdate = now
-                }
-            }
-        } finally {
-            raf.close()
-            inputStream.close()
-            connection.disconnect()
-        }
-
-        _downloadState.value = _downloadState.value.copy(
-            statusText = "Verifying ${artifact.name}...",
-        )
-
-        if (!verifySha256(partFile, artifact.sha256)) {
-            partFile.delete()
-            throw SecurityException("SHA-256 mismatch for ${artifact.name}")
-        }
-
-        partFile.renameTo(targetFile)
-
-        _downloadState.value = _downloadState.value.copy(
-            fileProgress = 1f,
-            statusText = "${artifact.name}: verified ✓",
-        )
-    }
-
-    private fun verifySha256(file: File, expected: String): Boolean {
-        if (!file.exists()) return false
-        if (expected.isBlank()) {
-            android.util.Log.w("ModelDownload", "SHA-256 verification skipped for ${file.name}")
-            return true
-        }
-        return try {
-            val digest = MessageDigest.getInstance("SHA-256")
-            file.inputStream().use { input ->
-                val buffer = ByteArray(8192)
-                var bytesRead: Int
-                while (input.read(buffer).also { bytesRead = it } != -1) {
-                    digest.update(buffer, 0, bytesRead)
-                }
-            }
-            val actual = digest.digest().joinToString("") { "%02x".format(it) }
-            actual.equals(expected, ignoreCase = true)
-        } catch (e: Exception) {
-            false
-        }
-    }
-
-    private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "Model Downloads",
-                NotificationManager.IMPORTANCE_LOW,
-            ).apply {
-                description = "Downloading Gemma 4 E4B model weights"
-            }
-            val nm = getSystemService(NotificationManager::class.java)
-            nm.createNotificationChannel(channel)
-        }
-    }
-
-    private fun createNotification(text: String, progress: Int): Notification {
-        val intent = Intent(this, MainActivity::class.java)
-        val pIntent = PendingIntent.getActivity(
-            this, 0, intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("VibeCoder — Downloading Model")
+    private fun notification(state: DownloadState): Notification {
+        val percent = (state.progress * 100).toInt()
+        val text = if (state.phase == DownloadState.Phase.VERIFYING) getString(R.string.download_verifying)
+        else getString(R.string.download_progress, state.fileName, percent)
+        return Notifications.builder(this, Notifications.DOWNLOADS, android.R.drawable.stat_sys_download)
+            .setContentTitle(getString(R.string.download_title))
             .setContentText(text)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentIntent(pIntent)
-            .setProgress(100, progress, false)
-            .setOngoing(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setProgress(100, percent, state.total <= 0 || state.phase == DownloadState.Phase.VERIFYING)
+            .addAction(0, getString(R.string.cancel), Notifications.serviceIntent(this, cancelIntent(this)))
             .build()
-    }
-
-    private fun updateNotification(
-        index: Int,
-        total: Int,
-        totalBytes: Long,
-        downloaded: Long,
-    ) {
-        val progress = if (totalBytes > 0)
-            ((downloaded.toFloat() / totalBytes) * 100).toInt()
-        else 0
-
-        val notification = createNotification(
-            "Downloading (${index + 1}/$total) — $progress%",
-            progress,
-        )
-        val nm = getSystemService(NotificationManager::class.java)
-        nm.notify(NOTIFICATION_ID, notification)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
         scope.cancel()
+        if (_state.value.active) _state.value = DownloadState()
         super.onDestroy()
+    }
+
+    companion object {
+        private const val ACTION_CANCEL = "cancel"
+        private const val EXTRA_REPO = "repo"
+        private const val EXTRA_FILES = "files"
+        private const val EXTRA_SOURCES = "sources"
+        private const val UPDATE_INTERVAL_MS = 400L
+
+        private val _state = MutableStateFlow(DownloadState())
+        val state: StateFlow<DownloadState> = _state
+
+        fun startDownload(context: Context, repo: String, sourceByFile: Map<String, String>) {
+            val intent = Intent(context, ModelDownloadService::class.java)
+                .putExtra(EXTRA_REPO, repo)
+                .putExtra(EXTRA_FILES, sourceByFile.keys.toTypedArray())
+                .putExtra(EXTRA_SOURCES, sourceByFile.values.toTypedArray())
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        private fun cancelIntent(context: Context) =
+            Intent(context, ModelDownloadService::class.java).setAction(ACTION_CANCEL)
+
+        fun cancelDownload(context: Context) {
+            if (_state.value.active) ContextCompat.startForegroundService(context, cancelIntent(context))
+        }
+
+        fun dismissError() {
+            if (!_state.value.active) _state.value = DownloadState()
+        }
     }
 }

@@ -2,36 +2,91 @@ package com.coding.assistant.downloader
 
 import android.content.Context
 import android.net.Uri
+import android.provider.OpenableColumns
+import com.coding.assistant.R
+import com.coding.assistant.ai.GgufMetadata
+import com.coding.assistant.net.Web
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
 import java.io.File
-import java.io.FileOutputStream
-import java.security.MessageDigest
+import java.io.IOException
 
 data class ImportState(
     val isImporting: Boolean = false,
     val fileName: String = "",
     val progress: Float = 0f,
-    val statusText: String = "",
     val error: String? = null,
-    val success: Boolean = false,
 )
 
-class ModelManager(private val context: Context) {
-    val modelsDir: File get() = File(context.filesDir, "models")
+class ModelManager(private val context: Context, private val finder: ModelFinder, private val ramMb: Int) {
+    val modelsDir: File = File(context.filesDir, "models").apply { mkdirs() }
 
     private val _importState = MutableStateFlow(ImportState())
     val importState: StateFlow<ImportState> = _importState
 
     private val prefs = context.getSharedPreferences("model_prefs", Context.MODE_PRIVATE)
+    private val cacheFile = File(context.filesDir, "model_catalog.json")
+    private val _catalog = MutableStateFlow(loadCatalog())
+    val catalog: StateFlow<Catalog> = _catalog
+    private val _scanning = MutableStateFlow(false)
+    val scanning: StateFlow<Boolean> = _scanning
+
+    private val _imported = MutableStateFlow(scanImported())
+    val imported: StateFlow<List<CatalogModel>> = _imported
+
     private val _selectedModel = MutableStateFlow(loadSelectedModel())
     val selectedModel: StateFlow<CatalogModel> = _selectedModel
 
+    private fun scanImported(): List<CatalogModel> {
+        val known = _catalog.value.models.flatMap { listOfNotNull(it.fileName, it.mmprojFile) }.toSet()
+        return modelsDir.listFiles().orEmpty()
+            .filter { it.isFile && it.extension.equals("gguf", true) && it.name !in known && "mmproj" !in it.name.lowercase() }
+            .sortedBy { it.name.lowercase() }
+            .map { file ->
+                CatalogModel(
+                    id = "local:${file.name}", name = file.nameWithoutExtension, family = "", description = "",
+                    hfRepo = "", fileName = file.name, parameterCount = "", quantization = "",
+                    fileSizeBytes = file.length(), minRamMb = 0, license = "",
+                )
+            }
+    }
+
     private fun loadSelectedModel(): CatalogModel {
         val id = prefs.getString("selected_model_id", null)
-        return ModelCatalog.models.firstOrNull { it.id == id } ?: ModelCatalog.defaultModel
+        val all = _catalog.value.models + _imported.value
+        return all.firstOrNull { it.id == id } ?: all.firstOrNull { isModelDownloaded(it.fileName) } ?: recommended()
+    }
+
+    fun recommended(): CatalogModel = ModelRanking.best(_catalog.value.models, ramMb)
+
+    private fun loadCatalog(): Catalog {
+        val saved = runCatching { Web.json.decodeFromString<Catalog>(cacheFile.readText()) }.getOrNull() ?: Catalog()
+        return saved.copy(models = ModelRanking.merge(ModelCatalog.models, saved.models))
+    }
+
+    suspend fun scanForModels(force: Boolean) {
+        val age = System.currentTimeMillis() - _catalog.value.scannedAt
+        if (!force && age in 0..SCAN_INTERVAL_MS) return
+        if (!_scanning.compareAndSet(false, true)) return
+        try {
+            val found = finder.find(ramMb)
+            val kept = _catalog.value.models.filter { it.id == _selectedModel.value.id || isModelDownloaded(it.fileName) }
+            val next = Catalog(
+                ModelRanking.merge(ModelCatalog.models, kept + found.models), System.currentTimeMillis(), found.unsupported,
+            )
+            withContext(Dispatchers.IO) { cacheFile.writeText(Web.json.encodeToString(next)) }
+            _catalog.value = next
+            if (!prefs.contains("selected_model_id")) _selectedModel.value = loadSelectedModel()
+        } catch (e: IOException) {
+            _catalog.value = _catalog.value.copy(error = e.message ?: e.javaClass.simpleName)
+        } finally {
+            _scanning.value = false
+        }
     }
 
     fun selectModel(model: CatalogModel) {
@@ -43,129 +98,97 @@ class ModelManager(private val context: Context) {
 
     fun selectedModelPath(): String = getModelFile(currentSelected().fileName).absolutePath
 
-    fun isSelectedDownloaded(): Boolean = isModelDownloaded(currentSelected().fileName)
-
-    init {
-        modelsDir.mkdirs()
-    }
-
     fun getModelFile(fileName: String): File = File(modelsDir, fileName)
 
-    fun mmprojPath(model: CatalogModel): String? =
-        model.mmprojFile?.let { getModelFile(it).absolutePath }
-
-    fun mmprojMissing(model: CatalogModel): Boolean {
-        val f = model.mmprojFile?.let { getModelFile(it) } ?: return false
-        return !(f.exists() && f.length() > 0)
+    fun projectorFor(modelPath: String): File? {
+        val name = File(modelPath).name
+        return _catalog.value.models.firstOrNull { it.fileName == name }?.mmprojFile?.let(::getModelFile)?.takeIf { it.isFile }
     }
 
-    fun ensureMmproj(model: CatalogModel): Boolean {
-        val repo = model.mmprojRepo ?: return false
-        val file = model.mmprojFile ?: return false
-        if (!isModelDownloaded(model.fileName)) return false
-        if (!mmprojMissing(model)) return false
-        ModelDownloadService.startDownload(context, repo, file)
-        return true
+    fun isModelDownloaded(fileName: String): Boolean = getModelFile(fileName).let { it.isFile && it.length() > 0 }
+
+    fun missingFiles(model: CatalogModel): List<String> =
+        if (model.imported) emptyList()
+        else listOfNotNull(model.fileName, model.mmprojFile).filterNot(::isModelDownloaded)
+
+    fun download(model: CatalogModel) {
+        val missing = missingFiles(model)
+        if (missing.isEmpty()) return
+        val sources = missing.associateWith { if (it == model.mmprojFile) model.mmprojSource ?: it else it }
+        ModelDownloadService.startDownload(context, model.hfRepo, sources)
     }
 
-    fun isModelDownloaded(fileName: String): Boolean {
-        val file = getModelFile(fileName)
-        return file.exists() && file.length() > 0
+    fun deleteModel(model: CatalogModel) {
+        for (name in listOfNotNull(model.fileName, model.mmprojFile)) {
+            getModelFile(name).delete()
+            getModelFile("$name.part").delete()
+        }
+        _imported.value = scanImported()
+        if (model.imported && currentSelected().id == model.id) {
+            prefs.edit().remove("selected_model_id").apply()
+            _selectedModel.value = loadSelectedModel()
+        }
     }
 
-    fun selectedModelReady(): Boolean {
-        val m = _selectedModel.value
-        if (!isModelDownloaded(m.fileName)) return false
-        val mmproj = m.mmprojFile ?: return true
-        return isModelDownloaded(mmproj)
+    suspend fun importModel(uri: Uri): Result<CatalogModel> = withContext(Dispatchers.IO) {
+        var part: File? = null
+        try {
+            val (name, size) = describe(uri)
+            _importState.value = ImportState(isImporting = true, fileName = name)
+            val target = getModelFile(name)
+            if (target.exists()) throw IOException(context.getString(R.string.import_exists, name))
+            if (size > modelsDir.usableSpace) throw IOException(context.getString(R.string.not_enough_storage))
+            val temp = getModelFile("$name.import").also { part = it }
+            copy(uri, temp, size)
+            if (!GgufMetadata.isGguf(temp)) throw IOException(context.getString(R.string.import_not_gguf))
+            if (!temp.renameTo(target)) throw IOException(context.getString(R.string.import_failed_save))
+            _imported.value = scanImported()
+            _importState.value = ImportState()
+            Result.success(_imported.value.first { it.fileName == name })
+        } catch (e: CancellationException) {
+            part?.delete()
+            _importState.value = ImportState()
+            throw e
+        } catch (e: Exception) {
+            part?.delete()
+            _importState.value = ImportState(error = e.message ?: e.javaClass.simpleName)
+            Result.failure(e)
+        }
     }
 
-    fun getModelSize(fileName: String): Long = getModelFile(fileName).length()
-
-    fun deleteModel(fileName: String): Boolean {
-        val file = getModelFile(fileName)
-        return if (file.exists()) file.delete() else false
+    private fun describe(uri: Uri): Pair<String, Long> {
+        val columns = arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
+        val found = context.contentResolver.query(uri, columns, null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0).orEmpty() to (if (cursor.isNull(1)) 0L else cursor.getLong(1)) else null
+        }
+        val raw = found?.first.orEmpty().substringAfterLast('/').replace(Regex("[^\\w.+-]"), "_").trimStart('.')
+        val name = raw.ifEmpty { "model.gguf" }.let { if (it.endsWith(".gguf", true)) it else "$it.gguf" }
+        return name to (found?.second ?: 0L)
     }
 
-    fun deleteAllModels(): Int =
-        modelsDir.listFiles()?.count { it.isFile && it.delete() } ?: 0
-
-    suspend fun importModel(uri: Uri, expectedSha256: String? = null): Result<Unit> =
-        withContext(Dispatchers.IO) {
-            val fileName = uri.lastPathSegment ?: "imported_model.tflite"
-            val targetFile = getModelFile(fileName)
-
-            _importState.value = ImportState(
-                isImporting = true,
-                fileName = fileName,
-                statusText = "Importing $fileName...",
-            )
-
-            try {
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    FileOutputStream(targetFile).use { output ->
-                        val buffer = ByteArray(64 * 1024)
-                        val totalBytes = input.available().toLong()
-                        var written = 0L
-                        var bytesRead: Int
-
-                        while (input.read(buffer).also { bytesRead = it } != -1) {
-                            output.write(buffer, 0, bytesRead)
-                            written += bytesRead
-                            val progress = if (totalBytes > 0)
-                                written.toFloat() / totalBytes
-                            else 0f
-                            _importState.value = _importState.value.copy(progress = progress)
-                        }
-                    }
-                } ?: return@withContext Result.failure(IllegalStateException("Cannot open URI"))
-
-                if (expectedSha256 != null) {
-                    _importState.value = _importState.value.copy(
-                        statusText = "Verifying $fileName...",
-                    )
-                    val actual = sha256(targetFile)
-                    if (!actual.equals(expectedSha256, ignoreCase = true)) {
-                        targetFile.delete()
-                        _importState.value = ImportState(
-                            error = "SHA-256 mismatch for $fileName",
-                            statusText = "Verification failed",
-                        )
-                        return@withContext Result.failure(
-                            SecurityException("SHA-256 mismatch")
-                        )
-                    }
+    private suspend fun copy(uri: Uri, target: File, size: Long) = withContext(Dispatchers.IO) {
+        val input = context.contentResolver.openInputStream(uri) ?: throw IOException(context.getString(R.string.import_cannot_open))
+        input.use { source ->
+            target.outputStream().use { output ->
+                val buffer = ByteArray(1024 * 1024)
+                var written = 0L
+                while (true) {
+                    ensureActive()
+                    val n = source.read(buffer)
+                    if (n == -1) break
+                    output.write(buffer, 0, n)
+                    written += n
+                    if (size > 0) _importState.value = _importState.value.copy(progress = written.toFloat() / size)
                 }
-
-                _importState.value = ImportState(
-                    success = true,
-                    fileName = fileName,
-                    statusText = "Imported $fileName",
-                )
-                Result.success(Unit)
-            } catch (e: Exception) {
-                targetFile.delete()
-                _importState.value = ImportState(
-                    error = "Import failed: ${e.message}",
-                    statusText = "Error importing $fileName",
-                )
-                Result.failure(e)
             }
         }
+    }
 
-    fun resetImportState() {
+    fun dismissImportError() {
         _importState.value = ImportState()
     }
 
-    private fun sha256(file: File): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        file.inputStream().use { input ->
-            val buffer = ByteArray(8192)
-            var bytesRead: Int
-            while (input.read(buffer).also { bytesRead = it } != -1) {
-                digest.update(buffer, 0, bytesRead)
-            }
-        }
-        return digest.digest().joinToString("") { "%02x".format(it) }
+    private companion object {
+        const val SCAN_INTERVAL_MS = 12 * 60 * 60 * 1000L
     }
 }

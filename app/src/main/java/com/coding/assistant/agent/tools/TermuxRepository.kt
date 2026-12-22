@@ -2,14 +2,23 @@ package com.coding.assistant.agent.tools
 
 import android.content.Context
 import android.system.Os
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.tukaani.xz.XZInputStream
 import java.io.BufferedInputStream
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
+import java.security.DigestInputStream
+import java.security.MessageDigest
 import java.util.zip.GZIPInputStream
 import java.util.concurrent.TimeUnit
 
@@ -20,9 +29,10 @@ class TermuxRepository(private val context: Context) {
     val prefix: File get() = File(context.filesDir, "usr")
     val binDir: File get() = File(prefix, "bin")
     val libDir: File get() = File(prefix, "lib")
-    private val nativeLibDir: File get() = File(context.applicationInfo.nativeLibraryDir)
     private val homeDir: File get() = File(context.filesDir, "home")
     private val tmpDir: File get() = File(prefix, "tmp")
+    private val indexFile: File get() = File(context.cacheDir, "termux-packages.gz")
+    private val manifestDir: File get() = File(prefix, "var/lib/vibecoder")
     private val stateFile: File get() = File(prefix, ".installed_pkgs")
     private val termuxPrefix = "data/data/com.termux/files/usr/"
 
@@ -33,6 +43,7 @@ class TermuxRepository(private val context: Context) {
             .build()
     }
 
+    @Volatile
     private var index: Map<String, PkgEntry>? = null
     private val installed: MutableSet<String> by lazy { loadState() }
 
@@ -41,7 +52,12 @@ class TermuxRepository(private val context: Context) {
         val version: String,
         val filename: String,
         val depends: List<String>,
+        val sha256: String,
     )
+
+    data class InstallResult(val ok: Boolean, val message: String)
+
+    private val installMutex = Mutex()
 
     fun isInstalled(name: String): Boolean = name in installed
 
@@ -49,15 +65,13 @@ class TermuxRepository(private val context: Context) {
 
     fun getBinPaths(): List<String> = if (binDir.exists()) listOf(binDir.absolutePath) else emptyList()
 
-    fun ownsPath(path: String): Boolean = File(path).absolutePath.startsWith(prefix.absolutePath)
-
     fun getExecEnv(): Map<String, String> {
         if (!prefix.exists()) return emptyMap()
         val p = prefix.absolutePath
         val caBundle = "$p/etc/tls/cert.pem"
         return mapOf(
             "PREFIX" to p,
-            "HOME" to homeDir.absolutePath,
+            "HOME" to homeDir.apply { mkdirs() }.absolutePath,
             "TMPDIR" to tmpDir.absolutePath,
             "LD_LIBRARY_PATH" to "$p/lib:/system/lib64:/system/lib",
             "LANG" to "en_US.UTF-8",
@@ -71,67 +85,60 @@ class TermuxRepository(private val context: Context) {
         )
     }
 
-    suspend fun install(name: String): String = withContext(Dispatchers.IO) {
-        try {
-            prepareDirs()
-            val idx = loadIndex() ?: return@withContext "Failed to fetch Termux package index (no network?)"
-
-            val out = StringBuilder()
-            if (name != "termux-exec" && "termux-exec" !in installed && idx.containsKey("termux-exec")) {
-                out.appendLine(installGraph("termux-exec", idx))
+    suspend fun install(name: String): InstallResult = withContext(Dispatchers.IO) {
+        installMutex.withLock {
+            try {
+                prepareDirs()
+                val idx = loadIndex()
+                    ?: return@withLock InstallResult(false, "Could not fetch the Termux package index (no network?)")
+                installGraph(name, idx)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                InstallResult(false, "Failed to install $name: ${e.message}")
             }
-            out.append(installGraph(name, idx))
-            out.toString().trim()
-        } catch (e: Exception) {
-            "Failed to install $name: ${e.message}"
         }
     }
 
-    suspend fun ensureRuntime(): String = withContext(Dispatchers.IO) {
-        if ("termux-exec" in installed) return@withContext "runtime ready"
-        prepareDirs()
-        val idx = loadIndex() ?: return@withContext "no index"
-        if (!idx.containsKey("termux-exec")) return@withContext "termux-exec not in repo"
-        installGraph("termux-exec", idx)
+    suspend fun refreshIndex(): Boolean = withContext(Dispatchers.IO) {
+        installMutex.withLock {
+            index = null
+            loadIndex(maxAgeMs = 0) != null
+        }
     }
 
-    private fun installGraph(name: String, idx: Map<String, PkgEntry>): String {
-        val root = idx[name] ?: return buildString {
-            appendLine("Package '$name' not found in Termux repository.")
-            val near = idx.keys.filter { it.contains(name) }.take(8)
-            if (near.isNotEmpty()) appendLine("Did you mean: ${near.joinToString(", ")}?")
-        }.trim()
+    private suspend fun installGraph(name: String, idx: Map<String, PkgEntry>): InstallResult {
+        val root = idx[name] ?: run {
+            val near = idx.keys.filter { it.contains(name) }.sorted().take(8)
+            val hint = if (near.isEmpty()) "" else " Did you mean: ${near.joinToString(", ")}?"
+            return InstallResult(false, "Package '$name' was not found.$hint")
+        }
+        val pending = resolveDependencies(root, idx).filter { it.name !in installed }
+        if (pending.isEmpty()) return InstallResult(true, "$name is already installed.")
 
-        val order = resolveDependencies(root, idx)
-        val toInstall = order.filter { it.name !in installed }
-        if (toInstall.isEmpty()) return "$name is already installed."
-
-        val log = StringBuilder()
-        for (entry in toInstall) log.appendLine(installOne(entry))
-        markInstalled(toInstall.map { it.name })
-        log.append("Installed $name and ${toInstall.size - 1} dependencies into ${prefix.absolutePath}.")
-        return log.toString()
-    }
-
-    fun getLdPreload(): String? {
-        val bundled = File(nativeLibDir, "libtermux-exec-ld-preload.so")
-        if (bundled.exists()) return bundled.absolutePath
-        val lib = File(libDir, "libtermux-exec-ld-preload.so")
-        return if (lib.exists()) lib.absolutePath else null
-    }
-
-    fun getLauncher(): String? {
-        val f = File(nativeLibDir, "libtermux-launcher.so")
-        return if (f.exists()) f.absolutePath else null
+        for (entry in pending) {
+            currentCoroutineContext().ensureActive()
+            installOne(entry)
+            installed.add(entry.name)
+            persistState()
+        }
+        rewriteShebangs()
+        val extra = if (pending.size > 1) " with ${pending.size - 1} dependencies" else ""
+        return InstallResult(true, "Installed $name ${root.version}$extra.")
     }
 
     fun remove(name: String): String {
-        return if (installed.remove(name)) {
-            persistState()
-            "$name removed from package registry (files retained under prefix)."
-        } else {
-            "$name is not installed."
-        }
+        if (!installed.remove(name)) return "$name is not installed."
+        persistState()
+        val manifest = File(manifestDir, "$name.list")
+        val kept = installed.flatMap { other ->
+            runCatching { File(manifestDir, "$other.list").readLines() }.getOrDefault(emptyList())
+        }.toSet()
+        runCatching { manifest.readLines() }.getOrDefault(emptyList())
+            .filter { it !in kept }
+            .forEach { File(prefix, it).delete() }
+        manifest.delete()
+        return "Removed $name."
     }
 
     suspend fun search(query: String): List<String> = withContext(Dispatchers.IO) {
@@ -157,20 +164,30 @@ class TermuxRepository(private val context: Context) {
         return ordered.values.toList()
     }
 
-    private fun loadIndex(): Map<String, PkgEntry>? {
+    private fun loadIndex(maxAgeMs: Long = INDEX_MAX_AGE_MS): Map<String, PkgEntry>? {
         index?.let { return it }
-        val url = "$repoBase/dists/stable/main/binary-$arch/Packages.gz"
-        val text = try {
-            http.newCall(Request.Builder().url(url).build()).execute().use { resp ->
-                if (!resp.isSuccessful) return null
-                GZIPInputStream(resp.body!!.byteStream()).bufferedReader().readText()
-            }
+        val fresh = indexFile.exists() && System.currentTimeMillis() - indexFile.lastModified() < maxAgeMs
+        if (!fresh && !downloadIndex() && !indexFile.exists()) return null
+        return try {
+            GZIPInputStream(indexFile.inputStream()).bufferedReader().use { parseIndex(it.readText()) }
+                .also { index = it }
         } catch (_: Exception) {
-            return null
+            indexFile.delete()
+            null
         }
-        val parsed = parseIndex(text)
-        index = parsed
-        return parsed
+    }
+
+    private fun downloadIndex(): Boolean = try {
+        val url = "$repoBase/dists/stable/main/binary-$arch/Packages.gz"
+        val part = File(indexFile.path + ".part")
+        http.newCall(Request.Builder().url(url).build()).execute().use { resp ->
+            resp.isSuccessful && run {
+                part.outputStream().use { out -> resp.body!!.byteStream().copyTo(out) }
+                part.renameTo(indexFile)
+            }
+        }
+    } catch (_: Exception) {
+        false
     }
 
     private fun parseIndex(text: String): Map<String, PkgEntry> {
@@ -181,7 +198,7 @@ class TermuxRepository(private val context: Context) {
             var version = ""
             var filename = ""
             val depends = mutableListOf<String>()
-            var lastKey = ""
+            var sha256 = ""
             for (line in stanza.lines()) {
                 if (line.isEmpty()) continue
                 if (line[0] == ' ' || line[0] == '\t') continue
@@ -189,17 +206,17 @@ class TermuxRepository(private val context: Context) {
                 if (colon <= 0) continue
                 val key = line.substring(0, colon).trim()
                 val value = line.substring(colon + 1).trim()
-                lastKey = key
                 when (key) {
                     "Package" -> name = value
                     "Version" -> version = value
                     "Filename" -> filename = value
+                    "SHA256" -> sha256 = value
                     "Depends" -> depends.addAll(parseDepends(value))
                 }
             }
             val n = name ?: continue
             if (filename.isEmpty()) continue
-            result[n] = PkgEntry(n, version, filename, depends)
+            result[n] = PkgEntry(n, version, filename, depends, sha256)
         }
         return result
     }
@@ -211,119 +228,114 @@ class TermuxRepository(private val context: Context) {
             nameOnly.ifBlank { null }
         }
 
-    private fun installOne(entry: PkgEntry): String {
-        val url = "$repoBase/${entry.filename}"
+    private fun installOne(entry: PkgEntry) {
         val deb = File(tmpDir, entry.name.replace('/', '_') + ".deb")
-        http.newCall(Request.Builder().url(url).build()).execute().use { resp ->
-            if (!resp.isSuccessful) return "  ${entry.name}: download failed (HTTP ${resp.code})"
-            deb.outputStream().use { out -> resp.body!!.byteStream().copyTo(out) }
-        }
         try {
-            val dataEntry = extractDataStream(deb) ?: return "  ${entry.name}: no data.tar in package"
-            dataEntry.use { untarIntoPrefix(it) }
+            val digest = MessageDigest.getInstance("SHA-256")
+            http.newCall(Request.Builder().url("$repoBase/${entry.filename}").build()).execute().use { resp ->
+                if (!resp.isSuccessful) throw IOException("${entry.name}: download failed (HTTP ${resp.code})")
+                DigestInputStream(resp.body!!.byteStream(), digest).use { input ->
+                    deb.outputStream().use { out -> input.copyTo(out) }
+                }
+            }
+            val actual = digest.digest().joinToString("") { "%02x".format(it) }
+            if (!actual.equals(entry.sha256, ignoreCase = true)) {
+                throw IOException("${entry.name}: checksum mismatch, the download was rejected")
+            }
+            BufferedInputStream(deb.inputStream()).use { raw ->
+                val data = extractDataStream(raw) ?: throw IOException("${entry.name}: no data archive in the package")
+                val files = untarIntoPrefix(data)
+                manifestDir.mkdirs()
+                File(manifestDir, "${entry.name}.list").writeText(files.joinToString("\n"))
+            }
         } finally {
             deb.delete()
         }
-        return "  ${entry.name} ${entry.version} ✓"
     }
 
-    private fun extractDataStream(deb: File): InputStream? {
-        val raw = BufferedInputStream(deb.inputStream())
+    private fun extractDataStream(raw: InputStream): InputStream? {
         val magic = ByteArray(8)
-        if (raw.read(magic) != 8 || String(magic) != "!<arch>\n") { raw.close(); return null }
-        while (true) {
-            val header = ByteArray(60)
-            var read = 0
-            while (read < 60) {
-                val r = raw.read(header, read, 60 - read)
-                if (r == -1) { raw.close(); return null }
-                read += r
+        if (!readFully(raw, magic) || String(magic) != "!<arch>\n") return null
+        val header = ByteArray(60)
+        while (readFully(raw, header)) {
+            val name = String(header, 0, 16).trim().trimEnd('/')
+            val size = String(header, 48, 10).trim().toLongOrNull() ?: return null
+            if (!name.startsWith("data.tar")) {
+                skip(raw, size + (size and 1L))
+                continue
             }
-            val fname = String(header, 0, 16).trim().trimEnd('/')
-            val size = String(header, 48, 10).trim().toLongOrNull() ?: run { raw.close(); return null }
-            if (fname.startsWith("data.tar")) {
-                val limited = LimitedInputStream(raw, size)
-                return when {
-                    fname.endsWith(".xz") -> XZInputStream(limited)
-                    fname.endsWith(".gz") -> GZIPInputStream(limited)
-                    fname.endsWith(".zst") -> {
-                        raw.close()
-                        throw UnsupportedOperationException(
-                            "zstd-compressed package not supported (termux-main ships .xz)"
-                        )
-                    }
-                    else -> limited
-                }
-            }
-            var toSkip = size + (size and 1L)
-            while (toSkip > 0) {
-                val s = raw.skip(toSkip)
-                if (s <= 0) break
-                toSkip -= s
+            val limited = LimitedInputStream(raw, size)
+            return when {
+                name.endsWith(".xz") -> XZInputStream(limited)
+                name.endsWith(".gz") -> GZIPInputStream(limited)
+                name == "data.tar" -> limited
+                else -> throw IOException("unsupported package compression: $name")
             }
         }
+        return null
     }
 
-    private fun untarIntoPrefix(tar: InputStream) {
+    private fun untarIntoPrefix(tar: InputStream): List<String> {
+        val written = ArrayList<String>()
         val block = ByteArray(512)
-        var pendingLongName: String? = null
-        while (true) {
-            if (!readFully(tar, block)) break
+        var longName: String? = null
+        var longLink: String? = null
+        while (readFully(tar, block)) {
             if (block.all { it == 0.toByte() }) break
-
-            val rawName = cString(block, 0, 100)
-            val prefixField = cString(block, 345, 155)
-            var name = if (prefixField.isNotEmpty()) "$prefixField/$rawName" else rawName
-            pendingLongName?.let { name = it; pendingLongName = null }
-
+            val shortName = cString(block, 0, 100)
+            val namePrefix = cString(block, 345, 155)
             val size = octal(block, 124, 12)
             val mode = octal(block, 100, 8)
             val type = block[156].toInt().toChar()
-            val linkName = cString(block, 157, 100)
-            val dataLen = size
-            val padded = ((dataLen + 511) / 512) * 512
+            val padding = (512 - size % 512) % 512
 
-            when (type) {
-                'L' -> {
-                    val nameBytes = readBlocks(tar, dataLen, padded)
-                    pendingLongName = String(nameBytes).trimEnd(' ')
-                    continue
-                }
-                '5' -> {
-                    mappedFile(name)?.mkdirs()
-                    skip(tar, padded)
-                }
-                '2' -> {
-                    val target = mappedFile(name)
-                    if (target != null) {
-                        target.parentFile?.mkdirs()
-                        if (target.exists()) target.delete()
-                        try { Os.symlink(linkName, target.absolutePath) } catch (_: Throwable) {}
-                    }
-                    skip(tar, padded)
-                }
-                '0', ' ', '7' -> {
-                    val target = mappedFile(name)
-                    if (target == null) { skip(tar, padded); }
-                    else {
-                        target.parentFile?.mkdirs()
-                        val data = readBlocks(tar, dataLen, padded)
-                        target.writeBytes(data)
-                        if (mode and 0b001_001_001L != 0L) target.setExecutable(true, false)
-                        target.setReadable(true, false)
-                    }
-                }
-                else -> skip(tar, padded)
+            if (type == 'L' || type == 'K') {
+                val text = String(readExactly(tar, size.toInt())).trimEnd('\u0000')
+                skip(tar, padding)
+                if (type == 'L') longName = text else longLink = text
+                continue
             }
+            val name = longName ?: if (namePrefix.isNotEmpty()) "$namePrefix/$shortName" else shortName
+            val link = longLink ?: cString(block, 157, 100)
+            longName = null
+            longLink = null
+
+            val target = mappedFile(name)
+            val regular = type == '0' || type == '\u0000' || type == '7'
+            if (target == null || !(regular || type in "125")) {
+                skip(tar, size + padding)
+                continue
+            }
+            if (type == '5') {
+                target.mkdirs()
+                skip(tar, size + padding)
+                continue
+            }
+            target.parentFile?.mkdirs()
+            target.delete()
+            when {
+                regular -> {
+                    target.outputStream().use { copyExactly(tar, it, size) }
+                    skip(tar, padding)
+                    if (mode and 0b001_001_001L != 0L) target.setExecutable(true, false)
+                    target.setReadable(true, false)
+                }
+                type == '2' -> Os.symlink(localPath(link), target.absolutePath)
+                else -> mappedFile(link)?.copyTo(target, overwrite = true)?.setExecutable(true, false)
+            }
+            written += target.relativeTo(prefix).path
         }
-        rewriteShebangs()
+        return written
     }
+
+    private fun localPath(link: String): String =
+        if (link.startsWith("/$termuxPrefix")) File(prefix, link.removePrefix("/$termuxPrefix")).path else link
 
     private fun mappedFile(name: String): File? {
         val idx = name.indexOf(termuxPrefix)
         if (idx == -1) return null
         val rel = name.substring(idx + termuxPrefix.length).trimStart('/')
-        if (rel.isEmpty()) return null
+        if (rel.isEmpty() || rel.split('/').any { it == ".." }) return null
         return File(prefix, rel)
     }
 
@@ -337,8 +349,9 @@ class TermuxRepository(private val context: Context) {
                 val head = ByteArray(2)
                 f.inputStream().use { it.read(head) }
                 if (head[0] != '#'.code.toByte() || head[1] != '!'.code.toByte()) continue
-                val text = f.readText()
-                if (theirs in text) f.writeText(text.replace(theirs, ours))
+                val text = f.readText(Charsets.ISO_8859_1)
+                val fixed = text.replace(theirs, ours).replaceFirst(Regex("^#!\\s*/usr/bin/env"), "#!/system/bin/env")
+                if (fixed != text) f.writeText(fixed, Charsets.ISO_8859_1)
             } catch (_: Exception) {  }
         }
     }
@@ -355,32 +368,34 @@ class TermuxRepository(private val context: Context) {
         return String(buf, off, end - off)
     }
 
-    private fun octal(buf: ByteArray, off: Int, len: Int): Long {
-        val s = cString(buf, off, len).trim().trim(' ', ' ')
-        if (s.isEmpty()) return 0
-        return s.toLongOrNull(8) ?: 0
-    }
+    private fun octal(buf: ByteArray, off: Int, len: Int): Long =
+        cString(buf, off, len).trim().toLongOrNull(8) ?: 0
 
     private fun readFully(input: InputStream, buf: ByteArray): Boolean {
         var read = 0
         while (read < buf.size) {
             val r = input.read(buf, read, buf.size - read)
-            if (r == -1) return read != 0 && read == buf.size
+            if (r == -1) return false
             read += r
         }
         return true
     }
 
-    private fun readBlocks(input: InputStream, dataLen: Long, padded: Long): ByteArray {
-        val data = ByteArray(dataLen.toInt())
-        var read = 0
-        while (read < data.size) {
-            val r = input.read(data, read, data.size - read)
-            if (r == -1) break
-            read += r
-        }
-        skip(input, padded - dataLen)
+    private fun readExactly(input: InputStream, size: Int): ByteArray {
+        val data = ByteArray(size)
+        if (!readFully(input, data)) throw IOException("truncated package")
         return data
+    }
+
+    private fun copyExactly(input: InputStream, output: OutputStream, size: Long) {
+        val buffer = ByteArray(64 * 1024)
+        var remaining = size
+        while (remaining > 0) {
+            val n = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+            if (n < 0) throw IOException("truncated package")
+            output.write(buffer, 0, n)
+            remaining -= n
+        }
     }
 
     private fun skip(input: InputStream, n: Long) {
@@ -400,10 +415,6 @@ class TermuxRepository(private val context: Context) {
         else mutableSetOf()
     } catch (_: Exception) { mutableSetOf() }
 
-    private fun markInstalled(names: List<String>) {
-        if (installed.addAll(names)) persistState()
-    }
-
     private fun persistState() {
         try { prefix.mkdirs(); stateFile.writeText(installed.joinToString("\n")) } catch (_: Exception) {}
     }
@@ -422,5 +433,9 @@ class TermuxRepository(private val context: Context) {
             return r
         }
         override fun close() {}
+    }
+
+    private companion object {
+        const val INDEX_MAX_AGE_MS = 24L * 60 * 60 * 1000
     }
 }

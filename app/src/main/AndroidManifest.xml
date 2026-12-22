@@ -11,6 +11,13 @@
         android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage" />
 
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29" />
+
     <!-- Internet for git clone and web research -->
     <uses-permission android:name="android.permission.INTERNET" />
 
@@ -22,7 +29,6 @@
 
     <!-- Foreground services -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
     <!-- Post notifications for long-running agent tasks -->
@@ -72,10 +78,9 @@
             android:multiprocess="false"
             android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
 
-        <!-- Foreground service for voice capture -->
         <service
-            android:name=".voice.AudioCaptureService"
-            android:foregroundServiceType="microphone"
+            android:name=".agent.AgentService"
+            android:foregroundServiceType="dataSync"
             android:exported="false" />
 
         <!-- Foreground service for model download -->

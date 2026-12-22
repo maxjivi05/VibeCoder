@@ -1,91 +1,266 @@
 package com.coding.assistant
 
 import android.app.Application
+import com.coding.assistant.agent.AgentLoop
+import com.coding.assistant.agent.AgentService
+import com.coding.assistant.agent.SessionStore
+import com.coding.assistant.agent.ToolRegistry
+import com.coding.assistant.agent.ToolWorkspace
+import com.coding.assistant.agent.WorkspaceFiles
 import com.coding.assistant.agent.tools.BusyBoxManager
+import com.coding.assistant.agent.tools.CloneRepository
+import com.coding.assistant.agent.tools.EditWorkspaceFile
+import com.coding.assistant.agent.tools.GitHubTool
+import com.coding.assistant.agent.tools.GitTool
+import com.coding.assistant.agent.tools.ReadFile
+import com.coding.assistant.agent.tools.RunShellCommand
+import com.coding.assistant.agent.tools.SearchWorkspace
 import com.coding.assistant.agent.tools.SimpleShell
+import com.coding.assistant.agent.tools.UpdatePlan
+import com.coding.assistant.agent.tools.UseConnector
+import com.coding.assistant.agent.tools.WebResearchTool
+import com.coding.assistant.agent.tools.WriteFile
+import com.coding.assistant.ai.ChatSession
+import com.coding.assistant.ai.LlamaEngine
+import com.coding.assistant.ai.LlamaEngineConfig
+import com.coding.assistant.connectors.ConnectorManager
+import com.coding.assistant.db.AppDatabase
+import com.coding.assistant.downloader.CatalogModel
+import com.coding.assistant.downloader.DeviceCompatChecker
+import com.coding.assistant.downloader.ModelDownloadService
+import com.coding.assistant.downloader.ModelFinder
 import com.coding.assistant.downloader.ModelManager
 import com.coding.assistant.monitor.ResourceMonitor
+import com.coding.assistant.net.Web
 import com.coding.assistant.permissions.PermissionManager
 import com.coding.assistant.workspace.GitCredentialManager
+import com.coding.assistant.workspace.GitService
 import com.coding.assistant.workspace.WorkspaceManager
+import com.coding.assistant.workspace.WorkspaceProject
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import java.io.File
+import java.io.PrintWriter
+import java.io.StringWriter
 
 class MainApplication : Application() {
+    lateinit var settings: AppSettings
+        private set
     lateinit var permissionManager: PermissionManager
-        private set
-    lateinit var workspaceManager: WorkspaceManager
-        private set
-    lateinit var bypassController: BypassController
-        private set
-    lateinit var modelManager: ModelManager
         private set
     lateinit var gitCredentialManager: GitCredentialManager
         private set
-
+    lateinit var connectors: ConnectorManager
+        private set
     lateinit var shell: SimpleShell
         private set
+    lateinit var workspaceManager: WorkspaceManager
+        private set
+    lateinit var modelManager: ModelManager
+        private set
+    lateinit var resourceMonitor: ResourceMonitor
+        private set
+    lateinit var engine: LlamaEngine
+        private set
+    lateinit var agent: AgentLoop
+        private set
 
-    val resourceMonitor: ResourceMonitor = ResourceMonitor()
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-
-    private val settingsPrefs by lazy { getSharedPreferences("vibe_settings", MODE_PRIVATE) }
-    var customInstructions: String
-        get() = settingsPrefs.getString("custom_instructions", "").orEmpty()
-        set(value) { settingsPrefs.edit().putString("custom_instructions", value).apply() }
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     override fun onCreate() {
         super.onCreate()
-        instance = this
         installCrashLogger()
-
+        Notifications.createChannels(this)
+        settings = AppSettings(this)
         permissionManager = PermissionManager(this)
+        resourceMonitor = ResourceMonitor(this)
         gitCredentialManager = GitCredentialManager(this)
-        shell = SimpleShell(this).also {
-            it.busyBox = BusyBoxManager(this)
-            it.setEnvOverrides(gitCredentialManager.getAuthEnv() + mapOf("GIT_TERMINAL_PROMPT" to "0"))
-        }
-        workspaceManager = WorkspaceManager(this, shell)
+        connectors = ConnectorManager(this, gitCredentialManager::getGitHubToken)
+        val web = Web()
+        modelManager = ModelManager(
+            this,
+            ModelFinder(web, File(applicationInfo.nativeLibraryDir, "libllama.so")),
+            DeviceCompatChecker(this).getCapabilities().totalRamMb,
+        )
+
+        val git = GitService(gitCredentialManager::getGitHubToken)
+        shell = SimpleShell(filesDir, cacheDir, packages = BusyBoxManager(this))
+        refreshGitEnv()
+        workspaceManager = WorkspaceManager(this, shell, git)
         shell.setWorkingDir(workspaceManager.getBaseDir())
-        bypassController = BypassController(this)
-        modelManager = ModelManager(this)
-        val activityManager = getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager
-        resourceMonitor.start(appScope) {
-            val mi = android.app.ActivityManager.MemoryInfo().also { activityManager.getMemoryInfo(it) }
-            if (mi.totalMem <= 0) 0
-            else (((mi.totalMem - mi.availMem).toDouble() / mi.totalMem) * 100).toInt()
+
+        engine = LlamaEngine(this, LlamaEngineConfig(modelPath = modelManager.selectedModelPath())).also {
+            it.projectorFor = modelManager::projectorFor
+        }
+        agent = buildAgent(git, web)
+        observe()
+        agent.session.setGitHubContext(gitCredentialManager.hasGitHubToken())
+        start()
+    }
+
+    private fun buildAgent(git: GitService, web: Web): AgentLoop {
+        val workspace = ToolWorkspace()
+        val token = gitCredentialManager::getGitHubToken
+        val tools = ToolRegistry(
+            listOf(
+                ReadFile(workspace),
+                SearchWorkspace(workspace),
+                EditWorkspaceFile(workspace),
+                WriteFile(workspace),
+                RunShellCommand(shell, workspace),
+                UpdatePlan(workspace),
+                GitTool(git, workspace),
+                GitHubTool(web, workspace, token),
+                CloneRepository { url -> workspaceManager.cloneRepository(url).map { it.rootPath }.onSuccess { applyProject() } },
+                WebResearchTool(web, workspace, token),
+                UseConnector(connectors),
+            ),
+        )
+        return AgentLoop(
+            context = this,
+            session = ChatSession(engine),
+            engine = engine,
+            workspace = workspace,
+            tools = tools,
+            store = SessionStore(AppDatabase.getInstance(this)),
+            settings = settings,
+            shell = shell,
+            git = git,
+            projectContext = workspaceManager::describeProject,
+            openProject = { path -> if (File(path).isDirectory) workspaceManager.openRepo(File(path)) },
+        )
+    }
+
+    private fun applyProject(project: WorkspaceProject? = workspaceManager.state.value.activeProject) {
+        val base = workspaceManager.getBaseDir()
+        val sandboxed = settings.value.sandbox
+        val dir = project?.takeIf { it.rootUri == null }?.let { File(it.rootPath) }
+        agent.workspace.project = dir
+        agent.workspace.sandboxed = sandboxed
+        agent.workspace.files = WorkspaceFiles(
+            context = this,
+            rootUri = project?.rootUri,
+            root = project?.rootPath ?: base.path,
+            sandbox = if (sandboxed) dir ?: base else null,
+        )
+    }
+
+    private fun observe() {
+        scope.launch {
+            combine(workspaceManager.state.map { it.activeProject }, settings.state.map { it.sandbox }) { project, sandbox ->
+                project to sandbox
+            }.distinctUntilChanged { a, b -> a.first?.rootPath == b.first?.rootPath && a.second == b.second }
+                .collect { (project, _) ->
+                    applyProject(project)
+                    agent.onProjectChanged()
+                }
+        }
+        scope.launch {
+            settings.state.collect {
+                engine.allowNpu = it.allowNpu
+                engine.contextLimit = it.contextLimit
+            }
+        }
+        scope.launch {
+            agent.state.map { it.busy }.distinctUntilChanged().drop(1).collect { busy ->
+                runCatching { AgentService.setRunning(this@MainApplication, busy) }
+            }
+        }
+        scope.launch {
+            agent.changedFiles.filter { it.isNotEmpty() }.collect { workspaceManager.refresh() }
         }
     }
 
-    private fun installCrashLogger() {
-        val prev = Thread.getDefaultUncaughtExceptionHandler()
-        Thread.setDefaultUncaughtExceptionHandler { thread, err ->
-            runCatching {
-                val rt = Runtime.getRuntime()
-                val usedMb = (rt.totalMemory() - rt.freeMemory()) / (1024 * 1024)
-                val maxMb = rt.maxMemory() / (1024 * 1024)
-                val sw = java.io.StringWriter()
-                err.printStackTrace(java.io.PrintWriter(sw))
-                File(filesDir, "crash.log").appendText(
-                    "==== crash on thread '${thread.name}' " +
-                        "(heap ${usedMb}/${maxMb} MB) ====\n$sw\n\n"
-                )
+    private fun start() {
+        scope.launch { modelManager.scanForModels(force = false) }
+        scope.launch {
+            workspaceManager.restoreLastWorkspace()
+            agent.resumeLatest()
+        }
+        scope.launch {
+            if (engine.isModelPresent()) engine.initialize()
+            agent.refreshContext()
+        }
+    }
+
+    fun useModel(model: CatalogModel) {
+        modelManager.selectModel(model)
+        val path = modelManager.getModelFile(model.fileName).absolutePath
+        scope.launch {
+            if (engine.isInitialized() && engine.currentModelPath == path) return@launch
+            engine.switchModel(path)
+            agent.refreshContext()
+        }
+    }
+
+    fun loadModel() = useModel(modelManager.currentSelected())
+
+    fun reloadModel() {
+        if (!engine.isInitialized()) return
+        scope.launch {
+            engine.switchModel(engine.currentModelPath)
+            agent.refreshContext()
+        }
+    }
+
+    fun unloadModel() {
+        agent.cancelGeneration()
+        scope.launch { engine.release() }
+    }
+
+    fun deleteModel(model: CatalogModel): Job {
+        val path = modelManager.getModelFile(model.fileName).absolutePath
+        if (ModelDownloadService.state.value.fileName in listOf(model.fileName, model.mmprojFile)) {
+            ModelDownloadService.cancelDownload(this)
+        }
+        return scope.launch {
+            if (engine.currentModelPath == path) {
+                agent.cancelGeneration()
+                engine.release()
             }
-            prev?.uncaughtException(thread, err)
+            modelManager.deleteModel(model)
         }
     }
 
     fun refreshGitEnv() {
-        if (::shell.isInitialized) {
-            shell.setEnvOverrides(gitCredentialManager.getAuthEnv() + mapOf("GIT_TERMINAL_PROMPT" to "0"))
+        shell.setEnvOverrides(gitCredentialManager.getAuthEnv() + mapOf("GIT_TERMINAL_PROMPT" to "0"))
+    }
+
+    fun setGitHubToken(token: String) {
+        gitCredentialManager.setGitHubToken(token)
+        agent.session.setGitHubContext(gitCredentialManager.hasGitHubToken())
+        refreshGitEnv()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_UI_HIDDEN && !agent.state.value.busy) scope.launch { engine.compactIdleMemory() }
+    }
+
+    private fun installCrashLogger() {
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            runCatching {
+                val runtime = Runtime.getRuntime()
+                val usedMb = (runtime.totalMemory() - runtime.freeMemory()) / (1024 * 1024)
+                val trace = StringWriter().also { error.printStackTrace(PrintWriter(it)) }
+                val log = File(filesDir, "crash.log")
+                if (log.length() > MAX_CRASH_LOG) log.delete()
+                log.appendText("==== crash on thread '${thread.name}' (heap $usedMb/${runtime.maxMemory() / (1024 * 1024)} MB) ====\n$trace\n\n")
+            }
+            previous?.uncaughtException(thread, error)
         }
     }
 
-    companion object {
-        lateinit var instance: MainApplication
-            private set
+    private companion object {
+        const val MAX_CRASH_LOG = 512 * 1024L
     }
 }

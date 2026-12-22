@@ -1,16 +1,34 @@
 package com.coding.assistant.agent.tools
 
-import android.content.Context
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.concurrent.thread
 
-class SimpleShell(private val context: Context?) {
-    data class ShellResult(
-        val exitCode: Int,
-        val output: String,
-    )
+class SimpleShell(
+    private val homeDir: File,
+    private val stateDir: File,
+    private val shellPath: String = "/system/bin/sh",
+    private val packages: PackageBackend? = null,
+) {
+    interface PackageBackend {
+        fun environment(): Map<String, String>
+        fun binPaths(): List<String>
+        fun prelude(): String
+        suspend fun run(words: List<String>): ShellResult
+    }
+
+    data class ShellResult(val exitCode: Int, val output: String)
 
     data class ShellLogEntry(
         val cwd: String,
@@ -24,781 +42,239 @@ class SimpleShell(private val context: Context?) {
     @Volatile
     var sessionTag: String = ""
 
-    private var currentDir: File
-    private var envOverrides: Map<String, String> = mapOf(
-        "GIT_TERMINAL_PROMPT" to "0",
-    )
-    var busyBox: BusyBoxManager? = null
+    @Volatile
+    private var currentDir: File = homeDir
+
+    @Volatile
+    private var envOverrides: Map<String, String> = emptyMap()
+
+    @Volatile
+    private var secrets: List<String> = emptyList()
+
+    @Volatile
+    private var running: Running? = null
+
+    private val runMutex = Mutex()
+    private val sequence = AtomicLong()
 
     private val _log = MutableStateFlow<List<ShellLogEntry>>(emptyList())
     val log: StateFlow<List<ShellLogEntry>> = _log
-    private var logSeq = 0L
 
-    private val runningProcesses = java.util.Collections.synchronizedSet(mutableSetOf<Process>())
+    private val _liveOutput = MutableStateFlow("")
+    val liveOutput: StateFlow<String> = _liveOutput
 
-    private fun track(p: Process) { runningProcesses.add(p) }
-    private fun untrack(p: Process) { runningProcesses.remove(p) }
-
-    fun killRunning() {
-        val snapshot = synchronized(runningProcesses) { runningProcesses.toList() }
-        for (p in snapshot) runCatching { p.destroyForcibly() }
-        runningProcesses.clear()
-    }
-
-    private fun record(command: String, output: String, exitCode: Int) {
-        if (command.isBlank()) return
-        val entry = ShellLogEntry(
-            cwd = currentDir.absolutePath,
-            command = command,
-            output = output.take(8000),
-            exitCode = exitCode,
-            seq = logSeq++,
-            sessionId = sessionTag,
-        )
-        _log.value = (_log.value + entry).takeLast(400)
-    }
-
-    fun clearLog(sessionId: String? = null) {
-        _log.value = if (sessionId == null) emptyList()
-        else _log.value.filterNot { it.sessionId == sessionId }
+    private class Running(val process: Process, val pidFile: File, val shellPath: String) {
+        fun kill() {
+            val pid = runCatching { pidFile.readText().trim().toInt() }.getOrNull()
+            if (pid != null && pid > 1) {
+                runCatching {
+                    ProcessBuilder(shellPath, "-c", "kill -9 -$pid 2>/dev/null || kill -9 $pid")
+                        .redirectErrorStream(true).start().waitFor(2, TimeUnit.SECONDS)
+                }
+            }
+            process.destroyForcibly()
+        }
     }
 
     fun setEnvOverrides(env: Map<String, String>) {
         envOverrides = env
+        secrets = SECRET_KEYS.mapNotNull { env[it] }.filter { it.length >= 8 }.distinct()
     }
 
-    init {
-        currentDir = context?.filesDir ?: File("/")
+    fun setWorkingDir(dir: File) {
+        if (dir.isDirectory) currentDir = dir
     }
 
-    fun getWorkingDir(): String = currentDir.absolutePath
+    fun killRunning() {
+        val target = running ?: return
+        thread(name = "shell-kill") { target.kill() }
+    }
 
-    fun execute(commandLine: String, timeoutSeconds: Long = 30L): ShellResult {
-        val segments = splitSequence(commandLine.trim())
-        if (segments.isEmpty()) {
-            record(commandLine.trim(), "", 0)
-            return ShellResult(0, "")
+    fun clearLog(sessionId: String? = null) {
+        _log.update { entries ->
+            if (sessionId == null) emptyList() else entries.filterNot { it.sessionId == sessionId }
         }
-        val out = StringBuilder()
-        var lastExit = 0
-        for ((connector, segment) in segments) {
-            val shouldRun = when (connector) {
-                "&&" -> lastExit == 0
-                "||" -> lastExit != 0
-                else -> true
+    }
+
+    suspend fun execute(
+        command: String,
+        timeoutSeconds: Long = 60L,
+        asRoot: Boolean = false,
+    ): ShellResult = withContext(Dispatchers.IO) {
+        runMutex.withLock {
+            val startedIn = currentDir.absolutePath
+            val result = try {
+                if (asRoot) runScript(command.trim(), timeoutSeconds, asRoot = true)
+                else dispatch(command.trim(), timeoutSeconds)
+            } catch (e: CancellationException) {
+                record(startedIn, command, _liveOutput.value, EXIT_CANCELLED)
+                throw e
+            } catch (e: Exception) {
+                ShellResult(1, "Could not run the command: ${e.message}")
+            } finally {
+                _liveOutput.value = ""
             }
-            if (!shouldRun) continue
-            val r = executeInternal(segment, timeoutSeconds)
-            out.append(r.output)
-            lastExit = r.exitCode
+            val clean = result.copy(output = redact(result.output))
+            record(startedIn, command, clean.output, clean.exitCode)
+            clean
         }
-        val result = ShellResult(lastExit, out.toString())
-        record(commandLine.trim(), result.output, result.exitCode)
-        return result
     }
 
-    private fun splitSequence(input: String): List<Pair<String, String>> {
-        val segs = mutableListOf<Pair<String, String>>()
-        val cur = StringBuilder()
-        var connector = ""
-        var inQuote: Char? = null
-        var i = 0
-        fun push() {
-            val s = cur.toString().trim()
-            if (s.isNotEmpty()) segs.add(connector to s)
-            cur.clear()
+    private suspend fun dispatch(command: String, timeoutSeconds: Long): ShellResult {
+        if (command.isEmpty()) return ShellResult(0, "")
+        val backend = packages
+        val segments = if (ShellSyntax.isCompound(command)) emptyList() else ShellSyntax.split(command)
+        if (backend == null || segments.none { isPackageCommand(it.text) }) {
+            return runScript(withInterpreters(command, segments), timeoutSeconds)
         }
-        while (i < input.length) {
-            val c = input[i]
-            if (inQuote != null) {
-                cur.append(c)
-                if (c == inQuote) inQuote = null
-                i++
-                continue
-            }
-            when {
-                c == '\'' || c == '"' -> { cur.append(c); inQuote = c }
-                c == '\\' -> { cur.append(c); if (i + 1 < input.length) { cur.append(input[i + 1]); i++ } }
-                c == '&' && input.getOrNull(i + 1) == '&' -> { push(); connector = "&&"; i++ }
-                c == '|' && input.getOrNull(i + 1) == '|' -> { push(); connector = "||"; i++ }
-                c == ';' -> { push(); connector = ";" }
-                else -> cur.append(c)
-            }
-            i++
+
+        val output = StringBuilder()
+        var exit = 0
+        for (segment in segments) {
+            val skip = (segment.connector == "&&" && exit != 0) || (segment.connector == "||" && exit == 0)
+            if (skip) continue
+            val result = if (isPackageCommand(segment.text)) backend.run(ShellSyntax.words(segment.text))
+            else runScript(segment.text, timeoutSeconds)
+            output.append(result.output)
+            if (result.output.isNotEmpty() && !result.output.endsWith("\n")) output.append('\n')
+            exit = result.exitCode
         }
-        push()
-        return segs
+        return ShellResult(exit, output.toString())
     }
 
-    private fun executeInternal(commandLine: String, timeoutSeconds: Long = 30L): ShellResult {
-        val trimmed = commandLine.trim()
-        if (trimmed.isBlank()) return ShellResult(0, "")
+    private fun isPackageCommand(segment: String): Boolean =
+        ShellSyntax.words(segment).firstOrNull() in PACKAGE_COMMANDS
 
-        val stdout = StringBuilder()
-        var exitCode = 0
+    private fun withInterpreters(command: String, segments: List<ShellSyntax.Segment>): String {
+        val only = segments.singleOrNull() ?: return command
+        val word = ShellSyntax.words(only.text).firstOrNull()?.takeIf { "/" in it } ?: return command
+        val file = if (word.startsWith("/")) File(word) else File(currentDir, word)
+        if (!file.isFile) return command
+        val shebang = runCatching {
+            file.inputStream().use { input ->
+                val bytes = ByteArray(256)
+                val n = input.read(bytes)
+                if (n < 2) "" else String(bytes, 0, n).lineSequence().first().trim()
+            }
+        }.getOrDefault("")
+        if (!shebang.startsWith("#!")) return if (word.endsWith(".sh") && !file.canExecute()) "sh $command" else command
+        val parts = shebang.removePrefix("#!").trim().split(Regex("\\s+"))
+        val interpreter = parts.firstOrNull().orEmpty()
+        if (File(interpreter).exists() && file.canExecute()) return command
+        val name = File(interpreter).name
+        val runner = if (name == "env") parts.getOrNull(1) ?: return command else name
+        return "$runner $command"
+    }
+
+    private suspend fun runScript(command: String, timeoutSeconds: Long, asRoot: Boolean = false): ShellResult {
+        stateDir.mkdirs()
+        val id = sequence.incrementAndGet()
+        val pidFile = File(stateDir, "shell-$id.pid")
+        val cwdFile = File(stateDir, "shell-$id.cwd")
+        val script = buildString {
+            append("echo \$\$ > ").append(ShellSyntax.quote(pidFile.path)).append('\n')
+            append("trap ").append(ShellSyntax.quote("pwd -P > ${ShellSyntax.quote(cwdFile.path)}")).append(" EXIT\n")
+            append(packages?.prelude().orEmpty()).append('\n')
+            append(command).append('\n')
+        }
+        val argv = if (asRoot) listOf("su", "-c", command) else sessionLeader() + listOf(shellPath, "-c", script)
+        val process = ProcessBuilder(argv)
+            .directory(currentDir.takeIf { it.isDirectory } ?: homeDir)
+            .redirectErrorStream(true)
+            .redirectInput(File("/dev/null"))
+            .also { if (!asRoot) it.environment().putAll(environment(it.environment())) }
+            .start()
+        val handle = Running(process, pidFile, shellPath)
+        running = handle
+
+        val buffer = OutputBuffer()
+        val reader = thread(name = "shell-output", isDaemon = true) {
+            runCatching {
+                process.inputStream.reader().use { input ->
+                    val chunk = CharArray(8192)
+                    var published = 0L
+                    while (true) {
+                        val n = input.read(chunk)
+                        if (n < 0) break
+                        buffer.append(String(chunk, 0, n))
+                        val now = System.nanoTime()
+                        if (now - published > LIVE_INTERVAL_NS) {
+                            published = now
+                            _liveOutput.value = redact(buffer.lastChars(LIVE_CHARS))
+                        }
+                    }
+                }
+            }
+        }
 
         try {
-            val pipeline = splitPipeline(trimmed)
-            var lastOutput: String? = null
-
-            for ((i, cmdText) in pipeline.withIndex()) {
-                val isLast = i == pipeline.lastIndex
-                val (redirectOp, redirectTarget, cmd) = parseRedirects(cmdText)
-
-                val parts = tokenize(cmd)
-                if (parts.isEmpty()) continue
-
-                val builtinResult = tryBuiltin(parts)
-                if (builtinResult != null) {
-                    lastOutput = builtinResult
-                    if (!isLast) continue else stdout.append(builtinResult)
-                    continue
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds)
+            while (!process.waitFor(POLL_MS, TimeUnit.MILLISECONDS)) {
+                currentCoroutineContext().ensureActive()
+                if (System.nanoTime() > deadline) {
+                    handle.kill()
+                    reader.join(READER_GRACE_MS)
+                    return ShellResult(EXIT_TIMEOUT, "${buffer}\nTimed out after ${timeoutSeconds}s")
                 }
-
-                val cmdName = parts[0]
-
-                busyBox?.let { bb ->
-                    if (!bb.isInstalled && bb.isKnownApplet(cmdName)) {
-                        kotlinx.coroutines.runBlocking { bb.ensureInstalled() }
-                    }
-                }
-
-                val program = resolveProgram(cmdName)
-                val args: Array<String>
-
-                if (busyBox?.isBusyboxApplet(cmdName) == true && program == busyBox!!.busyboxBinary.absolutePath) {
-                    args = arrayOf(cmdName, *parts.drop(1).toTypedArray())
-                } else if ((cmdName == "tcc" || program.endsWith("/tcc")) && busyBox != null) {
-                    args = arrayOf(*busyBox!!.tccFlags().toTypedArray(), *parts.drop(1).toTypedArray())
-                } else {
-                    args = parts.drop(1).toTypedArray()
-                }
-
-                val interp = scriptInterpreter(program)
-                val execProgram = interp?.firstOrNull() ?: program
-                val execArgs = if (interp != null)
-                    arrayOf(*interp.drop(1).toTypedArray(), program, *args) else args
-
-                val argv = execArgv(execProgram, execArgs)
-
-                val managed = busyBox?.ownsManagedPath(execProgram) == true
-                val process = ProcessBuilder(argv)
-                    .directory(currentDir)
-                    .also { pb -> applyExecEnv(pb, managed) }
-                    .let { pb ->
-                        if (redirectOp == ">" && redirectTarget != null) {
-                            pb.redirectOutput(ProcessBuilder.Redirect.to(File(redirectTarget)))
-                        } else if (redirectOp == ">>" && redirectTarget != null) {
-                            pb.redirectOutput(ProcessBuilder.Redirect.appendTo(File(redirectTarget)))
-                        }
-                        pb
-                    }
-                    .also { pb ->
-                        if (lastOutput != null && i > 0) {
-                        }
-                    }
-                    .let { pb ->
-                        if (lastOutput != null && i > 0) {
-                            pb.redirectInput(ProcessBuilder.Redirect.PIPE)
-                        }
-                        pb
-                    }
-                    .redirectErrorStream(true)
-                    .start()
-                track(process)
-
-                if (lastOutput != null && i > 0) {
-                    process.outputStream.write(lastOutput.toByteArray(Charsets.UTF_8))
-                    process.outputStream.close()
-                }
-
-                val finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS)
-                if (!finished) {
-                    process.destroyForcibly()
-                    untrack(process)
-                    return ShellResult(124, "Timed out after ${timeoutSeconds}s")
-                }
-
-                lastOutput = process.inputStream.bufferedReader().readText()
-                exitCode = process.exitValue()
-                untrack(process)
-
-                if (!isLast) continue
-
-                if (redirectOp == "|" || isLast) {
-                    stdout.append(lastOutput)
-                }
-
-                if (exitCode != 0 && !isLast) break
             }
-
-            val lastPipe = pipeline.lastOrNull()?.let { parseRedirects(it) }
-            if (lastPipe != null && (lastPipe.first == ">" || lastPipe.first == ">>") && lastPipe.second != null) {
-                val targetFile = File(resolvePath(lastPipe.second!!))
-                targetFile.parentFile?.mkdirs()
-                targetFile.writeText(stdout.toString())
-                return ShellResult(0, "Output written to ${targetFile.absolutePath}")
+            reader.join(READER_GRACE_MS)
+            if (!asRoot) {
+                runCatching { File(cwdFile.readText().trimEnd('\n')) }.getOrNull()
+                    ?.takeIf { it.path.isNotEmpty() && it.isDirectory }?.let { currentDir = it }
             }
-
-            return ShellResult(exitCode, stdout.toString())
-        } catch (e: Exception) {
-            return ShellResult(1, "Error: ${e.message}")
+            return ShellResult(process.exitValue(), buffer.toString())
+        } finally {
+            if (process.isAlive) handle.kill()
+            running = null
+            pidFile.delete()
+            cwdFile.delete()
         }
     }
 
-    private fun tryBuiltin(parts: List<String>): String? {
-        return when (parts[0]) {
-            "cd" -> {
-                val target = parts.getOrElse(1) { "~" }
-                val dir = File(resolvePath(target))
-                if (!dir.exists()) return "cd: $target: No such directory"
-                if (!dir.isDirectory) return "cd: $target: Not a directory"
-                currentDir = dir.canonicalFile
-                ""
-            }
-            "pwd" -> currentDir.absolutePath + "\n"
-            "echo" -> parts.drop(1).joinToString(" ") + "\n"
-            "exit" -> ""
-            "ls" -> {
-                val flagChars = parts.drop(1).filter { it.startsWith("-") && it != "-" }
-                    .joinToString("") { it.removePrefix("-") }
-                val showAll = 'a' in flagChars
-                val longFmt = 'l' in flagChars
-                val classify = 'F' in flagChars
-                val target = parts.drop(1).firstOrNull { !it.startsWith("-") } ?: "."
-                val dir = File(resolvePath(target))
-                if (!dir.exists()) return "ls: $target: No such file or directory\n"
-                if (!dir.isDirectory) return formatLsEntry(dir, longFmt, classify) + "\n"
-                val entries = dir.listFiles()
-                    ?.filter { showAll || !it.name.startsWith(".") }
-                    ?.sortedBy { it.name.lowercase() }
-                    ?: return "\n"
-                if (entries.isEmpty()) "\n"
-                else entries.joinToString("\n") { formatLsEntry(it, longFmt, classify) } + "\n"
-            }
-            "mkdir" -> {
-                val target = parts.getOrElse(1) { return "mkdir: missing operand" }
-                val dir = File(resolvePath(target))
-                val parents = parts.contains("-p")
-                if (parents) { dir.mkdirs() } else { dir.mkdir() }
-                ""
-            }
-            "rm" -> {
-                val recursive = parts.contains("-r") || parts.contains("-rf")
-                val force = parts.contains("-f") || parts.contains("-rf")
-                val targets = parts.drop(1).filter { !it.startsWith("-") }
-                for (t in targets) {
-                    val f = File(resolvePath(t))
-                    if (!f.exists() && force) continue
-                    if (f.isDirectory && recursive) f.deleteRecursively()
-                    else if (f.isFile) f.delete()
-                }
-                ""
-            }
-            "cp" -> {
-                val target = parts.getOrNull(1) ?: return "cp: missing file operand"
-                val dest = parts.getOrNull(2) ?: return "cp: missing destination"
-                val srcFile = File(resolvePath(target))
-                val destFile = File(resolvePath(dest))
-                if (!srcFile.exists()) return "cp: $target: No such file"
-                if (srcFile.isDirectory) {
-                    srcFile.copyRecursively(destFile, overwrite = true)
-                } else {
-                    srcFile.copyTo(destFile, overwrite = true)
-                }
-                ""
-            }
-            "mv" -> {
-                val target = parts.getOrNull(1) ?: return "mv: missing file operand"
-                val dest = parts.getOrNull(2) ?: return "mv: missing destination"
-                val srcFile = File(resolvePath(target))
-                val destFile = File(resolvePath(dest))
-                if (!srcFile.exists()) return "mv: $target: No such file"
-                srcFile.renameTo(destFile)
-                ""
-            }
-            "cat" -> {
-                val target = parts.drop(1).firstOrNull { !it.startsWith("-") } ?: return ""
-                val file = File(resolvePath(target))
-                if (!file.exists()) return "cat: $target: No such file"
-                val cap = 512 * 1024
-                val bytes = file.inputStream().use { input ->
-                    val out = java.io.ByteArrayOutputStream()
-                    val buf = ByteArray(8192)
-                    var remaining = cap
-                    while (remaining > 0) {
-                        val n = input.read(buf, 0, minOf(buf.size, remaining))
-                        if (n == -1) break
-                        out.write(buf, 0, n); remaining -= n
-                    }
-                    out.toByteArray()
-                }
-                val text = String(bytes, Charsets.UTF_8)
-                if (file.length() > cap) "$text\n... (truncated at ${cap / 1024} KB)\n" else "$text\n"
-            }
-            "chmod" -> {
-                val modeStr = parts.getOrNull(1) ?: return "chmod: missing mode"
-                val target = parts.getOrNull(2) ?: return "chmod: missing file operand"
-                val file = File(resolvePath(target))
-                if (!file.exists()) return "chmod: $target: No such file"
-                val ownerExec = 'x' in modeStr || 'X' in modeStr
-                val ownerWrite = 'w' in modeStr
-                val ownerRead = 'r' in modeStr
-                if (ownerExec) file.setExecutable(true, false)
-                if (ownerWrite) file.setWritable(true, false)
-                if (ownerRead) file.setReadable(true, false)
-                ""
-            }
-            "touch" -> {
-                val target = parts.getOrNull(1) ?: return ""
-                File(resolvePath(target)).apply {
-                    parentFile?.mkdirs()
-                    if (!exists()) createNewFile()
-                    setLastModified(System.currentTimeMillis())
-                }
-                ""
-            }
-            "find" -> {
-                val root = parts.getOrNull(1)?.let { File(resolvePath(it)) } ?: currentDir
-                val nameFilter = parts.drop(1).let { p ->
-                    val idx = p.indexOf("-name")
-                    if (idx >= 0 && idx + 1 < p.size) p[idx + 1] else null
-                }
-                val maxDepth = parts.drop(1).let { p ->
-                    val idx = p.indexOf("-maxdepth")
-                    if (idx >= 0 && idx + 1 < p.size) p[idx + 1].toIntOrNull() ?: 20 else 20
-                }
-                if (!root.exists()) return "find: '${parts.getOrNull(1) ?: "."}': No such file or directory\n"
-                val results = mutableListOf<String>()
-                fun walk(dir: File, depth: Int = 0) {
-                    if (depth > maxDepth) return
-                    val entries = dir.listFiles()?.sortedBy { it.name.lowercase() } ?: return
-                    for (e in entries) {
-                        val matches = nameFilter?.let { e.name.matches(it.toRegex()) } ?: true
-                        if (matches) results.add(e.absolutePath)
-                        if (e.isDirectory) walk(e, depth + 1)
-                    }
-                }
-                walk(root)
-                results.joinToString("\n").plus("\n")
-            }
-            "grep" -> {
-                val pattern = parts.getOrNull(1) ?: return "grep: missing pattern"
-                val target = parts.getOrNull(2) ?: return ""
-                val file = File(resolvePath(target))
-                if (!file.exists()) return "grep: $target: No such file"
-                val regex = try { pattern.toRegex() } catch (_: Exception) { return "grep: invalid pattern" }
-                file.readLines().filter { it.contains(regex) }
-                    .joinToString("\n").plus("\n")
-            }
-            "head" -> {
-                val n = parts.drop(1).let { p ->
-                    val idx = p.indexOf("-n")
-                    if (idx >= 0 && idx + 1 < p.size) p[idx + 1].toIntOrNull() ?: 10 else 10
-                }
-                val target = parts.lastOrNull { !it.startsWith("-") } ?: return ""
-                val file = File(resolvePath(target))
-                if (!file.exists()) return "head: $target: No such file"
-                file.readLines().take(n).joinToString("\n").plus("\n")
-            }
-            "sort" -> {
-                val target = parts.getOrNull(1) ?: return ""
-                val file = File(resolvePath(target))
-                if (!file.exists()) return "sort: $target: No such file"
-                file.readLines().sorted().joinToString("\n").plus("\n")
-            }
-            "wc" -> {
-                val target = parts.getOrNull(1) ?: return ""
-                val file = File(resolvePath(target))
-                if (!file.exists()) return "wc: $target: No such file"
-                val text = file.readText()
-                val lines = text.count { it == '\n' }
-                val words = text.split(Regex("\\s+")).size
-                val chars = text.length
-                " ${lines} ${words} ${chars} ${file.name}\n"
-            }
-            "uname" -> "Linux\n"
-            "which" -> {
-                val target = parts.getOrNull(1) ?: return ""
-                val resolved = resolveProgram(target)
-                if (resolved == target) return "$target not found\n"
-                "$resolved\n"
-            }
-            "env", "printenv" -> {
-                effectiveEnv().entries.joinToString("\n") { "${it.key}=${it.value}" } + "\n"
-            }
-            "whoami" -> "shell\n"
-            "id" -> "uid=0(shell) gid=0(shell)\n"
-            "pkg", "apt", "apt-get" -> runPkg(parts)
-            else -> null
-        }
-    }
+    private fun sessionLeader(): List<String> =
+        SETSID_PATHS.firstOrNull { File(it).canExecute() }?.let { listOf(it) }.orEmpty()
 
-    private fun runPkg(parts: List<String>): String {
-        val bb = busyBox ?: return "pkg: package backend not available\n"
-        val words = parts.drop(1).filter { !it.startsWith("-") }
-        val subcommand = words.getOrNull(0)?.lowercase()
-            ?: return "Usage: pkg [install|remove|list|search|info|update] [package]\n"
-
-        return when (subcommand) {
-            "install", "add", "i" -> {
-                val targets = words.drop(1)
-                if (targets.isEmpty()) return "Usage: pkg install <package> [package...]\n"
-                buildString {
-                    for (pkg in targets) {
-                        append(kotlinx.coroutines.runBlocking { bb.installPackage(pkg) })
-                        append("\n")
-                    }
-                }
-            }
-            "remove", "uninstall", "rm", "del" -> {
-                val targets = words.drop(1)
-                if (targets.isEmpty()) return "Usage: pkg remove <package>\n"
-                targets.joinToString("\n") { bb.removePackage(it) } + "\n"
-            }
-            "list", "list-installed" -> {
-                val installed = bb.getInstalledPackages()
-                buildString {
-                    appendLine("Installed packages:")
-                    if (installed.isEmpty()) appendLine("  (none — run 'pkg install busybox' to bootstrap)")
-                    else installed.forEach { appendLine("  $it") }
-                }
-            }
-            "list-all", "available" -> {
-                buildString {
-                    appendLine("Available packages:")
-                    bb.getAvailablePackages().forEach { name ->
-                        val mark = if (bb.isPackageInstalled(name)) " [installed]" else ""
-                        appendLine("  $name$mark")
-                    }
-                }
-            }
-            "search", "find" -> {
-                val query = words.getOrNull(1) ?: return "Usage: pkg search <query>\n"
-                val matches = kotlinx.coroutines.runBlocking { bb.searchPackages(query) }
-                if (matches.isEmpty()) "No packages match '$query'\n"
-                else matches.take(60).joinToString("\n") { name ->
-                    val desc = bb.describePackage(name)
-                    if (desc != null) "$name - $desc" else name
-                } + "\n"
-            }
-            "info", "show" -> {
-                val pkg = words.getOrNull(1) ?: return "Usage: pkg info <package>\n"
-                val desc = bb.describePackage(pkg) ?: return "Unknown package: $pkg\n"
-                val state = if (bb.isPackageInstalled(pkg)) "installed" else "not installed"
-                "$pkg ($state)\n  $desc\n"
-            }
-            "update", "upgrade" -> {
-                kotlinx.coroutines.runBlocking { bb.ensureInstalled() } +
-                    "\nPackage repository is built-in; use 'pkg list-all' to see everything available.\n"
-            }
-            else -> "Unknown subcommand: $subcommand. Usage: pkg [install|remove|list|search|info|update] [package]\n"
-        }
-    }
-
-    private fun splitPipeline(input: String): List<String> {
-        val parts = mutableListOf<String>()
-        val current = StringBuilder()
-        var inQuote: Char? = null
-        var i = 0
-        while (i < input.length) {
-            val c = input[i]
-            if (inQuote != null) {
-                if (c == inQuote) { inQuote = null }
-                else if (c == '\\' && inQuote == '"') { current.append(input.getOrElse(i + 1) { c }); i++ }
-                else { current.append(c) }
-            } else {
-                when (c) {
-                    '\'', '"' -> { inQuote = c }
-                    '|' -> { parts.add(current.toString().trim()); current.clear() }
-                    '\\' -> { current.append(input.getOrElse(i + 1) { c }); i++ }
-                    else -> { current.append(c) }
-                }
-            }
-            i++
-        }
-        val last = current.toString().trim()
-        if (last.isNotEmpty()) parts.add(last)
-        return parts
-    }
-
-    private fun parseRedirects(input: String): Triple<String, String?, String> {
-        val stdout = StringBuilder()
-        var redirectOp = ""
-        var redirectTarget: String? = null
-        var inQuote: Char? = null
-        var i = 0
-        while (i < input.length) {
-            val c = input[i]
-            if (inQuote != null) {
-                stdout.append(c)
-                if (c == inQuote) inQuote = null
-            } else {
-                when (c) {
-                    '\'', '"' -> { stdout.append(c); inQuote = c }
-                    '>' -> {
-                        val op = if (i + 1 < input.length && input[i + 1] == '>') ">>" else ">"
-                        val skip = if (op == ">>") 2 else 1
-                        redirectOp = op
-                        redirectTarget = input.substring(i + skip).trim()
-                            .replaceFirst(Regex("[12]>&\\d+|&\\d+"), "").trim()
-                        var j = i + skip
-                        while (j < input.length && input[j].isWhitespace()) j++
-                        redirectTarget = input.substring(j).trim()
-                        redirectTarget = redirectTarget.split(Regex("\\s+")).firstOrNull()
-                            ?.takeIf { it.isNotBlank() }
-                        break
-                    }
-                    else -> stdout.append(c)
-                }
-            }
-            i++
-        }
-        val cmd = stdout.toString().trim()
-        return Triple(redirectOp, redirectTarget, cmd)
-    }
-
-    private fun tokenize(input: String): List<String> {
-        val tokens = mutableListOf<String>()
-        val current = StringBuilder()
-        var inQuote: Char? = null
-        var escaped = false
-        var i = 0
-        while (i < input.length) {
-            val c = input[i]
-            if (escaped) { current.append(c); escaped = false; i++; continue }
-            if (c == '\\') { escaped = true; i++; continue }
-            if (inQuote != null) {
-                if (c == inQuote) { inQuote = null }
-                else { current.append(c) }
-            } else {
-                when (c) {
-                    '\'', '"' -> inQuote = c
-                    ' ', '\t' -> {
-                        if (current.isNotEmpty()) { tokens.add(current.toString()); current.clear() }
-                    }
-                    else -> current.append(c)
-                }
-            }
-            i++
-        }
-        if (current.isNotEmpty()) tokens.add(current.toString())
-        return tokens
-    }
-
-    private fun resolvePath(path: String): String {
-        if (path == "~") return context?.filesDir?.absolutePath ?: "/"
-        val file = File(path)
-        if (file.isAbsolute) return path
-        return File(currentDir, path).absolutePath.normalizePath()
-    }
-
-    private fun String.normalizePath(): String {
-        val parts = this.split("/").fold(mutableListOf<String>()) { acc, p ->
-            when (p) {
-                ".", "" -> {  }
-                ".." -> if (acc.isNotEmpty()) acc.removeAt(acc.lastIndex)
-                else -> acc.add(p)
-            }
-            acc
-        }
-        return "/" + parts.joinToString("/")
-    }
-
-    private fun effectiveEnv(managed: Boolean = false): Map<String, String> {
-        val env = HashMap(System.getenv())
-        busyBox?.getExecEnv()?.let { env.putAll(it) }
-        busyBox?.getBinPaths()?.let { paths ->
-            if (paths.isNotEmpty()) {
-                val existing = env["PATH"] ?: "/system/bin:/system/xbin:/vendor/bin"
-                env["PATH"] = (paths + existing).joinToString(":")
-            }
-        }
+    private fun environment(base: Map<String, String>): Map<String, String> {
+        val env = HashMap<String, String>()
+        env["HOME"] = homeDir.absolutePath
+        env["TMPDIR"] = stateDir.absolutePath
+        env["TERM"] = "dumb"
+        env["PAGER"] = "cat"
+        env["GIT_PAGER"] = "cat"
+        env["GIT_TERMINAL_PROMPT"] = "0"
+        packages?.environment()?.let { env.putAll(it) }
+        val path = packages?.binPaths().orEmpty() + (base["PATH"] ?: "/system/bin:/system/xbin:/vendor/bin")
+        env["PATH"] = path.joinToString(":")
         env.putAll(envOverrides)
         return env
     }
 
-    private fun applyExecEnv(
-        pb: ProcessBuilder,
-        managed: Boolean = false,
-        extraEnv: Map<String, String> = emptyMap(),
-    ) {
-        pb.environment().putAll(effectiveEnv(managed))
-        pb.environment().putAll(extraEnv)
+    private fun redact(text: String): String = secrets.fold(text) { acc, secret -> acc.replace(secret, "***") }
+
+    private fun record(cwd: String, command: String, output: String, exitCode: Int) {
+        if (command.isBlank()) return
+        val entry = ShellLogEntry(
+            cwd = cwd,
+            command = redact(command.trim()),
+            output = output.take(LOG_CHARS),
+            exitCode = exitCode,
+            seq = sequence.incrementAndGet(),
+            sessionId = sessionTag,
+        )
+        _log.update { (it + entry).takeLast(LOG_ENTRIES) }
     }
 
-    fun setWorkingDir(dir: File) {
-        if (dir.isDirectory) currentDir = dir.canonicalFile
-    }
-
-    fun isCommandAvailable(command: String): Boolean {
-        val resolved = resolveProgram(command)
-        return resolved != command && File(resolved).exists()
-    }
-
-    fun exec(
-        argv: List<String>,
-        workingDir: File? = null,
-        extraEnv: Map<String, String> = emptyMap(),
-        timeoutSeconds: Long = 180L,
-    ): ShellResult {
-        if (argv.isEmpty()) return ShellResult(0, "")
-        val cmdName = argv[0]
-
-        busyBox?.let { bb ->
-            if (!bb.isInstalled && bb.isKnownApplet(cmdName)) {
-                kotlinx.coroutines.runBlocking { bb.ensureInstalled() }
-            }
-        }
-
-        val program = resolveProgram(cmdName)
-        val realArgs = if (busyBox?.isBusyboxApplet(cmdName) == true &&
-            program == busyBox!!.busyboxBinary.absolutePath
-        ) {
-            arrayOf(cmdName, *argv.drop(1).toTypedArray())
-        } else {
-            argv.drop(1).toTypedArray()
-        }
-
-        return try {
-            val managed = busyBox?.ownsManagedPath(program) == true
-            val process = ProcessBuilder(execArgv(program, realArgs))
-                .directory(workingDir ?: currentDir)
-                .also { pb -> applyExecEnv(pb, managed, extraEnv) }
-                .redirectErrorStream(true)
-                .start()
-            track(process)
-            val finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS)
-            if (!finished) {
-                process.destroyForcibly()
-                untrack(process)
-                record(argv.joinToString(" "), "Timed out after ${timeoutSeconds}s", 124)
-                return ShellResult(124, "Timed out after ${timeoutSeconds}s")
-            }
-            val out = process.inputStream.bufferedReader().readText()
-            val code = process.exitValue()
-            untrack(process)
-            record(argv.joinToString(" "), out, code)
-            ShellResult(code, out)
-        } catch (e: Exception) {
-            record(argv.joinToString(" "), "Error: ${e.message}", 1)
-            ShellResult(1, "Error: ${e.message}")
-        }
-    }
-
-    private fun execArgv(program: String, args: Array<String>): List<String> {
-        return listOf(execReady(program), *args)
-    }
-
-    private fun execReady(program: String): String {
-        val onSharedStorage = program.startsWith("/storage/") ||
-            program.startsWith("/sdcard/") || program.startsWith("/mnt/")
-        if (!onSharedStorage) return program
-        val src = File(program)
-        val fd = context?.filesDir ?: return program
-        if (!src.isFile) return program
-        return runCatching {
-            val cache = File(fd, ".execcache").apply { mkdirs() }
-            val dst = File(cache, "${src.name}-${src.lastModified()}-${src.length()}")
-            if (!dst.exists()) { src.copyTo(dst, overwrite = true); dst.setExecutable(true, false) }
-            dst.absolutePath
-        }.getOrDefault(program)
-    }
-
-    private fun scriptInterpreter(program: String): List<String>? {
-        val looksLikeScript = program.contains("/") ||
-            program.endsWith(".sh") || program.endsWith(".bash")
-        if (!looksLikeScript) return null
-        val f = File(program)
-        if (!f.isFile || !f.canRead()) return null
-
-        val firstLine = runCatching {
-            f.inputStream().use { ins ->
-                val buf = ByteArray(256)
-                val n = ins.read(buf)
-                if (n <= 0) "" else String(buf, 0, n, Charsets.UTF_8).substringBefore('\n').trim()
-            }
-        }.getOrDefault("")
-
-        var interpName: String
-        val interpArgs: List<String>
-        when {
-            firstLine.startsWith("#!") -> {
-                val toks = firstLine.removePrefix("#!").trim()
-                    .split(Regex("\\s+")).filter { it.isNotEmpty() }
-                if (toks.isEmpty()) return null
-                var name = File(toks[0]).name
-                var rest = toks.drop(1)
-                if (name == "env" && rest.isNotEmpty()) { name = rest.first(); rest = rest.drop(1) }
-                interpName = name; interpArgs = rest
-            }
-            program.endsWith(".sh") || program.endsWith(".bash") -> {
-                interpName = "sh"; interpArgs = emptyList()
-            }
-            else -> return null
-        }
-
-        var path = resolveProgram(interpName)
-        val runnable = File(path).exists() || busyBox?.isBusyboxApplet(interpName) == true
-        if (!runnable) { interpName = "sh"; path = resolveProgram("sh") }
-
-        return if (busyBox?.isBusyboxApplet(interpName) == true &&
-            path == busyBox?.busyboxBinary?.absolutePath) {
-            listOf(path, interpName) + interpArgs
-        } else {
-            listOf(path) + interpArgs
-        }
-    }
-
-    private fun shQuote(s: String): String = "'" + s.replace("'", "'\\''") + "'"
-
-    private fun systemLinker(): String? {
-        val is64 = android.os.Build.SUPPORTED_ABIS.firstOrNull()?.let {
-            it.contains("64")
-        } ?: true
-        val candidates = if (is64) {
-            listOf("/system/bin/linker64", "/system/bin/linker")
-        } else {
-            listOf("/system/bin/linker", "/system/bin/linker64")
-        }
-        return candidates.firstOrNull { File(it).exists() }
-    }
-
-    private fun formatLsEntry(f: File, longFmt: Boolean, classify: Boolean): String {
-        val suffix = when {
-            !classify -> ""
-            f.isDirectory -> "/"
-            f.canExecute() -> "*"
-            else -> ""
-        }
-        val name = f.name + suffix
-        if (!longFmt) return name
-        val type = if (f.isDirectory) "d" else "-"
-        val perm = buildString {
-            append(if (f.canRead()) "r" else "-")
-            append(if (f.canWrite()) "w" else "-")
-            append(if (f.canExecute()) "x" else "-")
-        }
-        val size = if (f.isDirectory) 0L else f.length()
-        return "$type$perm  ${size.toString().padStart(9)}  $name"
-    }
-
-    private fun resolveProgram(name: String): String {
-        if (name.contains("/")) return name
-
-        val candidates = mutableListOf<String>()
-        busyBox?.getBinPaths()?.forEach { path -> candidates.add("$path/$name") }
-        candidates.add("/system/bin/$name")
-        candidates.add("/system/xbin/$name")
-        candidates.add("/vendor/bin/$name")
-
-        for (c in candidates) {
-            if (File(c).exists()) return c
-        }
-
-        if (busyBox?.isBusyboxApplet(name) == true) {
-            return busyBox!!.busyboxBinary.absolutePath
-        }
-        return name
+    companion object {
+        const val EXIT_TIMEOUT = 124
+        const val EXIT_CANCELLED = 130
+        private const val POLL_MS = 60L
+        private const val READER_GRACE_MS = 1_000L
+        private const val LIVE_INTERVAL_NS = 100_000_000L
+        private const val LIVE_CHARS = 1_200
+        private const val LOG_CHARS = 8_000
+        private const val LOG_ENTRIES = 200
+        private val PACKAGE_COMMANDS = setOf("pkg", "apt", "apt-get")
+        private val SECRET_KEYS = listOf("GH_TOKEN", "GITHUB_TOKEN")
+        private val SETSID_PATHS = listOf("/system/bin/setsid", "/usr/bin/setsid")
     }
 }

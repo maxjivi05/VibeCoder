@@ -29,6 +29,12 @@ data class ChatMessageEntity(
 
     @ColumnInfo(name = "timestamp_ms")
     val timestampMs: Long = System.currentTimeMillis(),
+
+    @ColumnInfo(name = "sources", defaultValue = "")
+    val sources: String = "",
+
+    @ColumnInfo(name = "media_paths", defaultValue = "")
+    val mediaPaths: String = "",
 )
 
 @Entity(tableName = "tool_logs")
@@ -83,4 +89,7 @@ data class ContextSnapshotEntity(
 
     @ColumnInfo(name = "timestamp_ms")
     val timestampMs: Long = System.currentTimeMillis(),
+
+    @ColumnInfo(name = "covers_until_ms", defaultValue = "0")
+    val coversUntilMs: Long = 0,
 )

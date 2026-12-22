@@ -1,635 +1,357 @@
 package com.coding.assistant.ui.screens
 
 import android.net.Uri
-import android.os.Environment
-import android.provider.DocumentsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.*
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.coding.assistant.MainApplication
-import com.coding.assistant.ui.theme.*
+import com.coding.assistant.R
+import com.coding.assistant.ui.components.ConfirmDialog
+import com.coding.assistant.ui.components.GitHubTokenDialog
+import com.coding.assistant.ui.components.MessageBanner
+import com.coding.assistant.ui.components.ScreenHeader
+import com.coding.assistant.ui.components.SectionCard
+import com.coding.assistant.ui.components.TextPrompt
+import com.coding.assistant.ui.components.fileSize
+import com.coding.assistant.ui.theme.MatrixGreen
+import com.coding.assistant.ui.theme.NeuralSurface
+import com.coding.assistant.ui.theme.NeuralSurfaceVariant
+import com.coding.assistant.ui.theme.TerminalAmber
+import com.coding.assistant.ui.theme.TextPrimary
+import com.coding.assistant.ui.theme.TextSecondary
+import com.coding.assistant.ui.theme.TextTertiary
 import com.coding.assistant.workspace.FileEntry
+import com.coding.assistant.workspace.FileIndexer
+import com.coding.assistant.workspace.SavedWorkspace
+import com.coding.assistant.workspace.StoragePaths
 import com.coding.assistant.workspace.WorkspaceProject
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
-private fun treeUriToFilePath(uri: Uri): String? {
-    return try {
-        val docId = DocumentsContract.getTreeDocumentId(uri)
-        val parts = docId.split(":", limit = 2)
-        val volume = parts[0]
-        val rel = parts.getOrElse(1) { "" }
-        val base = if (volume.equals("primary", ignoreCase = true)) {
-            Environment.getExternalStorageDirectory().absolutePath
-        } else {
-            "/storage/$volume"
+@Composable
+fun WorkspaceScreen(app: MainApplication, onOpened: () -> Unit) {
+    val manager = app.workspaceManager
+    val state by manager.state.collectAsStateWithLifecycle()
+    val project = state.activeProject
+
+    Column(Modifier.fillMaxSize()) {
+        ScreenHeader(project?.rootPath?.substringAfterLast('/') ?: stringResource(R.string.tab_workspace)) {
+            if (project != null) {
+                IconButton(onClick = { app.scope.launch { manager.refresh() } }) {
+                    Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.refresh), tint = TextSecondary)
+                }
+                IconButton(onClick = manager::clearWorkspace) {
+                    Icon(Icons.Default.Close, contentDescription = stringResource(R.string.close_project), tint = TextSecondary)
+                }
+            }
         }
-        (if (rel.isBlank()) base else "$base/$rel").trimEnd('/')
-    } catch (_: Exception) {
-        null
+        AnimatedVisibility(visible = state.isIndexing) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text(state.progress.ifBlank { stringResource(R.string.indexing) }, style = MaterialTheme.typography.labelSmall, color = TextTertiary)
+            }
+        }
+        state.lastError?.let { MessageBanner(it, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
+        AnimatedContent(project?.rootPath, label = "project") { root ->
+            if (root != null && project != null) ProjectView(app, project) else ProjectList(app, state.isIndexing, onOpened)
+        }
+    }
+}
+
+@Composable
+private fun ProjectList(app: MainApplication, busy: Boolean, onOpened: () -> Unit) {
+    val manager = app.workspaceManager
+    val state by manager.state.collectAsStateWithLifecycle()
+    val hasToken by app.gitCredentialManager.hasToken.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    var baseDir by remember { mutableStateOf(manager.getBaseDir().path) }
+    var revision by remember { mutableStateOf(0) }
+    val projects by produceState(emptyList<SavedWorkspace>(), baseDir, revision, state) {
+        value = withContext(Dispatchers.IO) {
+            (manager.getSavedWorkspaces().filter { it.rootUri.isNotBlank() || File(it.rootPath).isDirectory } + manager.listRepos())
+                .distinctBy { it.rootPath }
+        }
+    }
+    var cloneInput by rememberSaveable { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var deleting by remember { mutableStateOf<SavedWorkspace?>(null) }
+    var creating by remember { mutableStateOf(false) }
+    var editingToken by remember { mutableStateOf(false) }
+    val unusable = stringResource(R.string.folder_unusable)
+
+    fun open(action: suspend () -> Result<*>) {
+        error = null
+        app.scope.launch { if (action().isSuccess) withContext(Dispatchers.Main) { onOpened() } }
+    }
+
+    val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+        if (uri != null) open { manager.openDocumentTree(uri) }
+    }
+    val base = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+        if (uri != null) {
+            val path = StoragePaths.fromTreeUri(uri)
+            val result = path?.let(manager::setBaseDir)
+            error = if (result == null) unusable else result.exceptionOrNull()?.message
+            baseDir = manager.getBaseDir().path
+        }
+    }
+
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { folder.launch(null) }, enabled = !busy, modifier = Modifier.weight(1f)) { Text(stringResource(R.string.open_folder)) }
+                OutlinedButton(onClick = { creating = true }, enabled = !busy, modifier = Modifier.weight(1f)) { Text(stringResource(R.string.new_project)) }
+            }
+        }
+        error?.let { item { MessageBanner(it, onDismiss = { error = null }) } }
+        item {
+            SectionCard(stringResource(R.string.clone_repository), Icons.Default.Code) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = cloneInput, onValueChange = { cloneInput = it }, singleLine = true, modifier = Modifier.weight(1f),
+                        placeholder = { Text(stringResource(R.string.clone_hint), color = TextTertiary) },
+                    )
+                    Button(
+                        onClick = {
+                            val url = cloneInput
+                            open { manager.cloneRepository(url).onSuccess { cloneInput = "" } }
+                        },
+                        enabled = cloneInput.isNotBlank() && !busy,
+                    ) { Text(stringResource(R.string.clone)) }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        stringResource(R.string.github_token) + ": " +
+                            stringResource(if (hasToken) R.string.connected else R.string.not_connected),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (hasToken) MatrixGreen else TextTertiary, modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = { editingToken = true }) { Text(stringResource(R.string.change)) }
+                }
+            }
+        }
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.projects_folder), style = MaterialTheme.typography.labelSmall, color = TextTertiary)
+                    Text(
+                        baseDir, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace,
+                        color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                TextButton(onClick = { base.launch(null) }) { Text(stringResource(R.string.change)) }
+            }
+        }
+        if (projects.isNotEmpty()) {
+            item { Text(stringResource(R.string.projects), style = MaterialTheme.typography.titleMedium, color = TextPrimary) }
+        }
+        items(projects, key = { it.rootPath }) { saved ->
+            ProjectRow(
+                saved, enabled = !busy, onOpen = { open { manager.reopen(saved) } },
+                onDelete = if (File(saved.rootPath).parent == baseDir) ({ deleting = saved }) else null,
+                modifier = Modifier.animateItem(),
+            )
+        }
+    }
+
+    if (editingToken) GitHubTokenDialog(app) { editingToken = false }
+    if (creating) {
+        TextPrompt(
+            title = stringResource(R.string.new_project), initial = "", confirm = stringResource(R.string.create),
+            label = stringResource(R.string.project_name),
+            onConfirm = { name -> open { manager.createProject(name).onFailure { error = it.message } } },
+            onDismiss = { creating = false },
+        )
+    }
+    deleting?.let { target ->
+        ConfirmDialog(
+            stringResource(R.string.delete_project_confirm, target.name), stringResource(R.string.delete),
+            onConfirm = {
+                scope.launch {
+                    manager.deleteRepo(File(target.rootPath)).onFailure { error = it.message }
+                    revision++
+                }
+            },
+            onDismiss = { deleting = null },
+        )
+    }
+}
+
+@Composable
+private fun ProjectRow(saved: SavedWorkspace, enabled: Boolean, onOpen: () -> Unit, onDelete: (() -> Unit)?, modifier: Modifier) {
+    Surface(onClick = onOpen, enabled = enabled, color = NeuralSurface, shape = RoundedCornerShape(8.dp), modifier = modifier.fillMaxWidth()) {
+        Row(
+            Modifier.heightIn(min = 56.dp).padding(start = 12.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            val git = saved.gitRemote.isNotBlank()
+            Icon(
+                if (git) Icons.Default.Code else Icons.Default.Folder, contentDescription = null,
+                tint = if (git) TerminalAmber else TextTertiary, modifier = Modifier.size(20.dp),
+            )
+            Column(Modifier.weight(1f)) {
+                Text(saved.name, style = MaterialTheme.typography.bodyMedium, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    saved.gitRemote.ifBlank { saved.rootPath }, style = MaterialTheme.typography.labelSmall, color = TextTertiary,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (onDelete != null) {
+                IconButton(onClick = onDelete) {
+                    Icon(
+                        Icons.Default.Delete, contentDescription = stringResource(R.string.delete_project),
+                        tint = TextTertiary, modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProjectView(app: MainApplication, project: WorkspaceProject) {
+    val expanded = remember(project.rootPath) { mutableStateMapOf<String, Unit>() }
+    val children = remember(project) {
+        project.files.groupBy { it.path.substringBeforeLast('/') }
+            .mapValues { (_, list) -> list.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() })) }
+    }
+    val visible = ArrayList<Pair<FileEntry, Int>>()
+    fun collect(parent: String, depth: Int) {
+        children[parent].orEmpty().forEach { entry ->
+            visible += entry to depth
+            if (entry.isDirectory && entry.path in expanded) collect(entry.path, depth + 1)
+        }
+    }
+    collect(project.rootPath, 0)
+    var viewing by remember { mutableStateOf<FileEntry?>(null) }
+
+    Column(Modifier.fillMaxSize()) {
+        val languages = project.languageBreakdown.entries.sortedByDescending { it.value }.take(3)
+            .joinToString(", ") { FileIndexer.languageName(it.key) }
+        val summary = listOf(
+            pluralStringResource(R.plurals.file_count, project.fileCount, project.fileCount), fileSize(project.totalSizeBytes), languages,
+        ).filter { it.isNotBlank() }.joinToString(" · ")
+        Text(summary, style = MaterialTheme.typography.bodySmall, color = TextSecondary, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 8.dp)) {
+            items(visible, key = { it.first.path }) { (entry, depth) ->
+                val open = entry.path in expanded
+                FileRow(entry, depth, open, Modifier.animateItem()) {
+                    when {
+                        !entry.isDirectory -> viewing = entry
+                        open -> expanded.remove(entry.path)
+                        else -> expanded[entry.path] = Unit
+                    }
+                }
+            }
+        }
+    }
+    viewing?.let { FileSheet(app, it) { viewing = null } }
+}
+
+@Composable
+private fun FileRow(entry: FileEntry, depth: Int, open: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    Row(
+        modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 40.dp)
+            .padding(start = (16 + depth.coerceAtMost(8) * 14).dp, end = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(
+            when {
+                !entry.isDirectory -> Icons.AutoMirrored.Filled.InsertDriveFile
+                open -> Icons.Default.FolderOpen
+                else -> Icons.Default.Folder
+            },
+            contentDescription = null, tint = if (entry.isDirectory) TerminalAmber else TextTertiary, modifier = Modifier.size(18.dp),
+        )
+        Text(
+            entry.name, style = MaterialTheme.typography.bodySmall, color = TextPrimary, modifier = Modifier.weight(1f),
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
+        if (!entry.isDirectory) Text(fileSize(entry.sizeBytes), style = MaterialTheme.typography.labelSmall, color = TextTertiary)
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun WorkspaceScreen(
-    modifier: Modifier = Modifier,
-) {
-    val context = LocalContext.current
-    val app = context.applicationContext as MainApplication
-    val workspaceManager = app.workspaceManager
-    val scope = rememberCoroutineScope()
-    val workspaceState by workspaceManager.state.collectAsState()
-
-    val folderPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocumentTree(),
-    ) { uri: Uri? ->
-        if (uri != null) {
-            scope.launch {
-                workspaceManager.addDocumentTree(uri)
-            }
-        }
-    }
-
-    val filePickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenMultipleDocuments(),
-    ) { uris: List<Uri> ->
-    }
-
-    var baseDir by remember { mutableStateOf(workspaceManager.getBaseDir().absolutePath) }
-    var repos by remember { mutableStateOf(workspaceManager.listRepos()) }
-    var workdirError by remember { mutableStateOf<String?>(null) }
-    var repoToDelete by remember { mutableStateOf<com.coding.assistant.workspace.SavedWorkspace?>(null) }
-
-    LaunchedEffect(workspaceState.activeProject) {
-        repos = workspaceManager.listRepos()
-    }
-
-    val workdirPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocumentTree(),
-    ) { uri: Uri? ->
-        if (uri != null) {
-            val path = treeUriToFilePath(uri)
-            if (path == null) {
-                workdirError = "Couldn't resolve that folder to a usable path. Try a folder on internal storage."
-            } else {
-                val res = workspaceManager.setBaseDir(path)
-                if (res.isSuccess) {
-                    baseDir = res.getOrThrow().absolutePath
-                    repos = workspaceManager.listRepos()
-                    workdirError = null
-                } else {
-                    workdirError = res.exceptionOrNull()?.message ?: "Invalid folder"
-                }
-            }
-        }
-    }
-
-    Scaffold(
-        modifier = modifier,
-        topBar = {
-            CenterAlignedTopAppBar(
-                title = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Folder,
-                            contentDescription = null,
-                            tint = MatrixGreen,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Text(
-                            text = "Workspace",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = TextPrimary,
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
-                    containerColor = NeuralBackground,
-                ),
-                actions = {
-                    if (workspaceState.activeProject != null) {
-                        IconButton(onClick = { workspaceManager.clearWorkspace() }) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Close workspace",
-                                tint = TextSecondary,
-                            )
-                        }
-                    }
-                },
-            )
-            HorizontalDivider(color = GridLine, thickness = 0.5.dp)
-        },
-    ) { padding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-        ) {
-            val project = workspaceState.activeProject
-
-            if (project == null) {
-                var showGitTokenDialog by remember { mutableStateOf(false) }
-
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 32.dp, end = 32.dp, top = 32.dp, bottom = 96.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    item {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.FolderOpen,
-                                contentDescription = null,
-                                tint = TextTertiary,
-                                modifier = Modifier.size(48.dp),
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            Text(
-                                text = "No Workspace Open",
-                                style = MaterialTheme.typography.headlineMedium,
-                                color = TextPrimary,
-                            )
-                            Spacer(Modifier.height(16.dp))
-                        }
-                    }
-
-                    item {
-                        Surface(
-                            color = NeuralSurface,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Icon(Icons.Default.Workspaces, contentDescription = null, tint = ElectricBlue, modifier = Modifier.size(18.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("Working Directory", style = MaterialTheme.typography.titleSmall, color = TextSecondary)
-                                    Text(
-                                        baseDir,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = TextTertiary,
-                                        fontFamily = FontFamily.Monospace,
-                                    )
-                                    Text(
-                                        "Cloned repos are organized as subfolders here.",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = TextTertiary,
-                                    )
-                                    if (workdirError != null) {
-                                        Text(workdirError!!, style = MaterialTheme.typography.labelSmall, color = PulsingRed)
-                                    }
-                                }
-                                TextButton(onClick = { workdirPickerLauncher.launch(null) }) {
-                                    Text("Change", style = MaterialTheme.typography.labelSmall, color = ElectricBlue)
-                                }
-                            }
-                        }
-                    }
-
-                    if (repos.isNotEmpty()) {
-                        item {
-                            Surface(
-                                color = NeuralSurface,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Column(modifier = Modifier.padding(12.dp)) {
-                                    Text("Repositories (${repos.size})", style = MaterialTheme.typography.titleSmall, color = TextSecondary)
-                                    Spacer(Modifier.height(8.dp))
-                                    for (ws in repos.take(20)) {
-                                        val isGit = ws.gitRemote.isNotBlank()
-                                        Surface(
-                                            color = NeuralSurfaceVariant,
-                                            shape = RoundedCornerShape(8.dp),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(vertical = 2.dp),
-                                            onClick = {
-                                                scope.launch {
-                                                    val dir = File(ws.rootPath)
-                                                    if (dir.exists()) workspaceManager.openRepo(dir)
-                                                }
-                                            },
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(10.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            ) {
-                                                Icon(
-                                                    if (isGit) Icons.Default.Code else Icons.Default.Folder,
-                                                    contentDescription = null,
-                                                    tint = if (isGit) TerminalAmber else TextTertiary,
-                                                    modifier = Modifier.size(16.dp),
-                                                )
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(ws.name, style = MaterialTheme.typography.bodySmall, color = TextPrimary)
-                                                    if (isGit) Text(ws.gitRemote, style = MaterialTheme.typography.labelSmall, color = TextTertiary)
-                                                }
-                                                IconButton(
-                                                    onClick = { repoToDelete = ws },
-                                                    modifier = Modifier.size(28.dp),
-                                                ) {
-                                                    Icon(
-                                                        Icons.Default.DeleteOutline,
-                                                        contentDescription = "Delete repository",
-                                                        tint = PulsingRed,
-                                                        modifier = Modifier.size(16.dp),
-                                                    )
-                                                }
-                                                Icon(Icons.Default.ChevronRight, contentDescription = "Open", tint = TextTertiary, modifier = Modifier.size(16.dp))
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    item {
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            FilledTonalButton(
-                                onClick = { folderPickerLauncher.launch(null) },
-                                colors = ButtonDefaults.filledTonalButtonColors(
-                                    containerColor = MatrixGreen.copy(alpha = 0.15f),
-                                    contentColor = MatrixGreen,
-                                ),
-                            ) {
-                                Icon(Icons.Default.FolderOpen, contentDescription = null)
-                                Spacer(Modifier.width(6.dp))
-                                Text("Open Folder")
-                            }
-                            OutlinedButton(
-                                onClick = { filePickerLauncher.launch(arrayOf("*/*")) },
-                            ) {
-                                Icon(Icons.Default.NoteAdd, contentDescription = null)
-                                Spacer(Modifier.width(6.dp))
-                                Text("Select Files")
-                            }
-                        }
-                    }
-
-                    item {
-                        HorizontalDivider(color = GridLine, thickness = 0.5.dp, modifier = Modifier.widthIn(max = 300.dp))
-                    }
-
-                    item {
-                        var gitUrl by remember { mutableStateOf("") }
-                        var cloning by remember { mutableStateOf(false) }
-                        var cloneError by remember { mutableStateOf<String?>(null) }
-
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            val hasToken by app.gitCredentialManager.hasToken.collectAsState()
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                modifier = Modifier.padding(bottom = 4.dp),
-                            ) {
-                                Icon(
-                                    Icons.Default.Lock,
-                                    contentDescription = null,
-                                    tint = if (hasToken) MatrixGreen else TextTertiary,
-                                    modifier = Modifier.size(12.dp),
-                                )
-                                Text(
-                                    if (hasToken) "GitHub connected" else "No GitHub token",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (hasToken) MatrixGreen else TextTertiary,
-                                )
-                                TextButton(
-                                    onClick = { showGitTokenDialog = true },
-                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
-                                ) {
-                                    Text(
-                                        if (hasToken) "Change" else "Setup",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = ElectricBlue,
-                                    )
-                                }
-                            }
-
-                            OutlinedTextField(
-                                value = gitUrl,
-                                onValueChange = { gitUrl = it; cloneError = null },
-                                placeholder = { Text("https://github.com/user/repo.git") },
-                                label = { Text("Clone from GitHub") },
-                                singleLine = true,
-                                enabled = !cloning,
-                                modifier = Modifier.widthIn(max = 360.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = MatrixGreen.copy(alpha = 0.5f),
-                                    cursorColor = MatrixGreen,
-                                    unfocusedTextColor = TextPrimary,
-                                    focusedTextColor = TextPrimary,
-                                ),
-                                trailingIcon = {
-                                    if (cloning) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(20.dp),
-                                            strokeWidth = 2.dp,
-                                            color = MatrixGreen,
-                                        )
-                                    } else {
-                                        IconButton(
-                                            onClick = {
-                                                val url = gitUrl.trim()
-                                                if (url.isBlank()) return@IconButton
-                                                cloning = true; cloneError = null
-                                                scope.launch {
-                                                    try {
-                                                        val result = workspaceManager.cloneGitHubRepo(url)
-                                                        if (result.isSuccess) gitUrl = ""
-                                                        else cloneError = result.exceptionOrNull()?.message
-                                                    } catch (e: Exception) {
-                                                        cloneError = e.message ?: "Clone failed"
-                                                    } finally { cloning = false }
-                                                }
-                                            },
-                                        ) {
-                                            Icon(Icons.Default.Download, contentDescription = "Clone", tint = if (gitUrl.isNotBlank()) MatrixGreen else TextTertiary)
-                                        }
-                                    }
-                                },
-                            )
-                            if (cloneError != null) {
-                                Text(cloneError!!, style = MaterialTheme.typography.bodySmall, color = PulsingRed)
-                            }
-                        }
-                    }
-                }
-
-                if (showGitTokenDialog) {
-                    var tokenInput by remember { mutableStateOf(app.gitCredentialManager.getGitHubToken() ?: "") }
-                    AlertDialog(
-                        onDismissRequest = { showGitTokenDialog = false },
-                        containerColor = NeuralSurface,
-                        titleContentColor = TextPrimary,
-                        textContentColor = TextSecondary,
-                        title = { Text("GitHub Token") },
-                        text = {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(
-                                    "Enter a GitHub Personal Access Token (classic) with repo scope. " +
-                                    "This token is stored encrypted on-device and used for git operations.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                                OutlinedTextField(
-                                    value = tokenInput,
-                                    onValueChange = { tokenInput = it },
-                                    label = { Text("GitHub PAT") },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth(),
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedBorderColor = MatrixGreen.copy(alpha = 0.5f),
-                                        cursorColor = MatrixGreen,
-                                    ),
-                                )
-                            }
-                        },
-                        confirmButton = {
-                            TextButton(
-                                onClick = {
-                                    app.gitCredentialManager.setGitHubToken(tokenInput)
-                                    app.refreshGitEnv()
-                                    showGitTokenDialog = false
-                                },
-                            ) { Text("Save", color = MatrixGreen) }
-                        },
-                        dismissButton = {
-                            TextButton(onClick = { showGitTokenDialog = false }) { Text("Cancel") }
-                        },
-                    )
-                }
-
-                repoToDelete?.let { target ->
-                    AlertDialog(
-                        onDismissRequest = { repoToDelete = null },
-                        containerColor = NeuralSurface,
-                        titleContentColor = TextPrimary,
-                        textContentColor = TextSecondary,
-                        title = { Text("Delete repository?") },
-                        text = {
-                            Text(
-                                "This permanently deletes the folder \"${target.name}\" and all its " +
-                                "contents from the working directory. This cannot be undone.",
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        },
-                        confirmButton = {
-                            TextButton(
-                                onClick = {
-                                    val dir = File(target.rootPath)
-                                    repoToDelete = null
-                                    scope.launch {
-                                        val res = workspaceManager.deleteRepo(dir)
-                                        repos = workspaceManager.listRepos()
-                                        if (res.isFailure) {
-                                            workdirError = res.exceptionOrNull()?.message ?: "Delete failed"
-                                        }
-                                    }
-                                },
-                            ) { Text("Delete", color = PulsingRed) }
-                        },
-                        dismissButton = {
-                            TextButton(onClick = { repoToDelete = null }) { Text("Cancel") }
-                        },
-                    )
-                }
-            } else {
-                WorkspaceProjectView(
-                    project = project,
-                    isIndexing = workspaceState.isIndexing,
-                )
-            }
-
-            if (project != null) {
-                FloatingActionButton(
-                    onClick = { folderPickerLauncher.launch(null) },
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(16.dp),
-                    containerColor = MatrixGreen,
-                    contentColor = NeuralBackground,
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Add,
-                        contentDescription = "Open another folder",
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun WorkspaceProjectView(
-    project: WorkspaceProject,
-    isIndexing: Boolean,
-) {
-    if (isIndexing) {
-        Box(
-            modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.Center,
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                CircularProgressIndicator(
-                    color = MatrixGreen,
-                    modifier = Modifier.size(48.dp),
-                )
-                Spacer(Modifier.height(16.dp))
-                Text(
-                    text = "Indexing workspace...",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TextSecondary,
-                )
-            }
-        }
-    } else {
-        Column(modifier = Modifier.fillMaxSize()) {
-            Surface(
-                color = NeuralSurface,
-                tonalElevation = 2.dp,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Folder,
-                            contentDescription = null,
-                            tint = MatrixGreen,
-                            modifier = Modifier.size(24.dp),
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = project.rootPath.substringAfterLast("/"),
-                                style = MaterialTheme.typography.titleMedium,
-                                color = TextPrimary,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                text = project.rootPath,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextTertiary,
-                                fontFamily = FontFamily.Monospace,
-                            )
-                        }
-                    }
-
-                    Spacer(Modifier.height(12.dp))
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-                        StatChip("${project.fileCount} files", MatrixGreen)
-                        StatChip("${project.totalSizeBytes / 1024} KB", ElectricBlue)
-                        if (project.languageBreakdown.isNotEmpty()) {
-                            val topLang = project.languageBreakdown
-                                .maxByOrNull { it.value }
-                            if (topLang != null) {
-                                StatChip(".${topLang.key}", TerminalAmber)
-                            }
-                        }
-                    }
-                }
-            }
-
-            HorizontalDivider(color = GridLine, thickness = 0.5.dp)
-
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(vertical = 4.dp),
-            ) {
-                val sortedFiles = project.files
-                    .filter { it.isDirectory || it.extension in setOf(
-                        "kt", "kts", "java", "xml", "py", "js", "ts",
-                        "cpp", "c", "h", "hpp", "go", "rs", "json", "md",
-                    ) }
-
-                itemsIndexed(sortedFiles.take(500)) { _, entry ->
-                    FileRow(entry, project.rootPath)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun FileRow(entry: FileEntry, rootPath: String) {
-    val relativePath = entry.path.removePrefix(rootPath)
-    val indent = relativePath.count { it == '/' }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(
-                start = (8 + indent * 12).dp,
-                end = 8.dp,
-                top = 2.dp,
-                bottom = 2.dp,
-            ),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Icon(
-            imageVector = if (entry.isDirectory) Icons.Default.Folder
-                          else Icons.Default.InsertDriveFile,
-            contentDescription = null,
-            tint = if (entry.isDirectory) TerminalAmber else TextTertiary,
-            modifier = Modifier.size(16.dp),
-        )
-        Text(
-            text = entry.name,
-            style = MaterialTheme.typography.bodySmall,
-            color = if (entry.isDirectory) TerminalAmber else TextPrimary,
-            fontFamily = FontFamily.Monospace,
-        )
-        if (!entry.isDirectory && entry.sizeBytes > 0) {
-            Spacer(Modifier.weight(1f))
-            Text(
-                text = "${entry.sizeBytes} B",
-                style = MaterialTheme.typography.labelSmall,
-                color = TextTertiary,
+private fun FileSheet(app: MainApplication, entry: FileEntry, onDismiss: () -> Unit) {
+    val note = stringResource(R.string.file_truncated)
+    val text by produceState("", entry.path) {
+        value = withContext(Dispatchers.IO) {
+            app.agent.workspace.files.readTextLimited(entry.path, MAX_VIEW_BYTES).fold(
+                { if (it.truncated) "${it.text}\n\n$note" else it.text },
+                { it.message.orEmpty() },
             )
         }
     }
-}
-
-@Composable
-private fun StatChip(text: String, color: androidx.compose.ui.graphics.Color) {
-    Surface(
-        shape = RoundedCornerShape(6.dp),
-        color = color.copy(alpha = 0.15f),
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            color = color,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-        )
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = NeuralSurfaceVariant) {
+        Column(Modifier.padding(horizontal = 16.dp)) {
+            Text(entry.name, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+            SelectionContainer(Modifier.padding(vertical = 8.dp).verticalScroll(rememberScrollState())) {
+                Text(text, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = TextPrimary)
+            }
+        }
     }
 }
+
+private const val MAX_VIEW_BYTES = 60_000

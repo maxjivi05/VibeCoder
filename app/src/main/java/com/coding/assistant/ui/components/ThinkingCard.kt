@@ -1,164 +1,92 @@
 package com.coding.assistant.ui.components
 
-import androidx.compose.animation.*
-import androidx.compose.animation.core.*
-import androidx.compose.foundation.background
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.coding.assistant.ui.theme.*
+import com.coding.assistant.R
+import com.coding.assistant.ui.theme.NeuralSurface
+import com.coding.assistant.ui.theme.TerminalAmber
+import com.coding.assistant.ui.theme.TextSecondary
+import com.coding.assistant.ui.theme.TextTertiary
 
 @Composable
-fun ThinkingCard(
-    isThinking: Boolean,
-    currentTool: String?,
-    thinkingText: String = "",
-    modifier: Modifier = Modifier,
-) {
-    var expanded by remember { mutableStateOf(false) }
-
+fun ThinkingCard(busy: Boolean, activity: String?, details: String, modifier: Modifier = Modifier) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
     AnimatedVisibility(
-        visible = isThinking,
+        visible = busy,
         enter = expandVertically() + fadeIn(),
         exit = shrinkVertically() + fadeOut(),
         modifier = modifier,
     ) {
-        ElevatedCard(
+        Surface(
             onClick = { expanded = !expanded },
-            modifier = Modifier.fillMaxWidth(),
+            color = NeuralSurface,
             shape = RoundedCornerShape(12.dp),
-            colors = CardDefaults.elevatedCardColors(
-                containerColor = NeuralSurface,
-            ),
-            elevation = CardDefaults.elevatedCardElevation(
-                defaultElevation = 4.dp,
-            ),
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            Column(
-                modifier = Modifier.padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    ShimmeringDot()
-
+            Column(Modifier.padding(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PulsingDot(TerminalAmber)
                     Text(
-                        text = "Model Thinking",
-                        style = MaterialTheme.typography.titleSmall,
+                        activity ?: stringResource(R.string.thinking),
+                        style = MaterialTheme.typography.bodySmall,
                         color = TerminalAmber,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
-
-                    if (currentTool != null) {
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = "• running $currentTool",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = ElectricBlue,
-                        )
-                    }
-
-                    Spacer(Modifier.weight(1f))
-
-                    Text(
-                        text = if (expanded) "▲" else "▼",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = TextTertiary,
+                    val rotation by animateFloatAsState(if (expanded) 180f else 0f, label = "arrow")
+                    Icon(
+                        Icons.Default.ExpandMore,
+                        contentDescription = stringResource(if (expanded) R.string.collapse else R.string.expand),
+                        tint = TextTertiary,
+                        modifier = Modifier.size(18.dp).graphicsLayer { rotationZ = rotation },
                     )
                 }
-
-                AnimatedVisibility(visible = expanded) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        HorizontalDivider(color = CardBorder, thickness = 0.5.dp)
-                        if (thinkingText.isBlank()) {
-                            Text(
-                                text = "Working…",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextTertiary,
-                                fontStyle = FontStyle.Italic,
-                            )
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(max = 300.dp)
-                                    .verticalScroll(rememberScrollState()),
-                            ) {
-                                Text(
-                                    text = thinkingText,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = TextSecondary,
-                                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                                )
-                            }
-                        }
-                    }
+                AnimatedVisibility(visible = expanded && details.isNotBlank()) {
+                    val scroll = rememberScrollState()
+                    LaunchedEffect(scroll.maxValue) { scroll.scrollTo(scroll.maxValue) }
+                    Text(
+                        details,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.padding(top = 8.dp).heightIn(max = 260.dp).verticalScroll(scroll),
+                    )
                 }
             }
         }
     }
-}
-
-@Composable
-private fun ShimmeringDot() {
-    val infiniteTransition = rememberInfiniteTransition(label = "dotPulse")
-    val alpha by infiniteTransition.animateFloat(
-        initialValue = 0.3f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(800, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "dotAlpha",
-    )
-
-    Box(
-        modifier = Modifier
-            .size(8.dp)
-            .clip(RoundedCornerShape(4.dp))
-            .background(MatrixGreen.copy(alpha = alpha)),
-    )
-}
-
-@Composable
-private fun ShimmerLine(widthFraction: Float) {
-    val infiniteTransition = rememberInfiniteTransition(label = "shimmer")
-    val shimmer by infiniteTransition.animateFloat(
-        initialValue = 0.3f,
-        targetValue = 0.8f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1200, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "shimmerAlpha",
-    )
-
-    Box(
-        modifier = Modifier
-            .fillMaxWidth(widthFraction)
-            .height(8.dp)
-            .clip(RoundedCornerShape(4.dp))
-            .background(
-                brush = Brush.linearGradient(
-                    colors = listOf(
-                        NeuralSurfaceVariant.copy(alpha = shimmer),
-                        NeuralSurfaceVariant.copy(alpha = shimmer * 0.5f),
-                    ),
-                    start = Offset.Zero,
-                    end = Offset.Infinite,
-                ),
-            ),
-    )
 }

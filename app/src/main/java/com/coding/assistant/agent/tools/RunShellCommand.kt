@@ -1,102 +1,59 @@
 package com.coding.assistant.agent.tools
 
 import com.coding.assistant.agent.AgentTool
+import com.coding.assistant.agent.ApprovalRequest
+import com.coding.assistant.agent.RiskPolicy
+import com.coding.assistant.agent.ToolArgs
+import com.coding.assistant.agent.ToolProperty
 import com.coding.assistant.agent.ToolResult
 import com.coding.assistant.agent.ToolSchema
-import com.coding.assistant.agent.ToolProperty
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import com.coding.assistant.agent.ToolWorkspace
+import com.coding.assistant.agent.flag
+import com.coding.assistant.agent.int
+import com.coding.assistant.agent.word
 
-class RunShellCommand : AgentTool {
-    var shell: SimpleShell? = null
-
-    override val name: String = "run_shell_command"
-    override val description: String =
-        "Execute a shell command using the app's built-in shell (no /system/bin/sh dependency). " +
-        "Supports pipes, redirects, and built-in commands (cd, pwd, ls, mkdir, rm, cp, mv, cat, " +
-        "echo, grep, find, head, sort, wc, touch, chmod, which, env). " +
-        "A full package manager ('pkg', also 'apt'/'apt-get') installs REAL compiled tools from " +
-        "the Termux repo: python (+pip), nodejs (+npm), ruby, golang, rust, git, curl, wget, and " +
-        "hundreds more; plus a bundled BusyBox for ~300 core applets. Just `pkg install <tool>` " +
-        "then use it. " +
-        "TO COMPILE AND RUN C: use TCC — `pkg install tcc`, then `tcc -run file.c` compiles AND " +
-        "runs the program in one step (in-memory). The app auto-adds the include/runtime paths, so " +
-        "you don't pass any -I/-L flags. (Note: clang/gcc are NOT usable here — Android blocks their " +
-        "compile/link subprocesses; use tcc for C.) " +
-        "Interpreted languages run directly: `python3 file.py`, `node file.js`. " +
-        "External programs also resolve from /system/bin, /system/xbin, /vendor/bin. " +
-        "Use this to install tools, compile/run C with tcc, run python/node scripts, git, etc."
-    override val schema: ToolSchema = ToolSchema(
+class RunShellCommand(
+    private val shell: SimpleShell,
+    private val workspace: ToolWorkspace,
+) : AgentTool {
+    override val name = "run_shell_command"
+    override val description =
+        "Run a shell command in the project folder. 'pkg install <name>' adds tools such as python, " +
+            "nodejs or git. To build and run C use 'pkg install tcc' then 'tcc -run file.c' " +
+            "(gcc and clang do not work here)."
+    override val schema = ToolSchema(
         name = name,
         description = description,
         parameters = mapOf(
-            "command" to ToolProperty(type = "string", description = "Shell command to execute"),
-            "timeoutSeconds" to ToolProperty(type = "integer", description = "Timeout in seconds (optional, defaults to 30)"),
-            "useRoot" to ToolProperty(type = "boolean", description = "Run as root via su if available (optional, defaults to false)"),
+            "command" to ToolProperty("string", "The command"),
+            "timeoutSeconds" to ToolProperty("integer", "Default 60, at most 900"),
+            "useRoot" to ToolProperty("boolean", "Run as root on a rooted device"),
         ),
         required = listOf("command"),
     )
 
-    override suspend fun execute(args: Map<String, Any>): ToolResult = withContext(Dispatchers.IO) {
-        try {
-            val command = args["command"]?.toString()?.trim()
-                ?: return@withContext ToolResult.Error("Missing required arg: command")
-            val timeoutSeconds = (args["timeoutSeconds"] as? Number)?.toLong() ?: 30L
-            val useRoot = args["useRoot"] as? Boolean ?: false
+    override fun timeoutFor(args: ToolArgs): Long = seconds(args) + GRACE_SECONDS
 
-            val sh = shell
-            if (sh == null) {
-                return@withContext ToolResult.Error(
-                    "Shell not initialized. The app context is not available yet."
-                )
-            }
+    private fun seconds(args: ToolArgs): Long {
+        val installs = args.word("command")?.contains(Regex("""\b(?:pkg|apt|apt-get|npm|pip3?|cargo)\s+(?:install|i|add|build)\b""")) == true
+        return (args.int("timeoutSeconds")?.toLong() ?: if (installs) 600L else 60L).coerceIn(1L, 900L)
+    }
 
-            val workingDir = sh.getWorkingDir()
+    override suspend fun review(args: ToolArgs): ApprovalRequest? {
+        val command = args.word("command") ?: return null
+        val risky = workspace.sandboxed || args.flag("useRoot") || RiskPolicy.needsApproval(command)
+        return if (risky) ApprovalRequest(ApprovalRequest.Kind.COMMAND, command) else null
+    }
 
-            val rootProc = if (useRoot) runCatching {
-                ProcessBuilder("su", "-c", command).redirectErrorStream(true).start()
-            }.getOrNull() else null
+    override suspend fun execute(args: ToolArgs): ToolResult {
+        val command = args.word("command") ?: return ToolResult.Error("Missing required arg: command")
+        val result = shell.execute(command, seconds(args), args.flag("useRoot"))
+        val output = result.output.trimEnd()
+        return if (result.exitCode == 0) ToolResult.Success(output.ifEmpty { "(finished with no output)" })
+        else ToolResult.Error("exit code ${result.exitCode}\n$output".trimEnd())
+    }
 
-            if (useRoot && rootProc != null) {
-                val proc = rootProc
-                val finished = proc.waitFor(timeoutSeconds, java.util.concurrent.TimeUnit.SECONDS)
-                if (!finished) {
-                    proc.destroyForcibly()
-                    return@withContext ToolResult.Error("Command timed out after ${timeoutSeconds}s:\n$command")
-                }
-                val output = proc.inputStream.bufferedReader().readText()
-                val exitCode = proc.exitValue()
-                val result = buildString {
-                    appendLine("Exit code: $exitCode")
-                    appendLine("Working dir: $workingDir")
-                    if (output.isNotBlank()) {
-                        appendLine("Output:")
-                        appendLine(output.take(10000))
-                        if (output.length > 10000) appendLine("... (truncated)")
-                    }
-                }
-                return@withContext if (exitCode == 0) ToolResult.Success(result) else ToolResult.Error(result)
-            }
-
-            val result = sh.execute(command, timeoutSeconds)
-
-            val response = buildString {
-                appendLine("Exit code: ${result.exitCode}")
-                appendLine("Working dir: $workingDir")
-                if (result.output.isNotBlank()) {
-                    appendLine("Output:")
-                    appendLine(result.output.take(10000))
-                    if (result.output.length > 10000) appendLine("... (truncated)")
-                }
-            }
-
-            if (result.exitCode == 0) {
-                ToolResult.Success(response)
-            } else {
-                ToolResult.Error(response)
-            }
-        } catch (e: Exception) {
-            ToolResult.Error("Shell command failed: ${e.message}")
-        }
+    private companion object {
+        const val GRACE_SECONDS = 15L
     }
 }

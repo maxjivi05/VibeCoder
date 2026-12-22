@@ -1,7 +1,11 @@
 package com.coding.assistant.ui.components
 
-import androidx.compose.animation.core.*
-import androidx.compose.foundation.layout.*
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -9,76 +13,44 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import com.coding.assistant.ui.theme.*
+import com.coding.assistant.R
+import com.coding.assistant.ui.theme.ContextAmber
+import com.coding.assistant.ui.theme.ContextGreen
+import com.coding.assistant.ui.theme.ContextRed
+import com.coding.assistant.ui.theme.ElectricBlue
+import com.coding.assistant.ui.theme.NeuralSurfaceVariant
+import com.coding.assistant.ui.theme.TextTertiary
 
 @Composable
-fun ContextProgressMeter(
-    utilization: Float,
-    isCompressing: Boolean = false,
-    contextWindow: Int = 4096,
-    decodeTps: Float = 0f,
-    modifier: Modifier = Modifier,
-) {
-    val windowLabel = if (contextWindow >= 1000) "${(contextWindow + 500) / 1000}K" else "$contextWindow"
-    val progressColor = when {
-        isCompressing -> PulsingRed
-        utilization < 0.60f -> ContextGreen
-        utilization < 0.85f -> ContextAmber
-        else -> ContextRed
-    }
-
-    val infiniteTransition = rememberInfiniteTransition(label = "compressPulse")
-    val pulseAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.4f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(600, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "pulseAlpha",
+fun ContextProgressMeter(utilization: Float, isCompressing: Boolean, contextWindow: Int, modifier: Modifier = Modifier) {
+    val fraction by animateFloatAsState(utilization.coerceIn(0f, 1f), label = "context")
+    val color by animateColorAsState(
+        when {
+            isCompressing -> ElectricBlue
+            utilization < 0.6f -> ContextGreen
+            utilization < 0.85f -> ContextAmber
+            else -> ContextRed
+        },
+        label = "contextColor",
     )
-
-    val displayColor = if (isCompressing) {
-        progressColor.copy(alpha = pulseAlpha)
-    } else {
-        progressColor
-    }
-
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = if (decodeTps > 0.1f) "Context · %.1f tok/s".format(decodeTps) else "Context",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(
-                text = if (isCompressing) "COMPRESSING..."
-                       else "${(utilization * 100).toInt()}% of $windowLabel",
-                style = MaterialTheme.typography.labelSmall,
-                color = displayColor,
+    val bar = Modifier.height(3.dp)
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        if (isCompressing) {
+            LinearProgressIndicator(color = color, trackColor = NeuralSurfaceVariant, modifier = bar.weight(1f))
+        } else {
+            LinearProgressIndicator(
+                progress = { fraction }, color = color, trackColor = NeuralSurfaceVariant,
+                gapSize = 0.dp, drawStopIndicator = {}, modifier = bar.weight(1f),
             )
         }
-
-        LinearProgressIndicator(
-            progress = { utilization.coerceIn(0f, 1f) },
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(4.dp)
-                .clip(MaterialTheme.shapes.extraSmall),
-            color = displayColor,
-            trackColor = NeuralSurfaceVariant,
-            strokeCap = StrokeCap.Round,
+        Text(
+            if (isCompressing) stringResource(R.string.compressing)
+            else stringResource(R.string.context_usage, (utilization * 100).toInt(), shortTokens(contextWindow)),
+            style = MaterialTheme.typography.labelSmall,
+            color = TextTertiary,
+            modifier = Modifier.padding(start = 8.dp),
         )
     }
 }

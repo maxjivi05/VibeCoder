@@ -8,7 +8,7 @@ plugins {
 
 android {
     namespace = "com.coding.assistant"
-    compileSdk = 35
+    compileSdk = 36
     ndkVersion = "27.3.13750724"
 
     defaultConfig {
@@ -57,6 +57,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     lint {
@@ -98,8 +99,6 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.0")
 
-    implementation("androidx.navigation:navigation-compose:2.9.0")
-
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
 
@@ -113,8 +112,6 @@ dependencies {
 
     implementation("org.eclipse.jgit:org.eclipse.jgit:6.7.0.202309050840-r")
     runtimeOnly("org.slf4j:slf4j-nop:2.0.9")
-
-    implementation("androidx.media:media:1.7.0")
 
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
 

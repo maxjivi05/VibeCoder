@@ -1,210 +1,82 @@
 package com.coding.assistant.ui.screens
 
-import android.content.Intent
-import android.os.Build
-import android.os.Environment
-import android.provider.Settings
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.*
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.coding.assistant.MainApplication
-import com.coding.assistant.permissions.PermissionTier
-import com.coding.assistant.ui.theme.*
+import com.coding.assistant.R
+import com.coding.assistant.ui.components.MessageBanner
+import com.coding.assistant.ui.components.rememberStorageRequest
+import com.coding.assistant.ui.theme.ElectricBlue
+import com.coding.assistant.ui.theme.MatrixGreen
+import com.coding.assistant.ui.theme.NeuralBackground
+import com.coding.assistant.ui.theme.NeuralSurface
+import com.coding.assistant.ui.theme.TerminalAmber
+import com.coding.assistant.ui.theme.TextPrimary
+import com.coding.assistant.ui.theme.TextSecondary
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun OnboardingScreen(
-    onComplete: () -> Unit,
-) {
-    val context = LocalContext.current
-    val app = context.applicationContext as MainApplication
-    val permissionManager = app.permissionManager
+fun OnboardingScreen(app: MainApplication) {
+    val status by app.permissionManager.status.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
-    var currentStep by remember { mutableIntStateOf(0) }
+    var failed by remember { mutableStateOf(false) }
 
-    val manageStorageLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult(),
-    ) {
-        val granted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            Environment.isExternalStorageManager()
-        } else true
-        permissionManager.onPermissionResult(granted)
-        if (granted) onComplete()
-    }
+    fun finish() = app.settings.update { it.copy(onboarded = true) }
+    fun onResult(granted: Boolean) = if (granted) finish() else failed = true
+    val request = rememberStorageRequest(app.permissionManager, ::onResult)
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .systemBarsPadding()
-            .verticalScroll(rememberScrollState()),
-        contentAlignment = Alignment.Center,
-    ) {
+    Surface(color = NeuralBackground, modifier = Modifier.fillMaxSize()) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(24.dp),
+            Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState()).padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
         ) {
+            Text("</>", style = MaterialTheme.typography.displayLarge, color = MatrixGreen)
             Text(
-                text = "</>",
-                style = MaterialTheme.typography.displayLarge,
-                color = MatrixGreen,
+                stringResource(R.string.onboarding_title), style = MaterialTheme.typography.headlineMedium,
+                color = TextPrimary, textAlign = TextAlign.Center,
             )
-
-            Text(
-                text = "VibeCoder",
-                style = MaterialTheme.typography.headlineLarge,
-                color = TextPrimary,
-            )
-
-            Text(
-                text = "On-Device AI Coding Agent",
-                style = MaterialTheme.typography.titleMedium,
-                color = TextSecondary,
-            )
-
-            Spacer(Modifier.height(16.dp))
-
-            ElevatedCard(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.elevatedCardColors(containerColor = NeuralSurface),
-            ) {
-                Column(
-                    modifier = Modifier.padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    Text(
-                        text = "Choose Permission Mode",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = TextPrimary,
-                    )
-
-                    Text(
-                        text = "VibeCoder needs file access to edit code across your device. " +
-                               "Select your preferred access method:",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = TextSecondary,
-                    )
-
-                    PermissionOptionCard(
-                        title = "Accept — Full Storage Access",
-                        description = "Prompts Android's system dialog for " +
-                                       "Manage All Files permission. Recommended for most users.",
-                        accentColor = MatrixGreen,
-                        icon = "✓",
-                        onClick = {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                                val intent = Intent(
-                                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION
-                                ).apply {
-                                    data = android.net.Uri.parse("package:${context.packageName}")
-                                }
-                                manageStorageLauncher.launch(intent)
-                            } else {
-                                onComplete()
-                            }
-                        },
-                    )
-
-                    PermissionOptionCard(
-                        title = "Auto — Shizuku / Root",
-                        description = "Automatically grants permissions via Shizuku API " +
-                                       "or KernelSU. Requires prior setup.",
-                        accentColor = ElectricBlue,
-                        icon = "⚡",
-                        onClick = {
-                            scope.launch {
-                                val ok = permissionManager.requestAutoTier()
-                                if (ok) onComplete()
-                            }
-                        },
-                    )
-
-                    PermissionOptionCard(
-                        title = "Bypass — Sandbox Mode",
-                        description = "Scope the agent to the app's internal sandbox. " +
-                                       "No system permissions required.",
-                        accentColor = TerminalAmber,
-                        icon = "⊘",
-                        onClick = {
-                            permissionManager.enableBypassMode()
-                            onComplete()
-                        },
-                    )
-                }
+            Choice(R.string.onboarding_all, R.string.onboarding_all_help, MatrixGreen) {
+                if (status.storageGranted) finish() else request()
             }
-
-            Spacer(Modifier.height(32.dp))
-
-            Text(
-                text = "Powered by Gemma 4 E4B • LiteRT-LM • Snapdragon 8 Elite",
-                style = MaterialTheme.typography.labelSmall,
-                color = TextTertiary,
-                textAlign = TextAlign.Center,
-            )
+            if (status.canAutoGrant) {
+                Choice(R.string.onboarding_auto, null, ElectricBlue) { scope.launch { onResult(app.permissionManager.autoGrant()) } }
+            }
+            Choice(R.string.onboarding_app, R.string.onboarding_app_help, TerminalAmber, ::finish)
+            if (failed) MessageBanner(stringResource(R.string.grant_failed), onDismiss = { failed = false })
         }
     }
 }
 
 @Composable
-private fun PermissionOptionCard(
-    title: String,
-    description: String,
-    accentColor: androidx.compose.ui.graphics.Color,
-    icon: String,
-    onClick: () -> Unit,
-) {
-    OutlinedCard(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.outlinedCardColors(
-            containerColor = NeuralSurfaceVariant.copy(alpha = 0.5f),
-        ),
-        border = CardDefaults.outlinedCardBorder().copy(
-            width = 1.dp,
-            brush = androidx.compose.ui.graphics.SolidColor(accentColor.copy(alpha = 0.3f)),
-        ),
-    ) {
-        Row(
-            modifier = Modifier.padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(
-                text = icon,
-                style = MaterialTheme.typography.headlineMedium,
-                color = accentColor,
-            )
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = TextPrimary,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary,
-                )
-            }
+private fun Choice(title: Int, help: Int?, accent: Color, onClick: () -> Unit) {
+    Surface(onClick = onClick, color = NeuralSurface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(stringResource(title), style = MaterialTheme.typography.titleMedium, color = accent)
+            if (help != null) Text(stringResource(help), style = MaterialTheme.typography.bodySmall, color = TextSecondary)
         }
     }
 }

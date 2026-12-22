@@ -4,7 +4,7 @@
     native <methods>;
 }
 -keepclassmembers class com.coding.assistant.ai.LlamaEngine$TokenSink {
-    public void onToken(java.lang.String);
+    public void onToken(byte[]);
 }
 
 # Kotlin serialization
@@ -26,6 +26,7 @@
 
 # Shizuku
 -keep class rikka.shizuku.** { *; }
+-keep class com.coding.assistant.permissions.GrantService { *; }
 
 # OkHttp
 -dontwarn okhttp3.internal.platform.**

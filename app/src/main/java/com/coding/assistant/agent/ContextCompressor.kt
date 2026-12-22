@@ -9,143 +9,118 @@ class ContextCompressor {
         val systemMessages: List<ChatMessage>,
         val toSummarize: List<ChatMessage>,
         val toKeep: List<ChatMessage>,
-        val summarizationPrompt: String,
+        val request: String,
         val tokensBefore: Int,
     )
 
     data class CompressionResult(
-        val summary: String,
+        val summary: ChatMessage,
         val retainedMessages: List<ChatMessage>,
-        val tokenSavings: Int,
         val evictedCount: Int,
-        val tokensAfter: Int,
+        val coversUntil: Long,
     )
 
-    companion object {
-        private const val COMPRESSION_RATIO = 0.50f
-        const val SUMMARY_PREFIX = "[Context summary of earlier conversation]"
-    }
-
-    fun estimateTokens(messages: List<ChatMessage>): Int = messages.sumOf { msg ->
-        if (msg.tokenCount > 0) msg.tokenCount
-        else msg.content.length / 4 + msg.toolCalls.size * 20
-    }
-
-    fun estimateTokensString(text: String): Int = text.length / 4
-
-    fun prepareCompression(messages: List<ChatMessage>): CompressionPrep {
-        val systemMessages = messages.filter { it.role == MessageRole.SYSTEM }
-        val nonSystemMessages = messages.filter { it.role != MessageRole.SYSTEM }
-
-        val tokensBefore = estimateTokens(messages)
-
-        if (nonSystemMessages.isEmpty()) {
-            return CompressionPrep(
-                systemMessages = systemMessages,
-                toSummarize = emptyList(),
-                toKeep = nonSystemMessages,
-                summarizationPrompt = "",
-                tokensBefore = tokensBefore,
-            )
-        }
-
-        val splitIndex = (nonSystemMessages.size * COMPRESSION_RATIO).toInt().coerceAtLeast(1)
-        val toSummarize = nonSystemMessages.take(splitIndex)
-        val toKeep = nonSystemMessages.drop(splitIndex)
-
-        val prompt = buildSummarizationPrompt(toSummarize)
-
+    fun prepareCompression(messages: List<ChatMessage>, keepTokens: Int, requestChars: Int): CompressionPrep {
+        val system = messages.filter { it.role == MessageRole.SYSTEM }
+        val chat = messages.filter { it.role != MessageRole.SYSTEM }
+        val split = splitIndex(chat, keepTokens)
+        val old = chat.take(split)
         return CompressionPrep(
-            systemMessages = systemMessages,
-            toSummarize = toSummarize,
-            toKeep = toKeep,
-            summarizationPrompt = prompt,
-            tokensBefore = tokensBefore,
+            systemMessages = system,
+            toSummarize = old,
+            toKeep = chat.drop(split),
+            request = if (old.isEmpty()) "" else buildRequest(old, requestChars),
+            tokensBefore = messages.sumOf { it.tokenCount },
         )
     }
+
+    private fun splitIndex(chat: List<ChatMessage>, keepTokens: Int): Int {
+        val turns = chat.indices.filter { chat[it].role == MessageRole.USER }
+        var split = turns.lastOrNull() ?: return 0
+        for (start in turns.asReversed().drop(1)) {
+            if (chat.subList(start, chat.size).sumOf { it.tokenCount } > keepTokens) break
+            split = start
+        }
+        return if (chat.take(split).all(::isSummary)) 0 else split
+    }
+
+    fun isSummary(message: ChatMessage): Boolean = message.content.startsWith(SUMMARY_PREFIX)
+
+    fun summaryMessage(text: String, evicted: Int): ChatMessage = ChatMessage(
+        role = MessageRole.USER,
+        content = if (text.isBlank()) {
+            "$SUMMARY_PREFIX: ($evicted earlier messages were dropped to free context; their details are no longer available.)"
+        } else {
+            "$SUMMARY_PREFIX:\n${text.trim()}"
+        },
+        uiVisible = false,
+    )
 
     fun applyCompression(summary: String, prep: CompressionPrep): CompressionResult {
-        val text = summary.trim()
-        val retained = if (text.isEmpty()) {
-            val notice = ChatMessage(
-                role = MessageRole.USER,
-                content = "$SUMMARY_PREFIX: (${prep.toSummarize.size} earlier messages were " +
-                    "dropped to free context; their details are no longer available.)",
-                tokenCount = 40,
-                uiVisible = false,
-            )
-            prep.systemMessages + notice + prep.toKeep
-        } else {
-            val summaryMessage = ChatMessage(
-                role = MessageRole.USER,
-                content = "$SUMMARY_PREFIX:\n$text",
-                tokenCount = estimateTokensString(text) + 16,
-                uiVisible = false,
-            )
-            prep.systemMessages + summaryMessage + prep.toKeep
-        }
-
-        val tokensAfter = estimateTokens(retained)
-
+        val message = summaryMessage(summary, prep.toSummarize.size)
         return CompressionResult(
-            summary = text,
-            retainedMessages = retained,
-            tokenSavings = prep.tokensBefore - tokensAfter,
+            summary = message.copy(tokenCount = message.content.length / 4),
+            retainedMessages = prep.systemMessages + message.copy(tokenCount = message.content.length / 4) + prep.toKeep,
             evictedCount = prep.toSummarize.size,
-            tokensAfter = tokensAfter,
+            coversUntil = prep.toSummarize.filterNot(::isSummary).maxOfOrNull { it.timestamp } ?: 0L,
         )
     }
 
-    private fun buildSummarizationPrompt(toSummarize: List<ChatMessage>): String {
-        val sb = StringBuilder()
-        sb.appendLine("You are a context compression assistant. Your job is to condense")
-        sb.appendLine("the following conversation history into a single dense paragraph")
-        sb.appendLine("that preserves ALL of the following information:")
-        sb.appendLine()
-        sb.appendLine("  - What file changes were made and why")
-        sb.appendLine("  - What tool invocations happened and their results")
-        sb.appendLine("  - Key decisions and rationale")
-        sb.appendLine("  - Outstanding tasks or bugs mentioned")
-        sb.appendLine("  - User's coding goals and preferences")
-        sb.appendLine()
-        sb.appendLine("CONVERSATION HISTORY:")
-        sb.appendLine()
-
-        for (msg in toSummarize) {
-            when (msg.role) {
-                MessageRole.USER -> sb.appendLine("[User]: ${msg.content}")
-                MessageRole.ASSISTANT -> {
-                    sb.appendLine("[Assistant]: ${msg.content}")
-                    for (call in msg.toolCalls) {
-                        sb.appendLine("[Tool Call: ${call.name}] args: ${call.arguments}")
-                    }
-                }
-                MessageRole.TOOL -> sb.appendLine("[Tool Result]: ${msg.toolResult ?: msg.content}")
-                MessageRole.SYSTEM -> {}
-            }
+    private fun buildRequest(old: List<ChatMessage>, maxChars: Int): String {
+        val previous = old.firstOrNull(::isSummary)?.content?.substringAfter('\n', "")?.take(maxChars / 3).orEmpty()
+        val room = maxChars - previous.length
+        val lines = ArrayDeque<String>()
+        var used = 0
+        for (message in old.filterNot(::isSummary).asReversed()) {
+            val line = describe(message)
+            if (line.isEmpty()) continue
+            if (used + line.length > room) break
+            lines.addFirst(line)
+            used += line.length
         }
-
-        sb.appendLine()
-        sb.appendLine("Now produce a concise, information-dense summary that could replace")
-        sb.appendLine("the entire conversation above without losing critical context.")
-        sb.append("Compressed Summary:")
-
-        return sb.toString()
+        return buildString {
+            if (previous.isNotBlank()) appendLine("EARLIER SUMMARY:\n$previous\n")
+            appendLine("CONVERSATION:")
+            lines.forEach(::appendLine)
+            appendLine()
+            append("Write the summary now.")
+        }
     }
+
+    private fun describe(message: ChatMessage): String = when (message.role) {
+        MessageRole.USER -> "User: ${clip(message.content, 1200)}"
+        MessageRole.ASSISTANT -> listOf(
+            message.content.takeIf { it.isNotBlank() }?.let { "Assistant: ${clip(it, 800)}" }.orEmpty(),
+            message.toolCalls.joinToString("\n") { "Called ${it.name} ${clip(it.arguments, 240)}" },
+        ).filter { it.isNotBlank() }.joinToString("\n")
+        MessageRole.TOOL -> "Result: ${clip(message.toolResult ?: message.content, 300)}"
+        MessageRole.SYSTEM -> ""
+    }
+
+    private fun clip(text: String, max: Int): String = if (text.length <= max) text else text.take(max) + "..."
 
     fun buildSnapshotEntity(
         sessionId: String,
         result: CompressionResult,
         prep: CompressionPrep,
+        tokensAfter: Int,
         utilizationBefore: Float,
-    ): ContextSnapshotEntity {
-        return ContextSnapshotEntity(
-            sessionId = sessionId,
-            compressedSummary = result.summary,
-            messagesEvicted = result.evictedCount,
-            tokensBefore = prep.tokensBefore,
-            tokensAfter = result.tokensAfter,
-            utilizationBefore = utilizationBefore,
-        )
+    ) = ContextSnapshotEntity(
+        sessionId = sessionId,
+        compressedSummary = result.summary.content.substringAfter('\n', ""),
+        messagesEvicted = result.evictedCount,
+        tokensBefore = prep.tokensBefore,
+        tokensAfter = tokensAfter,
+        utilizationBefore = utilizationBefore,
+        coversUntilMs = result.coversUntil,
+    )
+
+    companion object {
+        const val SUMMARY_PREFIX = "[Context summary of earlier conversation]"
+        const val INSTRUCTIONS =
+            "You compress a coding conversation so work can continue without it. Write at most 300 words of plain " +
+                "notes. Keep: the user's goal and preferences, decisions and their reasons, exact file paths, " +
+                "function names, commands and error messages that still matter, what is finished and what is left. " +
+                "Leave out greetings and anything already resolved. Never invent details."
     }
 }

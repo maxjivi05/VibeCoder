@@ -53,11 +53,21 @@
         android:fillColor="#00000000"/>
 
     <!-- Neural nodes (dots along the waveform) -->
-    <circle cx="30" cy="51" r="1.5" fillColor="#00FF41"/>
-    <circle cx="42" cy="55" r="1.5" fillColor="#4488FF"/>
-    <circle cx="54" cy="52" r="2.0" fillColor="#00FF41"/>
-    <circle cx="66" cy="56" r="1.5" fillColor="#00EEFF"/>
-    <circle cx="78" cy="52" r="1.5" fillColor="#4488FF"/>
+    <path
+        android:pathData="M28.5,51 a1.5,1.5 0 1,0 3,0 a1.5,1.5 0 1,0 -3,0"
+        android:fillColor="#00FF41"/>
+    <path
+        android:pathData="M40.5,55 a1.5,1.5 0 1,0 3,0 a1.5,1.5 0 1,0 -3,0"
+        android:fillColor="#4488FF"/>
+    <path
+        android:pathData="M52,52 a2,2 0 1,0 4,0 a2,2 0 1,0 -4,0"
+        android:fillColor="#00FF41"/>
+    <path
+        android:pathData="M64.5,56 a1.5,1.5 0 1,0 3,0 a1.5,1.5 0 1,0 -3,0"
+        android:fillColor="#00EEFF"/>
+    <path
+        android:pathData="M76.5,52 a1.5,1.5 0 1,0 3,0 a1.5,1.5 0 1,0 -3,0"
+        android:fillColor="#4488FF"/>
 
     <!-- Lower waveform (second octave) -->
     <path

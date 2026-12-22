@@ -1,458 +1,147 @@
 package com.coding.assistant.agent.tools
 
 import com.coding.assistant.agent.AgentTool
+import com.coding.assistant.agent.ToolArgs
+import com.coding.assistant.agent.ToolProperty
 import com.coding.assistant.agent.ToolResult
 import com.coding.assistant.agent.ToolSchema
-import com.coding.assistant.agent.ToolProperty
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import org.jsoup.Jsoup
-import org.jsoup.nodes.Document
-import java.net.URLDecoder
-import java.net.URLEncoder
-import java.util.concurrent.TimeUnit
+import com.coding.assistant.agent.ToolWorkspace
+import com.coding.assistant.agent.flag
+import com.coding.assistant.agent.word
+import com.coding.assistant.net.Web
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.IOException
 
-internal data class SearchHit(val title: String, val url: String, val snippet: String)
+class WebResearchTool(
+    private val web: Web,
+    private val workspace: ToolWorkspace,
+    githubToken: () -> String?,
+) : AgentTool {
+    private val engines = SearchEngines(web, githubToken)
 
-class WebResearchTool : AgentTool {
-    var githubToken: String? = null
-
-    override val name: String = "execute_web_research"
-    override val description: String =
-        "Browse and research the web — USE THIS whenever you are not certain what something is. " +
-        "Pass a SEARCH QUERY to get ranked results (title, URL, snippet) drawn from a web index, " +
-        "GitHub repositories and Wikipedia, or a full URL to READ that page — you get its " +
-        "readable text PLUS the links found on the page, each with its URL. To research deeply: " +
-        "search, open a result URL, then follow the on-page links by calling this tool again " +
-        "with their URLs, repeating until you have the answer. Set \"deep\": true on a search to " +
-        "auto-read the top results in a single call. Unknown library/tool/product/error names " +
-        "are exactly what this is for."
-    override val schema: ToolSchema = ToolSchema(
+    override val name = "execute_web_research"
+    override val description =
+        "Search the web, or read a page when query is a URL. Set deep to true to also read the top results."
+    override val schema = ToolSchema(
         name = name,
         description = description,
         parameters = mapOf(
-            "query" to ToolProperty(
-                type = "string",
-                description = "A search term, or a full URL starting with http:// or https:// to read that page",
-            ),
-            "deep" to ToolProperty(
-                type = "boolean",
-                description = "Optional. For a search query, also auto-read the top few results and return their content in one call (default false).",
-            ),
+            "query" to ToolProperty("string", "Search words, or a full http(s) URL to read"),
+            "deep" to ToolProperty("boolean", "Also read the top results"),
         ),
         required = listOf("query"),
     )
+    override val timeoutSeconds = 120L
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .build()
-
-    private val UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
-        "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-
-    override suspend fun execute(args: Map<String, Any>): ToolResult = withContext(Dispatchers.IO) {
-        try {
-            val query = args["query"]?.toString()?.trim()
-                ?: return@withContext ToolResult.Error("Missing required arg: query")
-            val deep = when (val d = args["deep"]) {
-                is Boolean -> d
-                is String -> d.equals("true", ignoreCase = true)
-                else -> false
-            }
-
+    override suspend fun execute(args: ToolArgs): ToolResult {
+        val query = args.word("query", "url") ?: return ToolResult.Error("Missing required arg: query")
+        return try {
             val isUrl = query.startsWith("http://") || query.startsWith("https://")
-            val result = if (isUrl) readPage(query) else searchWeb(query, deep)
-            ToolResult.Success(result)
+            if (isUrl) ToolResult.Success(readPage(query, workspace.resultLimit - LINK_ROOM, MAX_LINKS))
+            else search(query, args.flag("deep"))
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             ToolResult.Error("Web research failed: ${e.message}")
         }
     }
 
-    private fun readPage(url: String, maxText: Int = 6000, maxLinks: Int = 25): String {
-        val html = httpGet(url) ?: return "Could not fetch $url"
-        val doc = Jsoup.parse(html, url)
-
-        val title = doc.title()
-        doc.select("script, style, noscript, svg, iframe").remove()
-
-        val main = doc.select("main, article, [role=main], #content, .content, .post, .article-body")
-            .firstOrNull() ?: doc.body()
-        val text = (main?.text() ?: "").trim()
-
-        val links = LinkedHashMap<String, String>()
-        (main ?: doc).let { collectLinks(it, url, maxLinks, links) }
-        if (links.size < maxLinks) collectLinks(doc, url, maxLinks, links)
-
+    private suspend fun readPage(url: String, maxText: Int, maxLinks: Int): String {
+        val page = web.fetch(url)
+        if (page.code !in 200..299) throw IOException("$url answered HTTP ${page.code}")
+        val readable = page.type.isBlank() || readableType.containsMatchIn(page.type)
+        if (!readable) throw IOException("$url is ${page.type}, not a readable page")
+        if (!page.type.contains("html")) return "URL: ${page.url}\n---\n${clip(page.body, maxText)}"
+        val content = PageReader.read(page.body, page.url, maxLinks)
         return buildString {
-            appendLine("Title: $title")
-            appendLine("URL: $url")
-            appendLine()
-            appendLine("--- PAGE TEXT ---")
-            appendLine(text.take(maxText))
-            if (text.length > maxText) appendLine("... [text truncated, ${text.length} chars total]")
-            if (links.isNotEmpty()) {
-                appendLine()
-                appendLine("--- LINKS ON THIS PAGE (call execute_web_research with a URL to follow one) ---")
-                links.forEach { (href, label) -> appendLine("- $label -> $href") }
+            appendLine("Title: ${content.title}")
+            appendLine("URL: ${page.url}")
+            appendLine("---")
+            appendLine(clip(content.text.ifBlank { "(the page has no readable text; it may need JavaScript)" }, maxText))
+            if (content.links.isNotEmpty()) {
+                appendLine("--- links on this page")
+                content.links.forEach { (href, label) -> appendLine("- $label: $href") }
             }
-        }
+        }.trimEnd()
     }
 
-    private val junkUrl = Regex(
-        "(Special:|/w/index\\.php|action=edit|action=history|oldid=|&returnto=|/login|/signin|" +
-            "/signup|/register|MobileOptions|/wiki/(Help|Wikipedia|Portal|Template|Category|File|Talk):|" +
-            "javascript:|mailto:)",
-        RegexOption.IGNORE_CASE,
-    )
-
-    private val skipHost = Regex(
-        "(^|\\.)(google\\.|bing\\.|yahoo\\.|duckduckgo\\.|mojeek\\.|baidu\\.|yandex\\.|ecosia\\.|" +
-            "facebook\\.|twitter\\.|x\\.com|instagram\\.|linkedin\\.|pinterest\\.|reddit\\.com/login|" +
-            "youtube\\.com/(account|signin)|accounts\\.|login\\.|t\\.co)",
-        RegexOption.IGNORE_CASE,
-    )
-
-    private fun isSkippableHost(url: String): Boolean = runCatching {
-        val host = java.net.URI(url).host ?: return false
-        skipHost.containsMatchIn(host) || skipHost.containsMatchIn(url)
-    }.getOrDefault(false)
-
-    private fun collectLinks(
-        scope: org.jsoup.nodes.Element,
-        baseUrl: String,
-        limit: Int,
-        into: MutableMap<String, String>,
-    ) {
-        val base = baseUrl.substringBefore("#")
-        for (a in scope.select("a[href]")) {
-            if (into.size >= limit) break
-            val href = a.absUrl("href").ifBlank { a.attr("href") }.substringBefore("#")
-            if (!href.startsWith("http")) continue
-            if (href == base || into.containsKey(href)) continue
-            if (junkUrl.containsMatchIn(href)) continue
-            if (isSkippableHost(href)) continue
-            val label = a.text().trim().ifBlank { a.attr("title").trim() }
-            if (label.length < 3) continue
-            into[href] = label.take(80)
-        }
+    private fun clip(text: String, max: Int): String {
+        val limit = max.coerceAtLeast(500)
+        return if (text.length <= limit) text else text.take(limit) + "\n... (${text.length - limit} more characters)"
     }
 
-    private fun searchWeb(query: String, deep: Boolean): String {
-        val sweep = webSweep(query)
-        val hits = sweep.hits
-        if (hits.isEmpty()) {
-            return if (sweep.blocked.isNotEmpty()) {
-                "SEARCH UNAVAILABLE for \"$query\". Engines tried: ${sweep.tried.joinToString(", ")}; " +
-                    "blocked by anti-bot checks: ${sweep.blocked.joinToString(", ")}. " +
-                    "This is a network/blocking failure, NOT evidence that \"$query\" does not exist. " +
-                    "Tell the user the search could not be completed, or retry with different wording."
-            } else {
-                buildString {
-                    append("No matching results for \"$query\" from: ${sweep.tried.joinToString(", ")}. ")
-                    append("The search ran but nothing matched — say exactly that. Do NOT state that ")
-                    append("\"$query\" does not exist; it may be private, internal, or very new. ")
-                    append("Consider searching the user's workspace with grep, or asking for context.")
-                    if (sweep.weak.isNotEmpty()) {
-                        appendLine()
-                        appendLine()
-                        appendLine("The engines returned these, but they do NOT match the query and are")
-                        appendLine("almost certainly about something else. Do not answer from them:")
-                        sweep.weak.forEach { appendLine("  - ${it.title} (${it.url})") }
-                    }
+    private class Sweep(val hits: List<SearchHit>, val failed: List<String>)
+
+    private suspend fun sweep(query: String): Sweep = coroutineScope {
+        val results = engines.all.map { (name, search) ->
+            async {
+                val found = try {
+                    withTimeoutOrNull(ENGINE_TIMEOUT_MS) { search(query) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
                 }
+                name to found
             }
-        }
-
-        val sb = StringBuilder()
-        sb.appendLine("Search results for: $query  (sources: ${sweep.tried.joinToString(", ")})")
-        if (sweep.blocked.isNotEmpty()) {
-            sb.appendLine("(blocked, not consulted: ${sweep.blocked.joinToString(", ")})")
-        }
-        sb.appendLine()
-        hits.forEachIndexed { i, h ->
-            sb.appendLine("${i + 1}. ${h.title}")
-            sb.appendLine("   URL: ${h.url}")
-            if (h.snippet.isNotEmpty()) sb.appendLine("   ${h.snippet}")
-            sb.appendLine()
-        }
-
-        if (deep) {
-            sb.appendLine("--- AUTO-READ TOP RESULTS ---")
-            for (h in hits.take(3)) {
-                sb.appendLine()
-                sb.appendLine("### ${h.title} (${h.url})")
-                sb.appendLine(runCatching { readPage(h.url, maxText = 2200, maxLinks = 10) }
-                    .getOrElse { "Could not read: ${it.message}" })
-            }
-        } else {
-            sb.appendLine("Tip: call execute_web_research again with one of the URLs above to read it, " +
-                "or set \"deep\": true to auto-read the top results.")
-        }
-        return sb.toString()
+        }.awaitAll()
+        val hits = results.flatMap { it.second.orEmpty() }.filter { it.url.startsWith("http") }.distinctBy { it.url }
+        Sweep(hits, results.filter { it.second == null }.map { it.first })
     }
 
-    private val MAX_RESULTS = 8
-
-    private data class SweepResult(
-        val hits: List<SearchHit>,
-        val weak: List<SearchHit>,
-        val tried: List<String>,
-        val blocked: List<String>,
-    )
-
-    private fun webSweep(query: String): SweepResult {
-        val q = URLEncoder.encode(query, "UTF-8")
-        val tried = mutableListOf<String>()
-        val blocked = mutableListOf<String>()
-        val hits = LinkedHashMap<String, SearchHit>()
-
-        fun consume(engine: String, produced: List<SearchHit>, wasBlocked: Boolean = false) {
-            tried += engine
-            if (wasBlocked) blocked += engine
-            produced.forEach { hits.putIfAbsent(it.url, it) }
-        }
-
-        consume("Mojeek", mojeek(q))
-        consume("GitHub", githubRepos(query))
-
+    private suspend fun search(query: String, deep: Boolean): ToolResult {
+        val sweep = sweep(query)
+        val ranked = SearchRanker.rank(query, sweep.hits)
+        val hits = ranked.filter { it.second > 0 }.map { it.first }.take(MAX_RESULTS)
+        val failed = if (sweep.failed.isEmpty()) "" else " Not available: ${sweep.failed.joinToString()}."
         if (hits.isEmpty()) {
-            val bingHtml = httpGet("https://www.bing.com/search?q=$q&setlang=en")
-            consume("Bing", if (isChallengePage(bingHtml)) emptyList() else parseBing(bingHtml),
-                isChallengePage(bingHtml))
-
-            val ddgHtml = httpGet("https://html.duckduckgo.com/html/?q=$q")
-            consume("DuckDuckGo", if (isChallengePage(ddgHtml)) emptyList() else parseDdg(ddgHtml),
-                isChallengePage(ddgHtml))
-
-            val liteHtml = httpGet("https://lite.duckduckgo.com/lite/?q=$q")
-            consume("DuckDuckGo Lite", if (isChallengePage(liteHtml)) emptyList() else parseDdg(liteHtml),
-                isChallengePage(liteHtml))
-
-            consume("Wikipedia", wikipedia(query))
+            if (sweep.failed.size == engines.all.size) {
+                return ToolResult.Error("No search engine could be reached. This says nothing about whether \"$query\" exists.")
+            }
+            val weak = ranked.take(3).joinToString("") { "\n- ${it.first.title}: ${it.first.url}" }
+            return ToolResult.Success(
+                "Nothing matched \"$query\".$failed Say that the search found nothing, not that it does not exist." +
+                    if (weak.isEmpty()) "" else "\nUnrelated results:$weak",
+            )
         }
-
-        val ranked = SearchRanker.rank(query, dropFiller(hits.values.toList()))
-        return SweepResult(
-            hits = ranked.filter { it.second > 0 }.take(MAX_RESULTS).map { it.first },
-            weak = ranked.filter { it.second <= 0 }.take(3).map { it.first },
-            tried = tried,
-            blocked = blocked,
+        return ToolResult.Success(
+            buildString {
+                appendLine("Results for \"$query\".$failed")
+                hits.forEachIndexed { i, hit ->
+                    appendLine("${i + 1}. ${hit.title}\n   ${hit.url}")
+                    if (hit.snippet.isNotEmpty()) appendLine("   ${hit.snippet}")
+                }
+                if (deep) append(readTop(hits)) else append("Pass one of these URLs as query to read it.")
+            }.trimEnd(),
         )
     }
 
-    private val fillerDomain = Regex(
-        "(crossword|wordplays|wallpaper|lyrics|azlyrics|answers\\.com|" +
-        "coursehero|scribd|slideshare|quizlet|pinterest\\.|tumblr\\.|" +
-        "genius\\.com|dictionary\\.com/browse|thesaurus\\.com)",
-        RegexOption.IGNORE_CASE,
-    )
-
-    private fun dropFiller(hits: List<SearchHit>): List<SearchHit> {
-        val kept = hits.filterNot { fillerDomain.containsMatchIn(it.url) }
-        return if (kept.isNotEmpty()) kept else hits
-    }
-
-    private fun mojeek(encodedQuery: String): List<SearchHit> {
-        val html = httpGet("https://www.mojeek.com/search?q=$encodedQuery") ?: return emptyList()
-        val doc = Jsoup.parse(html, "https://www.mojeek.com/")
-        val out = ArrayList<SearchHit>()
-        val seen = HashSet<String>()
-        for (a in doc.select("a.title[href]")) {
-            val url = a.absUrl("href")
-            if (!url.startsWith("http") || url.contains("mojeek.com") || !seen.add(url)) continue
-            val li = a.parents().firstOrNull { it.tagName() == "li" }
-            val snippet = li?.selectFirst("p.s")?.text()
-                ?: li?.select("p")?.firstOrNull { !it.hasClass("i") }?.text().orEmpty()
-            out.add(SearchHit(a.text().trim().take(120).ifBlank { url }, url, snippet.trim().take(300)))
-            if (out.size >= 10) break
-        }
-        return out
-    }
-
-    private fun parseBing(html: String?): List<SearchHit> {
-        if (html == null) return emptyList()
-        val doc = Jsoup.parse(html, "https://www.bing.com/")
-        val out = ArrayList<SearchHit>()
-        val seen = HashSet<String>()
-        val results = doc.select("li.b_algo").ifEmpty { doc.select("#b_results > li, .b_algoheader") }
-        for (li in results) {
-            val a = li.selectFirst("a:has(h2)") ?: li.selectFirst("h2 a[href]")
-                ?: li.selectFirst("a[href^=http]") ?: continue
-            val url = a.absUrl("href")
-            if (!url.startsWith("http") || url.contains("bing.com") || !seen.add(url)) continue
-            val title = (li.selectFirst("h2")?.text() ?: a.text()).trim().ifBlank { url }
-            val snippet = li.selectFirst(".b_caption p, p.b_lineclamp2, p.b_lineclamp3, .b_caption")
-                ?.text()?.trim().orEmpty()
-            out.add(SearchHit(title.take(120), url, snippet.take(300)))
-            if (out.size >= 10) break
-        }
-        return out
-    }
-
-    private fun parseDdg(html: String?): List<SearchHit> {
-        if (html == null) return emptyList()
-        val doc = Jsoup.parse(html)
-        doc.select("script, style").remove()
-
-        val anchors = doc.select("a.result-link, a.result__a, .result__title a, h2 a, .result__url")
-            .ifEmpty { doc.select("a[href*=uddg=]") }
-        val snippets = doc.select(".result-snippet, .result__snippet, td.result-snippet")
-
-        val out = ArrayList<SearchHit>()
-        val seen = HashSet<String>()
-        anchors.forEachIndexed { i, a ->
-            val target = cleanTarget(a.absUrl("href").ifBlank { a.attr("href") })
-            if (!target.startsWith("http") || !seen.add(target)) return@forEachIndexed
-            val title = a.text().trim().ifBlank { target }
-            val snippet = snippets.getOrNull(out.size)?.text()?.trim().orEmpty()
-            out.add(SearchHit(title.take(120), target, snippet.take(300)))
-            if (out.size >= 10) return out
-        }
-        return out
-    }
-
-    private fun cleanTarget(href: String): String {
-        val marker = "uddg="
-        val idx = href.indexOf(marker)
-        if (idx >= 0) {
-            val enc = href.substring(idx + marker.length).substringBefore("&")
-            return runCatching { URLDecoder.decode(enc, "UTF-8") }.getOrDefault(href)
-        }
-        if (href.startsWith("//")) return "https:$href"
-        return href
-    }
-
-    private fun httpGet(url: String): String? = runCatching {
-        val request = Request.Builder()
-            .url(url)
-            .header("User-Agent", UA)
-            .header("Accept", "text/html,application/xhtml+xml")
-            .header("Accept-Language", "en-US,en;q=0.9")
-            .build()
-        client.newCall(request).execute().use { resp -> resp.body?.string() }
-    }.getOrNull()
-
-    private fun httpGetJson(url: String, bearer: String? = null): String? = runCatching {
-        val b = Request.Builder()
-            .url(url)
-            .header("User-Agent", "VibeCoder/1.0")
-            .header("Accept", "application/vnd.github+json, application/json")
-        if (!bearer.isNullOrBlank()) b.header("Authorization", "Bearer $bearer")
-        client.newCall(b.build()).execute().use { resp ->
-            if (!resp.isSuccessful) null else resp.body?.string()
-        }
-    }.getOrNull()
-
-    private fun isChallengePage(html: String?): Boolean {
-        if (html == null) return true
-        if (html.length < 60_000 && Regex("(?i)(captcha|are you a robot|unusual traffic|" +
-                "challenge-platform|cf-browser-verification|enable JavaScript to continue)")
-                .containsMatchIn(html)) return true
-        return false
-    }
-
-    private fun githubRepos(query: String, limit: Int = 4): List<SearchHit> {
-        val q = URLEncoder.encode(query, "UTF-8")
-        val body = httpGetJson(
-            "https://api.github.com/search/repositories?q=$q&sort=stars&per_page=$limit",
-            githubToken,
-        ) ?: return emptyList()
-        return runCatching {
-            val root = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
-                .parseToJsonElement(body).jsonObject
-            val items = root["items"]?.jsonArray ?: return emptyList()
-            items.mapNotNull { el ->
-                val o = el.jsonObject
-                val full = o["full_name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-                val url = o["html_url"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-                val desc = o["description"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                val stars = o["stargazers_count"]?.jsonPrimitive?.intOrNull ?: 0
-                val lang = o["language"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                SearchHit(
-                    title = "GitHub: $full" + if (lang.isNotBlank()) " ($lang)" else "",
-                    url = url,
-                    snippet = (if (desc.isNotBlank()) "$desc " else "") + "★$stars",
-                )
+    private suspend fun readTop(hits: List<SearchHit>): String = coroutineScope {
+        val room = (workspace.resultLimit / 2 / DEEP_PAGES).coerceAtLeast(700)
+        hits.take(DEEP_PAGES).map { hit ->
+            async {
+                val text = try {
+                    readPage(hit.url, room, 0)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    "Could not read: ${e.message}"
+                }
+                "\n### ${hit.title} (${hit.url})\n$text\n"
             }
-        }.getOrDefault(emptyList())
+        }.awaitAll().joinToString("")
     }
 
-    private fun wikipedia(query: String, limit: Int = 3): List<SearchHit> {
-        val q = URLEncoder.encode(query, "UTF-8")
-        val body = httpGetJson(
-            "https://en.wikipedia.org/w/api.php?action=opensearch&search=$q&limit=$limit&format=json"
-        ) ?: return emptyList()
-        return runCatching {
-            val arr = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
-                .parseToJsonElement(body).jsonArray
-            val titles = arr[1].jsonArray.map { it.jsonPrimitive.content }
-            val descs = arr[2].jsonArray.map { it.jsonPrimitive.content }
-            val urls = arr[3].jsonArray.map { it.jsonPrimitive.content }
-            titles.indices.map { i ->
-                SearchHit(
-                    title = "Wikipedia: ${titles[i]}",
-                    url = urls.getOrElse(i) { "" },
-                    snippet = descs.getOrElse(i) { "" },
-                )
-            }.filter { it.url.isNotBlank() }
-        }.getOrDefault(emptyList())
-    }
-}
-
-internal object SearchRanker {
-    private val stopWords = setOf(
-        "what", "whats", "who", "why", "how", "when", "where", "which", "the", "a", "an",
-        "is", "are", "was", "were", "does", "do", "did", "for", "of", "to", "in", "on",
-        "and", "or", "vs", "with", "about", "can", "should", "it", "its", "this", "that",
-    )
-
-    fun rank(query: String, hits: List<SearchHit>): List<Pair<SearchHit, Int>> {
-        if (hits.isEmpty()) return emptyList()
-        val raw = query.lowercase().trim()
-        val tokens = raw.split(Regex("[^a-z0-9.+#]+"))
-            .filter { it.length >= 3 && it !in stopWords }
-        val phrase = tokens.joinToString(" ").ifBlank { raw }
-        val squashed = phrase.replace(Regex("[^a-z0-9]"), "")
-        val tokenPatterns = tokens.map { Regex("""\b${Regex.escape(it)}\b""") }
-
-        fun score(h: SearchHit): Int {
-            val title = h.title.lowercase()
-            val url = h.url.lowercase()
-            val urlSquashed = url.replace(Regex("[^a-z0-9]"), "")
-            val snippet = h.snippet.lowercase()
-            var s = 0
-
-            if (title.contains(phrase)) s += 100
-            if (squashed.length >= 4 && urlSquashed.contains(squashed)) s += 80
-            if (snippet.contains(phrase)) s += 30
-            val slug = url.trimEnd('/').substringAfterLast('/').replace(Regex("[^a-z0-9]"), "")
-            if (squashed.length >= 4 && slug == squashed) s += 60
-
-            if (tokens.isNotEmpty()) {
-                val haystack = "$title $url $snippet"
-                val present = tokenPatterns.count { it.containsMatchIn(haystack) }
-                val coverage = present.toDouble() / tokens.size
-                s += (40.0 * coverage).toInt()
-                if (coverage < 0.5 && !title.contains(phrase)) s -= 100
-            }
-
-            if (url.contains("github.com")) s += 25
-            if (url.contains("wikipedia.org")) s += 10
-            if (Regex("(docs?\\.|developer\\.|\\.dev/|readthedocs|npmjs\\.com|crates\\.io|pypi\\.org)")
-                    .containsMatchIn(url)) s += 15
-            return s
-        }
-
-        return hits.map { it to score(it) }.sortedByDescending { it.second }
+    private companion object {
+        const val MAX_RESULTS = 8
+        const val MAX_LINKS = 15
+        const val LINK_ROOM = 1_800
+        const val DEEP_PAGES = 3
+        const val ENGINE_TIMEOUT_MS = 12_000L
+        val readableType = Regex("text/|json|xml|javascript|yaml|toml")
     }
 }

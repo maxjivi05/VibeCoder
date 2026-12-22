@@ -4,6 +4,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 #include <algorithm>
@@ -12,6 +13,7 @@
 
 #include <sys/system_properties.h>
 
+#include "idle_memory.h"
 #include "llama.h"
 #include "ggml-backend.h"
 #include "mtmd.h"
@@ -54,6 +56,28 @@ std::shared_ptr<Session> acquire(jlong h) {
     return it == g_sessions.end() ? nullptr : it->second;
 }
 
+std::string to_string(JNIEnv* env, jbyteArray bytes) {
+    if (!bytes) return "";
+    const jsize n = env->GetArrayLength(bytes);
+    std::string out((size_t) n, '\0');
+    if (n > 0) env->GetByteArrayRegion(bytes, 0, n, reinterpret_cast<jbyte*>(&out[0]));
+    return out;
+}
+
+jbyteArray to_bytes(JNIEnv* env, const std::string& s) {
+    jbyteArray out = env->NewByteArray((jsize) s.size());
+    if (out && !s.empty()) {
+        env->SetByteArrayRegion(out, 0, (jsize) s.size(), reinterpret_cast<const jbyte*>(s.data()));
+    }
+    return out;
+}
+
+void forget_context(Session* s) {
+    llama_memory_clear(llama_get_memory(s->ctx), true);
+    s->cached_tokens.clear();
+    s->n_past = 0;
+}
+
 size_t incomplete_utf8_tail(const std::string& s) {
     const size_t n = s.size();
     for (size_t back = 1; back <= 3 && back <= n; back++) {
@@ -73,7 +97,7 @@ size_t incomplete_utf8_tail(const std::string& s) {
 bool ends_with_turn_marker(const std::string& out) {
     static const char* kMarkers[] = {
         "<|user|>", "<|system|>", "<|assistant|>", "<end_of_turn>", "<|im_end|>",
-        "<|eot_id|>", "<|endoftext|>",
+        "<|eot_id|>", "<|endoftext|>", "<turn|>", "<|turn>", "<|tool_response>",
     };
     const size_t tail_len = 24;
     const size_t from = out.size() > tail_len ? out.size() - tail_len : 0;
@@ -87,10 +111,20 @@ std::string sample_and_stream(JNIEnv* env, Session* s, int maxTokens, jobject cb
                               int* n_generated = nullptr,
                               std::vector<llama_token>* cache = nullptr) {
     jclass cbClass = env->GetObjectClass(cb);
-    jmethodID onToken = env->GetMethodID(cbClass, "onToken", "(Ljava/lang/String;)V");
+    jmethodID onToken = env->GetMethodID(cbClass, "onToken", "([B)V");
     env->DeleteLocalRef(cbClass);
     std::string out;
     std::string pending;
+    auto emit = [&](const std::string& text) {
+        jbyteArray chunk = to_bytes(env, text);
+        if (chunk) {
+            env->CallVoidMethod(cb, onToken, chunk);
+            env->DeleteLocalRef(chunk);
+        }
+        if (env->ExceptionCheck()) { env->ExceptionClear(); return false; }
+        return true;
+    };
+    llama_sampler_reset(s->smpl);
     char piece[512];
     int generated = 0;
     for (int i = 0; i < maxTokens && !s->cancel; i++) {
@@ -104,34 +138,29 @@ std::string sample_and_stream(JNIEnv* env, Session* s, int maxTokens, jobject cb
             out.append(piece, n);
             const size_t hold = incomplete_utf8_tail(pending);
             if (pending.size() > hold) {
-                std::string emit = pending.substr(0, pending.size() - hold);
+                const std::string ready = pending.substr(0, pending.size() - hold);
                 pending.erase(0, pending.size() - hold);
-                jstring jp = env->NewStringUTF(emit.c_str());
-                env->CallVoidMethod(cb, onToken, jp);
-                env->DeleteLocalRef(jp);
-                if (env->ExceptionCheck()) { env->ExceptionClear(); break; }
+                if (!emit(ready)) break;
             }
         }
         if (ends_with_turn_marker(out)) break;
         if (s->n_past >= s->n_ctx - 1) break;
         llama_batch nb = llama_batch_get_one(&tok, 1);
-        if (llama_decode(s->ctx, nb) != 0) break;
+        if (llama_decode(s->ctx, nb) != 0) {
+            forget_context(s);
+            break;
+        }
         s->n_past += 1;
         if (cache) cache->push_back(tok);
     }
-    if (!pending.empty()) {
-        jstring jp = env->NewStringUTF(pending.c_str());
-        env->CallVoidMethod(cb, onToken, jp);
-        env->DeleteLocalRef(jp);
-        if (env->ExceptionCheck()) env->ExceptionClear();
-    }
+    if (!pending.empty()) emit(pending);
     if (n_generated) *n_generated = generated;
     return out;
 }
 
 std::atomic<bool> g_backend_ready{false};
 
-std::vector<ggml_backend_dev_t> collect_htp_devices(std::string& backend_name) {
+std::vector<ggml_backend_dev_t> collect_htp_devices() {
     std::vector<ggml_backend_dev_t> devs;
     const size_t n = ggml_backend_dev_count();
     for (size_t i = 0; i < n; i++) {
@@ -142,8 +171,90 @@ std::vector<ggml_backend_dev_t> collect_htp_devices(std::string& backend_name) {
             LOGI("Found NPU device: %s", name);
         }
     }
-    backend_name = devs.empty() ? "CPU" : "NPU";
     return devs;
+}
+
+struct LoadOptions {
+    int n_ctx;
+    int n_htp;
+    bool flash_attn;
+    bool paged;
+    float temp;
+    float top_p;
+    int top_k;
+};
+
+void add_samplers(Session* s, const LoadOptions& o) {
+    s->smpl = llama_sampler_chain_init(llama_sampler_chain_default_params());
+    llama_sampler_chain_add(s->smpl, llama_sampler_init_penalties(64, 1.05f, 0.0f, 0.0f));
+    if (o.temp <= 0.0f) {
+        llama_sampler_chain_add(s->smpl, llama_sampler_init_greedy());
+        return;
+    }
+    if (o.top_k > 0) llama_sampler_chain_add(s->smpl, llama_sampler_init_top_k(o.top_k));
+    llama_sampler_chain_add(s->smpl, llama_sampler_init_top_p(o.top_p, 1));
+    llama_sampler_chain_add(s->smpl, llama_sampler_init_temp(o.temp));
+    llama_sampler_chain_add(s->smpl, llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
+}
+
+std::shared_ptr<Session> load_session(const std::string& path, const LoadOptions& o,
+                                      const std::vector<ggml_backend_dev_t>& htp) {
+    auto s = std::make_shared<Session>();
+    const bool npu = !htp.empty();
+    s->backend = npu ? "NPU" : "CPU";
+
+    std::vector<ggml_backend_dev_t> devices(htp);
+    if (npu) devices.resize((size_t) std::max(1, std::min(o.n_htp, (int) htp.size())));
+    devices.push_back(nullptr);
+
+    llama_model_params mparams = llama_model_default_params();
+    mparams.n_gpu_layers = npu ? 99 : 0;
+    mparams.devices = devices.data();
+    if (o.paged) mparams.use_extra_bufts = false;
+    s->model = llama_model_load_from_file(path.c_str(), mparams);
+    if (!s->model) {
+        LOGW("model load failed on %s", s->backend.c_str());
+        return nullptr;
+    }
+    s->vocab = llama_model_get_vocab(s->model);
+
+    const int cores = std::max(1, (int) std::thread::hardware_concurrency());
+    int n_decode = npu ? std::min(4, cores) : std::max(1, std::min(6, cores - 2));
+    int n_prefill = std::min(6, cores);
+    char prop[PROP_VALUE_MAX] = {0};
+    if (__system_property_get("debug.llama.nthreads", prop) > 0) {
+        const int v = atoi(prop);
+        if (v >= 1 && v <= 16) { n_decode = v; n_prefill = v; }
+    }
+
+    llama_context_params cparams = llama_context_default_params();
+    const int trained = llama_model_n_ctx_train(s->model);
+    cparams.n_ctx = (uint32_t) (trained > 0 ? std::min(o.n_ctx, trained) : o.n_ctx);
+    cparams.n_batch = 512;
+    cparams.n_ubatch = 512;
+    cparams.n_threads = n_decode;
+    cparams.n_threads_batch = n_prefill;
+    cparams.flash_attn_type = o.flash_attn ? LLAMA_FLASH_ATTN_TYPE_ENABLED
+                                           : LLAMA_FLASH_ATTN_TYPE_AUTO;
+    ggml_type kv_type = GGML_TYPE_Q8_0;
+    if (__system_property_get("debug.llama.kvtype", prop) > 0 && strcmp(prop, "f16") == 0) {
+        kv_type = GGML_TYPE_F16;
+    }
+    cparams.type_k = kv_type;
+    cparams.type_v = kv_type;
+    s->ctx = llama_init_from_model(s->model, cparams);
+    if (!s->ctx) {
+        LOGW("context init failed on %s", s->backend.c_str());
+        return nullptr;
+    }
+    s->n_ctx = (int) llama_n_ctx(s->ctx);
+    llama_set_abort_callback(s->ctx, [](void* data) {
+        return static_cast<Session*>(data)->cancel.load();
+    }, s.get());
+    add_samplers(s.get(), o);
+    LOGI("model loaded on %s (n_ctx=%d, threads=%d/%d, htp=%d)", s->backend.c_str(), s->n_ctx,
+         n_decode, n_prefill, (int) devices.size() - 1);
+    return s;
 }
 }
 
@@ -187,87 +298,48 @@ Java_com_coding_assistant_ai_LlamaEngine_nativeInit(
 
 JNIEXPORT jlong JNICALL
 Java_com_coding_assistant_ai_LlamaEngine_nativeLoadModel(
-        JNIEnv* env, jobject, jstring jPath, jint nCtx, jint nGpuLayers,
-        jboolean flashAttn, jfloat temp, jfloat topP, jint topK, jint nUseDevices) {
-    const char* path = env->GetStringUTFChars(jPath, nullptr);
+        JNIEnv* env, jobject, jbyteArray jPath, jint nCtx, jboolean allowNpu,
+        jboolean flashAttn, jboolean paged, jfloat temp, jfloat topP, jint topK, jint nUseDevices) {
+    const std::string path = to_string(env, jPath);
+    const LoadOptions options{(int) nCtx, (int) nUseDevices, (bool) flashAttn, (bool) paged,
+                              temp, topP, (int) topK};
 
-    auto s = std::make_shared<Session>();
-    std::string backend_name;
-    auto htp = collect_htp_devices(backend_name);
-    s->backend = backend_name;
+    std::shared_ptr<Session> s;
+    if (allowNpu) {
+        const auto htp = collect_htp_devices();
+        if (!htp.empty()) s = load_session(path, options, htp);
+    }
+    if (!s) s = load_session(path, options, {});
+    if (!s) return 0;
 
-    llama_model_params mparams = llama_model_default_params();
-    mparams.n_gpu_layers = (int) nGpuLayers;
-    std::vector<ggml_backend_dev_t> devlist;
-    if (!htp.empty()) {
-        int use = (int) nUseDevices;
-        if (use < 1) use = 1;
-        if (use > (int) htp.size()) use = (int) htp.size();
-        devlist.assign(htp.begin(), htp.begin() + use);
-        devlist.push_back(nullptr);
-        mparams.devices = devlist.data();
-        LOGI("using %d of %d HTP sessions", use, (int) htp.size());
-    }
-
-    s->model = llama_model_load_from_file(path, mparams);
-    env->ReleaseStringUTFChars(jPath, path);
-    if (!s->model) {
-        LOGW("model load failed");
-        return 0;
-    }
-    s->vocab = llama_model_get_vocab(s->model);
-
-    llama_context_params cparams = llama_context_default_params();
-    cparams.n_ctx   = (uint32_t) nCtx;
-    cparams.n_batch  = 512;
-    cparams.n_ubatch = 512;
-    int n_decode = 4;
-    int n_prefill = 6;
-    char prop[PROP_VALUE_MAX] = {0};
-    if (__system_property_get("debug.llama.nthreads", prop) > 0) {
-        int v = atoi(prop);
-        if (v >= 1 && v <= 16) { n_decode = v; n_prefill = v; }
-    }
-    cparams.n_threads       = n_decode;
-    cparams.n_threads_batch = n_prefill;
-    LOGI("n_threads=%d n_threads_batch=%d", n_decode, n_prefill);
-    cparams.flash_attn_type = flashAttn ? LLAMA_FLASH_ATTN_TYPE_ENABLED
-                                        : LLAMA_FLASH_ATTN_TYPE_AUTO;
-    ggml_type kv_type = GGML_TYPE_Q8_0;
-    if (__system_property_get("debug.llama.kvtype", prop) > 0 && strcmp(prop, "f16") == 0) {
-        kv_type = GGML_TYPE_F16;
-    }
-    cparams.type_k = kv_type;
-    cparams.type_v = kv_type;
-    LOGI("kv cache type=%s", kv_type == GGML_TYPE_F16 ? "f16" : "q8_0");
-    s->ctx = llama_init_from_model(s->model, cparams);
-    if (!s->ctx) {
-        LOGW("context init failed");
-        return 0;
-    }
-    s->n_ctx = (int) nCtx;
-
-    auto sparams = llama_sampler_chain_default_params();
-    s->smpl = llama_sampler_chain_init(sparams);
-    llama_sampler_chain_add(s->smpl,
-        llama_sampler_init_penalties( 128,  1.1f,  0.0f,  0.0f));
-    if (temp <= 0.0f) {
-        llama_sampler_chain_add(s->smpl, llama_sampler_init_greedy());
-    } else {
-        if (topK > 0) llama_sampler_chain_add(s->smpl, llama_sampler_init_top_k((int) topK));
-        llama_sampler_chain_add(s->smpl, llama_sampler_init_top_p(topP, 1));
-        llama_sampler_chain_add(s->smpl, llama_sampler_init_temp(temp));
-        llama_sampler_chain_add(s->smpl, llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
-    }
-
-    LOGI("model loaded on %s backend (n_ctx=%d, ngl=%d)", s->backend.c_str(), nCtx, (int) nGpuLayers);
-
-    jlong handle = reinterpret_cast<jlong>(s.get());
-    {
-        std::lock_guard<std::mutex> lk(g_reg_mtx);
-        g_sessions[handle] = s;
-    }
+    const jlong handle = reinterpret_cast<jlong>(s.get());
+    std::lock_guard<std::mutex> lk(g_reg_mtx);
+    g_sessions[handle] = s;
     return handle;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_coding_assistant_ai_LlamaEngine_nativeNpuDeviceCount(JNIEnv*, jobject) {
+    return (jint) collect_htp_devices().size();
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_coding_assistant_ai_LlamaEngine_nativePageOut(JNIEnv*, jobject, jlong budgetBytes) {
+    return (jlong) idle_memory::page_out((int64_t) budgetBytes);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_coding_assistant_ai_LlamaEngine_nativeContextSize(JNIEnv*, jobject, jlong h) {
+    auto s = acquire(h);
+    return s ? (jint) s->n_ctx : 0;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_coding_assistant_ai_LlamaEngine_nativeArchitecture(JNIEnv* env, jobject, jlong h) {
+    auto s = acquire(h);
+    char buf[64] = {0};
+    if (s && s->model) llama_model_meta_val_str(s->model, "general.architecture", buf, sizeof(buf));
+    return env->NewStringUTF(buf);
 }
 
 JNIEXPORT jfloat JNICALL
@@ -289,6 +361,12 @@ Java_com_coding_assistant_ai_LlamaEngine_nativeBackend(JNIEnv* env, jobject, jlo
 }
 
 JNIEXPORT void JNICALL
+Java_com_coding_assistant_ai_LlamaEngine_nativeArm(JNIEnv*, jobject, jlong h) {
+    auto s = acquire(h);
+    if (s) s->cancel = false;
+}
+
+JNIEXPORT void JNICALL
 Java_com_coding_assistant_ai_LlamaEngine_nativeCancel(JNIEnv*, jobject, jlong h) {
     auto s = acquire(h);
     if (s) s->cancel = true;
@@ -296,85 +374,68 @@ Java_com_coding_assistant_ai_LlamaEngine_nativeCancel(JNIEnv*, jobject, jlong h)
 
 JNIEXPORT jint JNICALL
 Java_com_coding_assistant_ai_LlamaEngine_nativeCountTokens(
-        JNIEnv* env, jobject, jlong h, jstring jText) {
+        JNIEnv* env, jobject, jlong h, jbyteArray jText) {
     auto s = acquire(h);
     if (!s || !s->vocab || !jText) return 0;
-    const char* t = env->GetStringUTFChars(jText, nullptr);
-    if (!t) return 0;
-    const int len = (int) strlen(t);
-    int n = -llama_tokenize(s->vocab, t, len, nullptr, 0, false, true);
-    env->ReleaseStringUTFChars(jText, t);
+    const std::string text = to_string(env, jText);
+    const int n = -llama_tokenize(s->vocab, text.data(), (int) text.size(), nullptr, 0, false, true);
     return n < 0 ? 0 : n;
 }
 
-JNIEXPORT jstring JNICALL
+JNIEXPORT jbyteArray JNICALL
 Java_com_coding_assistant_ai_LlamaEngine_nativeApplyChatTemplate(
         JNIEnv* env, jobject, jlong h, jobjectArray jRoles, jobjectArray jContents,
         jboolean addAssistant) {
     auto s = acquire(h);
-    if (!s || !s->model) return env->NewStringUTF("");
+    if (!s || !s->model) return to_bytes(env, "");
     const char* tmpl = llama_model_chat_template(s->model, nullptr);
-    if (!tmpl) return env->NewStringUTF("");
+    if (!tmpl) return to_bytes(env, "");
 
     const int n = env->GetArrayLength(jRoles);
-    if (n != env->GetArrayLength(jContents)) return env->NewStringUTF("");
+    if (n != env->GetArrayLength(jContents)) return to_bytes(env, "");
 
-    std::vector<jstring> jr(n), jc(n);
-    std::vector<const char*> cr(n), cc(n);
+    std::vector<std::string> roles(n), contents(n);
     std::vector<llama_chat_message> msgs(n);
     size_t total = 0;
     for (int i = 0; i < n; i++) {
-        jr[i] = (jstring) env->GetObjectArrayElement(jRoles, i);
-        jc[i] = (jstring) env->GetObjectArrayElement(jContents, i);
-        cr[i] = env->GetStringUTFChars(jr[i], nullptr);
-        cc[i] = env->GetStringUTFChars(jc[i], nullptr);
-        msgs[i].role = cr[i];
-        msgs[i].content = cc[i];
-        total += strlen(cr[i]) + strlen(cc[i]);
+        auto role = (jbyteArray) env->GetObjectArrayElement(jRoles, i);
+        auto content = (jbyteArray) env->GetObjectArrayElement(jContents, i);
+        roles[i] = to_string(env, role);
+        contents[i] = to_string(env, content);
+        env->DeleteLocalRef(role);
+        env->DeleteLocalRef(content);
+        msgs[i] = {roles[i].c_str(), contents[i].c_str()};
+        total += roles[i].size() + contents[i].size();
     }
 
     std::vector<char> buf(total * 2 + 1024);
-    int32_t written = llama_chat_apply_template(tmpl, msgs.data(), (size_t) n,
-                                                (bool) addAssistant, buf.data(), (int32_t) buf.size());
+    int32_t written = llama_chat_apply_template(tmpl, msgs.data(), (size_t) n, (bool) addAssistant,
+                                                buf.data(), (int32_t) buf.size());
     if (written > (int32_t) buf.size()) {
         buf.resize(written + 1);
-        written = llama_chat_apply_template(tmpl, msgs.data(), (size_t) n,
-                                            (bool) addAssistant, buf.data(), (int32_t) buf.size());
+        written = llama_chat_apply_template(tmpl, msgs.data(), (size_t) n, (bool) addAssistant,
+                                            buf.data(), (int32_t) buf.size());
     }
-
-    for (int i = 0; i < n; i++) {
-        env->ReleaseStringUTFChars(jr[i], cr[i]);
-        env->ReleaseStringUTFChars(jc[i], cc[i]);
-        env->DeleteLocalRef(jr[i]);
-        env->DeleteLocalRef(jc[i]);
-    }
-
-    if (written < 0) {
-        LOGW("chat template not supported by llama.cpp renderer — using fallback format");
-        return env->NewStringUTF("");
-    }
-    return env->NewStringUTF(std::string(buf.data(), written).c_str());
+    return to_bytes(env, written < 0 ? std::string() : std::string(buf.data(), written));
 }
 
-JNIEXPORT jstring JNICALL
+JNIEXPORT jbyteArray JNICALL
 Java_com_coding_assistant_ai_LlamaEngine_nativeGenerate(
-        JNIEnv* env, jobject, jlong h, jstring jPrompt, jint maxTokens, jint nKeepHead, jobject cb) {
+        JNIEnv* env, jobject, jlong h, jbyteArray jPrompt, jint maxTokens, jint nKeepHead, jobject cb) {
     auto sp = acquire(h);
-    if (!sp || !sp->ctx) return env->NewStringUTF("");
+    if (!sp || !sp->ctx) return to_bytes(env, "");
     Session* s = sp.get();
     std::lock_guard<std::mutex> gen_lock(s->gen_mtx);
-    s->cancel = false;
-
-    const char* prompt = env->GetStringUTFChars(jPrompt, nullptr);
-    std::string promptStr(prompt);
-    env->ReleaseStringUTFChars(jPrompt, prompt);
+    if (s->cancel) return to_bytes(env, "");
+    const std::string promptStr = to_string(env, jPrompt);
 
     int n_prompt = -llama_tokenize(s->vocab, promptStr.c_str(), (int) promptStr.size(),
                                    nullptr, 0, true, true);
+    if (n_prompt <= 0) return to_bytes(env, "");
     std::vector<llama_token> tokens(n_prompt);
     if (llama_tokenize(s->vocab, promptStr.c_str(), (int) promptStr.size(),
                        tokens.data(), (int) tokens.size(), true, true) < 0) {
-        return env->NewStringUTF("");
+        return to_bytes(env, "");
     }
 
     int max_prompt = s->n_ctx - (int) maxTokens - 4;
@@ -401,13 +462,11 @@ Java_com_coding_assistant_ai_LlamaEngine_nativeGenerate(
         if (n_keep < 0) n_keep = 0;
     }
 
-    if (n_keep == 0) {
-        llama_memory_clear(mem, true);
-        s->n_past = 0;
-    } else {
-        llama_memory_seq_rm(mem, 0, n_keep, -1);
-        s->n_past = n_keep;
+    if (n_keep == 0 || !llama_memory_seq_rm(mem, 0, n_keep, -1)) {
+        forget_context(s);
+        n_keep = 0;
     }
+    s->n_past = n_keep;
 
     const int n_batch = 512;
     const int64_t t_start = ggml_time_us();
@@ -416,15 +475,15 @@ Java_com_coding_assistant_ai_LlamaEngine_nativeGenerate(
         llama_batch batch = llama_batch_get_one(tokens.data() + i, n);
         if (llama_decode(s->ctx, batch) != 0) {
             LOGW("prompt decode failed at %d/%d", i, n_tok);
-            s->cached_tokens.clear();
-            return env->NewStringUTF("");
+            forget_context(s);
+            return to_bytes(env, "");
         }
         s->n_past += n;
     }
     const int64_t t_prefill = ggml_time_us();
     const int n_prefilled = n_tok - n_keep;
 
-    if (s->cancel) { s->cached_tokens.clear(); return env->NewStringUTF(""); }
+    if (s->cancel) { forget_context(s); return to_bytes(env, ""); }
     s->cached_tokens = tokens;
 
     int n_gen = 0;
@@ -439,7 +498,7 @@ Java_com_coding_assistant_ai_LlamaEngine_nativeGenerate(
     LOGI("perf[%s]: prefill %.1f t/s (%d/%d tok, %d cached%s), decode %.1f t/s (%d tok)",
          s->backend.c_str(), pp_tps, n_prefilled, n_tok, n_keep, trimmed ? ", TRIMMED" : "",
          tg_tps, n_gen);
-    return env->NewStringUTF(out.c_str());
+    return to_bytes(env, out);
 }
 
 JNIEXPORT jboolean JNICALL
@@ -466,15 +525,9 @@ Java_com_coding_assistant_ai_LlamaEngine_nativeInitMtmd(
     return JNI_TRUE;
 }
 
-JNIEXPORT jboolean JNICALL
-Java_com_coding_assistant_ai_LlamaEngine_nativeMultimodalReady(JNIEnv*, jobject, jlong h) {
-    auto s = acquire(h);
-    return (s && s->mctx) ? JNI_TRUE : JNI_FALSE;
-}
-
-JNIEXPORT jstring JNICALL
+JNIEXPORT jbyteArray JNICALL
 Java_com_coding_assistant_ai_LlamaEngine_nativeGenerateMultimodal(
-        JNIEnv* env, jobject, jlong h, jstring jPrompt, jobjectArray jPaths,
+        JNIEnv* env, jobject, jlong h, jbyteArray jPrompt, jobjectArray jPaths,
         jint maxTokens, jobject cb, jobjectArray jErr) {
     auto setErr = [&](const char* msg) {
         if (jErr && env->GetArrayLength(jErr) > 0) {
@@ -484,15 +537,12 @@ Java_com_coding_assistant_ai_LlamaEngine_nativeGenerateMultimodal(
         }
     };
     auto sp = acquire(h);
-    if (!sp || !sp->ctx) { setErr("engine not initialized"); return env->NewStringUTF(""); }
+    if (!sp || !sp->ctx) { setErr("engine not initialized"); return to_bytes(env, ""); }
     Session* s = sp.get();
-    if (!s->mctx)      { setErr("multimodal projector not loaded"); return env->NewStringUTF(""); }
+    if (!s->mctx)      { setErr("multimodal projector not loaded"); return to_bytes(env, ""); }
     std::lock_guard<std::mutex> gen_lock(s->gen_mtx);
-    s->cancel = false;
-
-    const char* prompt = env->GetStringUTFChars(jPrompt, nullptr);
-    std::string promptStr(prompt);
-    env->ReleaseStringUTFChars(jPrompt, prompt);
+    if (s->cancel) return to_bytes(env, "");
+    const std::string promptStr = to_string(env, jPrompt);
 
     std::vector<mtmd_bitmap*> owned;
     std::vector<const mtmd_bitmap*> bmps;
@@ -511,7 +561,7 @@ Java_com_coding_assistant_ai_LlamaEngine_nativeGenerateMultimodal(
     if (nFailed > 0) {
         for (auto* b : owned) mtmd_bitmap_free(b);
         setErr("could not load the attached image/audio file (it may have been deleted)");
-        return env->NewStringUTF("");
+        return to_bytes(env, "");
     }
 
     mtmd_input_text txt;
@@ -526,12 +576,10 @@ Java_com_coding_assistant_ai_LlamaEngine_nativeGenerateMultimodal(
         mtmd_input_chunks_free(chunks);
         for (auto* b : owned) mtmd_bitmap_free(b);
         setErr("failed to encode the attached media for this model");
-        return env->NewStringUTF("");
+        return to_bytes(env, "");
     }
 
-    llama_memory_clear(llama_get_memory(s->ctx), true);
-    s->n_past = 0;
-    s->cached_tokens.clear();
+    forget_context(s);
     llama_pos new_n_past = 0;
     int32_t er = mtmd_helper_eval_chunks(s->mctx, s->ctx, chunks, 0, 0, 512, true, &new_n_past);
     s->n_past = (int) new_n_past;
@@ -539,13 +587,15 @@ Java_com_coding_assistant_ai_LlamaEngine_nativeGenerateMultimodal(
     for (auto* b : owned) mtmd_bitmap_free(b);
     if (er != 0) {
         LOGW("mtmd_helper_eval_chunks failed er=%d", er);
+        forget_context(s);
+        if (s->cancel) return to_bytes(env, "");
         setErr("failed to evaluate the attached media");
-        return env->NewStringUTF("");
+        return to_bytes(env, "");
     }
 
     std::string out = sample_and_stream(env, s, (int) maxTokens, cb);
     LOGI("mm generate done: %d chars out (n_past=%d)", (int) out.size(), s->n_past);
-    return env->NewStringUTF(out.c_str());
+    return to_bytes(env, out);
 }
 
 JNIEXPORT void JNICALL

@@ -90,11 +90,16 @@ class FunctionCallingInterpreterTest {
 
     @Test
     fun `strip call syntax leaves only the prose`() {
-        val stripped = parser.stripCallSyntax(
+        val result = parser.parse(
             """I'll create the file now.
             {"function": "write_file", "args": {"filePath": "a.html", "content": "<h1>x</h1>"}}"""
-        )
-        assertEquals("I'll create the file now.", stripped)
-        assertTrue(!stripped.contains("write_file"))
+        ) as FunctionCallingInterpreter.ParseResult.FunctionCallDetected
+        assertEquals("I'll create the file now.", result.prose)
+    }
+
+    @Test
+    fun `a call cut off by the token limit is never run`() {
+        val result = parser.parse("""Writing. {"function": "write_file", "args": {"filePath": "a.kt", "content": "fun a""")
+        assertEquals(FunctionCallingInterpreter.ParseResult.Malformed("Writing."), result)
     }
 }
