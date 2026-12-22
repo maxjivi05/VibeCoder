@@ -10,7 +10,36 @@
  
      uint64_t                cached_uid = 0;
      std::vector<htp_opnode> cached_nodes;
-@@ -1909,6 +1912,14 @@
+@@ -469,12 +472,28 @@
+     bool     mapped;
+     bool     pinned;
+     bool     extended;
++    bool     narrow = false;
+ 
+     const char * c_name() const { return sess->c_name(); }
+     uint8_t *    base()   const { return mem ? mem->base : nullptr; }
+     size_t       size()   const { return mem ? mem->size : 0;  }
+     int          fd()     const { return mem ? mem->fd   : -1; }
+ 
++    void mmap_extended() {
++        if (!this->mem || this->mapped || !this->extended) return;
++
++        for (fastrpc_map_flags flags : { FASTRPC_MAP_FD_DELAYED_EXTENDED, FASTRPC_MAP_FD_EXTENDED }) {
++            if (fastrpc_mmap(sess->domain_id, fd(), (void *) base(), 0, size(), flags) == 0) {
++                this->mapped = true;
++                return;
++            }
++        }
++
++        GGML_LOG_WARN("ggml-hex: %s extended mapping of %zu bytes refused, using the 32-bit window\n", sess->c_name(), size());
++        this->extended = false;
++        this->narrow   = true;
++    }
++
+     void mmap() {
+         if (!this->mem)   return;
+         if (this->mapped) return;
+@@ -1909,6 +1928,14 @@
      flush_batch();
  }
  
@@ -25,7 +54,7 @@
  void ggml_hexagon_session::flush_pending(bool all) {
      for (auto & sub : this->mdev.sessions) {
          sub->flush_pending(all);
-@@ -1942,12 +1953,16 @@
+@@ -1942,12 +1969,16 @@
          }
  
          if (err != 0) {
@@ -44,7 +73,7 @@
          }
  
          if (rsp.status > HTP_STATUS_OK) {
-@@ -1981,8 +1996,20 @@
+@@ -1981,8 +2012,20 @@
  void ggml_hexagon_session::flush_batch(size_t min_ops) {
      if (op_batch->n_ops < min_ops) { return; }
  
@@ -66,7 +95,7 @@
  
      htp_opbatch_req req {};
      dspqueue_buffer dbuf{};
-@@ -1993,6 +2020,10 @@
+@@ -1993,6 +2036,10 @@
  
      if (!op_queue->push(req, dbuf, op_batch, seq)) {
          flush_pending(false);
@@ -77,7 +106,7 @@
          op_queue->push(req, dbuf, op_batch, seq);
      }
  
-@@ -2012,7 +2043,11 @@
+@@ -2012,7 +2059,11 @@
  
          int err = dspqueue_write(sub->queue, 0, 1, &sub_dbuf, sizeof(sub_req), (const uint8_t*) &sub_req, DSPQUEUE_TIMEOUT);
          if (err != 0) {
@@ -90,7 +119,7 @@
          }
      }
  
-@@ -2020,7 +2055,10 @@
+@@ -2020,7 +2071,10 @@
  
      int err = dspqueue_write(this->queue, 0, 1, &dbuf, sizeof(req), (const uint8_t*) &req, DSPQUEUE_TIMEOUT);
      if (err != 0) {
@@ -102,7 +131,19 @@
      }
  
      op_batch->reset();
-@@ -2564,7 +2602,7 @@
+@@ -2034,7 +2088,10 @@
+             return;
+         }
+         if (ggml_backend_buffer_get_usage(t->buffer) == GGML_BACKEND_BUFFER_USAGE_WEIGHTS) {
+-            sbuf->extended = opt_dma64;
++            sbuf->extended = opt_dma64 && !sbuf->narrow;
++            if (sbuf->sess == this) {
++                sbuf->mmap_extended();
++            }
+         }
+         if (sbuf->sess == this) {
+             if (!sbuf->mapped) {
+@@ -2564,7 +2621,7 @@
          // Stop dspqueue/opbatch processing
          err = htp_iface_stop(this->handle);
          if (err != 0) {
@@ -111,7 +152,7 @@
          }
      }
  
-@@ -2608,7 +2646,7 @@
+@@ -2608,7 +2665,7 @@
      if (this->valid_queue) {
          err = dspqueue_close(queue);
          if (err != 0) {
@@ -120,7 +161,7 @@
          }
      }
  
-@@ -2776,7 +2814,7 @@
+@@ -2776,7 +2833,7 @@
      // Wait until all pending ops complete
      sess->flush_sync();
      if (sess->last_error > HTP_STATUS_OK) {
@@ -129,7 +170,7 @@
      }
  }
  
-@@ -3095,11 +3133,14 @@
+@@ -3095,11 +3152,14 @@
          if ((int32_t)(fence[0].load(std::memory_order_acquire) - hex_event->seq) >= 0) {
              uint32_t status = fence[1].load(std::memory_order_acquire);
              if (status > HTP_STATUS_OK) {
@@ -145,7 +186,7 @@
          std::this_thread::yield();
      }
  }
-@@ -3167,7 +3208,7 @@
+@@ -3167,7 +3227,7 @@
                  sess->c_name(), tensor->name, data, offset, size, tensor->buffer ? (int) tensor->buffer->usage : -1);
      sess->flush_sync();
      if (sess->last_error > HTP_STATUS_OK) {
@@ -154,7 +195,7 @@
      }
      ggml_backend_tensor_get(tensor, data, offset, size);
  }
-@@ -3199,7 +3240,7 @@
+@@ -3199,7 +3259,7 @@
                  sess->c_name(), tensor->name, data, offset, size, n_copies, stride_tensor, stride_data, tensor->buffer ? (int) tensor->buffer->usage : -1);
      sess->flush_sync();
      if (sess->last_error > HTP_STATUS_OK) {
@@ -163,7 +204,7 @@
      }
      ggml_backend_tensor_get_2d(tensor, data, offset, size, n_copies, stride_tensor, stride_data);
  }
-@@ -3239,6 +3280,10 @@
+@@ -3239,6 +3299,10 @@
      auto dev_ctx = static_cast<ggml_backend_hexagon_device_context *>(dev->context);
      auto sess    = dev_ctx->session();
  
@@ -174,3 +215,13 @@
      return new ggml_backend{
          /* .guid      = */ ggml_backend_hexagon_guid(),
          /* .interface = */ hexagon_backend_i,
+@@ -3257,7 +3321,8 @@
+ }
+ 
+ static const char * ggml_backend_hexagon_device_get_description(ggml_backend_dev_t dev) {
+-    return "Hexagon";
++    static const std::string description = "Hexagon v" + std::to_string(opt_arch);
++    return description.c_str();
+     GGML_UNUSED(dev);
+ }
+ 

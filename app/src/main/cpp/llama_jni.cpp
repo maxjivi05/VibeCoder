@@ -10,6 +10,7 @@
 #include <vector>
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
@@ -269,6 +270,15 @@ std::vector<ggml_backend_dev_t> collect_htp_devices() {
     return devs;
 }
 
+constexpr int kLargeModelSessionArch = 81;
+
+int session_count(ggml_backend_dev_t dev, int wanted) {
+    int arch = 0;
+    const char* text = ggml_backend_dev_description(dev);
+    if (text) sscanf(text, "Hexagon v%d", &arch);
+    return arch >= kLargeModelSessionArch ? 1 : wanted;
+}
+
 struct LoadOptions {
     int n_ctx;
     int n_htp;
@@ -300,7 +310,7 @@ std::shared_ptr<Session> load_session(const std::string& path, const LoadOptions
     s->backend = !npu ? "CPU" : o.npu_layers < 0 ? "NPU" : "NPU + CPU";
 
     std::vector<ggml_backend_dev_t> devices(htp);
-    if (npu) devices.resize((size_t) std::max(1, std::min(o.n_htp, (int) htp.size())));
+    if (npu) devices.resize((size_t) std::max(1, std::min(session_count(htp[0], o.n_htp), (int) htp.size())));
     devices.push_back(nullptr);
 
     llama_model_params mparams = llama_model_default_params();

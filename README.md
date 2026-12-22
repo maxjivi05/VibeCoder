@@ -27,11 +27,12 @@ The prebuilt engine is llama.cpp `b13623`. `libllama`, `libggml`, `libggml-base`
 `app/src/main/jniLibs/arm64-v8a/` are built from that tag with `GGML_HEXAGON=ON`, `GGML_HEXAGON_STUB=ON`
 and `GGML_OPENCL=OFF`. `libggml-hexagon` is built from the
 same tag with `app/src/main/cpp/patches/ggml-hexagon-recover.patch`, which reports NPU failures to the
-caller instead of aborting the app. The NPU libraries in `app/src/main/assets/hexagon.zip.xz` come from the official `llama-b13623-bin-android-arm64-snapdragon.tar.gz` release
+caller instead of aborting the app and falls back to the 32-bit window when an extended mapping is refused. The NPU libraries in `app/src/main/assets/hexagon.zip.xz` come from the official `llama-b13623-bin-android-arm64-snapdragon.tar.gz` release
 (SHA-256 `ed99d57adc291173a8285c40d44a2d2b56a1562191f17470df8ebd4639cdfaa2`). Update all of them, the
 headers and `cpp/mtmd` together.
 
-NPU generations covered: Hexagon v73, v75, v79, v81 and v85.
+NPU generations covered: Hexagon v73, v75, v79, v81 and v85. v81 and newer run the whole model in one NPU session; older
+ones split large models across several.
 
 ## Layout
 
