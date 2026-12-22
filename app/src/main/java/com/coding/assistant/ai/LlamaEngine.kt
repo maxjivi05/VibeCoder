@@ -43,6 +43,8 @@ class LlamaEngine(
     @Volatile override var architecture: String = ""
         private set
     @Volatile var allowNpu: Boolean = config.allowNpu
+    @Volatile private var npuFailed = false
+
     @Volatile var npuDeviceCount: Int = 0
         private set
     @Volatile private var loadedContext: Int = 0
@@ -63,7 +65,10 @@ class LlamaEngine(
     @Volatile var npuError: String = ""
         private set
 
-    fun retryNpu() = guard.reset()
+    fun retryNpu() {
+        npuFailed = false
+        guard.reset()
+    }
 
     data class PerfStats(val prefillTps: Float = 0f, val decodeTps: Float = 0f, val tokens: Long = 0L)
     private val _perf = MutableStateFlow(PerfStats())
@@ -88,6 +93,7 @@ class LlamaEngine(
 
     suspend fun switchModel(newModelPath: String): Result<Unit> {
         release()
+        npuFailed = false
         activeModelPath = newModelPath
         return initialize()
     }
@@ -98,7 +104,7 @@ class LlamaEngine(
                 _state.value = EngineState.Ready
                 return@withLock Result.success(Unit)
             }
-            val tryNpu = allowNpu && guard.allowed
+            val tryNpu = allowNpu && guard.allowed && !npuFailed
             try {
                 val modelFile = File(activeModelPath)
                 if (!modelFile.exists()) {
@@ -142,6 +148,7 @@ class LlamaEngine(
                     activeBackend == "NPU" -> NpuStatus.IN_USE
                     activeBackend != "CPU" -> NpuStatus.SHARED
                     !allowNpu -> NpuStatus.OFF
+                    npuFailed -> NpuStatus.FAILED
                     !tryNpu -> NpuStatus.CRASHED
                     npuDeviceCount == 0 -> NpuStatus.NOT_FOUND
                     !plan.allowNpu -> NpuStatus.NO_ROOM
@@ -254,6 +261,22 @@ class LlamaEngine(
         keepHeadTokens: Int = 0,
         maxTokens: Int = genTokens,
         onText: (String) -> Unit = {},
+    ): GenerationResult {
+        val before = producedTokens.get()
+        val result = generateOnce(prompt, mediaPaths, keepHeadTokens, maxTokens, onText)
+        if (!npuFailed || activeBackend == "CPU") return result
+        release()
+        val reloaded = initialize()
+        if (reloaded.isFailure || producedTokens.get() != before) return result
+        return generateOnce(prompt, mediaPaths, keepHeadTokens, maxTokens.coerceAtMost(genTokens), onText)
+    }
+
+    private suspend fun generateOnce(
+        prompt: String,
+        mediaPaths: List<String>,
+        keepHeadTokens: Int,
+        maxTokens: Int,
+        onText: (String) -> Unit,
     ): GenerationResult = withContext(Dispatchers.IO) {
         engineMutex.withLock {
             val h = handle
@@ -290,6 +313,7 @@ class LlamaEngine(
             } finally {
                 cancelHook?.dispose()
                 if (firstNpuRun) guard.leave(NpuGuard.Stage.REPLY)
+                if (nativeNpuFailed(h)) npuFailed = true
                 npuProven = true
             }
         }
@@ -333,6 +357,7 @@ class LlamaEngine(
     private external fun nativeMemorySpeed(threads: Int): Double
     private external fun nativeNpuError(): ByteArray
     private external fun nativeNpuDeviceCount(): Int
+    private external fun nativeNpuFailed(handle: Long): Boolean
     private external fun nativeContextSize(handle: Long): Int
     private external fun nativeArchitecture(handle: Long): String
     private external fun nativeBackend(handle: Long): String

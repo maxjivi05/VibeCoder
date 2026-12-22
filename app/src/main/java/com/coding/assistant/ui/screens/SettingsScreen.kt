@@ -13,6 +13,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Key
@@ -24,19 +25,25 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.coding.assistant.BuildConfig
 import com.coding.assistant.MainApplication
 import com.coding.assistant.R
+import com.coding.assistant.ai.CrashReport
 import com.coding.assistant.ai.LlamaEngine
 import com.coding.assistant.ai.MemoryFit
 import com.coding.assistant.ai.NpuStatus
@@ -71,6 +78,8 @@ import com.coding.assistant.ui.theme.TextSecondary
 import com.coding.assistant.ui.theme.TextTertiary
 import com.coding.assistant.ui.theme.Warning
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 
 @Composable
 fun SettingsScreen(app: MainApplication, onOpenModels: () -> Unit, onOpenConnectors: () -> Unit) {
@@ -88,8 +97,32 @@ fun SettingsScreen(app: MainApplication, onOpenModels: () -> Unit, onOpenConnect
             StorageSection(app)
             Section(stringResource(R.string.settings_about)) {
                 ValueRow(stringResource(R.string.version), BuildConfig.VERSION_NAME)
+                LastCrash()
             }
         }
+    }
+}
+
+@Composable
+private fun LastCrash() {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val report by produceState<String?>(null) { value = withContext(Dispatchers.IO) { CrashReport.latest(context) } }
+    var open by rememberSaveable { mutableStateOf(false) }
+    val text = report ?: return
+    RowDivider()
+    LinkRow(
+        Icons.Default.BugReport, stringResource(R.string.last_crash), text.lineSequence().first(),
+        onClick = {
+            open = !open
+            clipboard.setText(AnnotatedString(text))
+        },
+    )
+    AnimatedVisibility(open) {
+        Text(
+            text, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = TextSecondary,
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+        )
     }
 }
 

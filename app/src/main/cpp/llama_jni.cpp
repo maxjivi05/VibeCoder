@@ -1,5 +1,6 @@
 #include <jni.h>
 #include <android/log.h>
+#include <android/set_abort_message.h>
 #include <atomic>
 #include <memory>
 #include <mutex>
@@ -8,6 +9,7 @@
 #include <unordered_map>
 #include <vector>
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 
@@ -46,6 +48,7 @@ struct Session {
     std::vector<llama_token> cached_tokens;
     std::vector<Checkpoint> checkpoints;
     bool needs_checkpoints = false;
+    std::atomic<bool> npu_failed{false};
 
     ~Session() {
         if (mctx)  mtmd_free(mctx);
@@ -136,6 +139,42 @@ int rewind_to(Session* s, int common) {
     return 0;
 }
 
+std::atomic<int> g_npu_failures{0};
+std::mutex g_npu_error_mtx;
+std::string g_npu_error;
+
+void report_npu_error(const char* text) {
+    std::lock_guard<std::mutex> lk(g_npu_error_mtx);
+    if (g_npu_error.size() < 600) g_npu_error += text;
+    g_npu_failures++;
+}
+
+bool decode(Session* s, llama_token* tokens, int count) {
+    const int failures = g_npu_failures;
+    int status = -1;
+    try {
+        status = llama_decode(s->ctx, llama_batch_get_one(tokens, count));
+        if (s->backend != "CPU") llama_synchronize(s->ctx);
+    } catch (const std::exception& e) {
+        report_npu_error(e.what());
+    }
+    if (g_npu_failures != failures) s->npu_failed = true;
+    return status == 0 && !s->npu_failed;
+}
+
+bool try_npu(Session* s) {
+    std::vector<llama_token> tokens((size_t) std::min(512, s->n_ctx / 2), 1);
+    if (!decode(s, tokens.data(), (int) tokens.size()) || !decode(s, tokens.data(), 1)) return false;
+    const float* logits = llama_get_logits_ith(s->ctx, -1);
+    const int count = llama_vocab_n_tokens(s->vocab);
+    if (!logits || !std::all_of(logits, logits + count, [](float v) { return std::isfinite(v); })) {
+        report_npu_error("invalid output");
+        return false;
+    }
+    forget_context(s);
+    return true;
+}
+
 size_t incomplete_utf8_tail(const std::string& s) {
     const size_t n = s.size();
     for (size_t back = 1; back <= 3 && back <= n; back++) {
@@ -203,8 +242,7 @@ std::string sample_and_stream(JNIEnv* env, Session* s, int maxTokens, jobject cb
         }
         if (ends_with_turn_marker(out)) break;
         if (s->n_past >= s->n_ctx - 1) break;
-        llama_batch nb = llama_batch_get_one(&tok, 1);
-        if (llama_decode(s->ctx, nb) != 0) {
+        if (!decode(s, &tok, 1)) {
             forget_context(s);
             break;
         }
@@ -217,9 +255,6 @@ std::string sample_and_stream(JNIEnv* env, Session* s, int maxTokens, jobject cb
 }
 
 std::atomic<bool> g_backend_ready{false};
-std::mutex g_npu_error_mtx;
-std::string g_npu_error;
-
 std::vector<ggml_backend_dev_t> collect_htp_devices() {
     std::vector<ggml_backend_dev_t> devs;
     const size_t n = ggml_backend_dev_count();
@@ -352,13 +387,11 @@ Java_com_coding_assistant_ai_LlamaEngine_nativeInit(
 
     llama_log_set([](ggml_log_level level, const char* text, void*) {
         bool hex = text && strstr(text, "hex") != nullptr;
-        if (hex && level == GGML_LOG_LEVEL_ERROR) {
-            std::lock_guard<std::mutex> lk(g_npu_error_mtx);
-            g_npu_error = text;
-        }
+        if (hex && level == GGML_LOG_LEVEL_ERROR) report_npu_error(text);
         if (level >= GGML_LOG_LEVEL_WARN || hex)
             __android_log_print(ANDROID_LOG_INFO, hex ? "ggml-hex" : "llama", "%s", text);
     }, nullptr);
+    ggml_set_abort_callback([](const char* text) { android_set_abort_message(text); });
     llama_backend_init();
     LOGI("llama backend initialized (NDEV=%d)", use_ndev);
 }
@@ -375,7 +408,15 @@ Java_com_coding_assistant_ai_LlamaEngine_nativeLoadModel(
     std::shared_ptr<Session> s;
     if (allowNpu) {
         const auto htp = collect_htp_devices();
+        {
+            std::lock_guard<std::mutex> lk(g_npu_error_mtx);
+            if (!htp.empty()) g_npu_error.clear();
+        }
         if (!htp.empty()) s = load_session(path, options, htp);
+        if (s && !try_npu(s.get())) {
+            LOGW("the NPU could not run the model, using the CPU");
+            s.reset();
+        }
     }
     if (!s) s = load_session(path, options, {});
     if (!s) return 0;
@@ -390,6 +431,12 @@ JNIEXPORT jbyteArray JNICALL
 Java_com_coding_assistant_ai_LlamaEngine_nativeNpuError(JNIEnv* env, jobject) {
     std::lock_guard<std::mutex> lk(g_npu_error_mtx);
     return to_bytes(env, g_npu_error);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_coding_assistant_ai_LlamaEngine_nativeNpuFailed(JNIEnv*, jobject, jlong h) {
+    auto s = acquire(h);
+    return (jboolean) (s && s->npu_failed);
 }
 
 JNIEXPORT jint JNICALL
@@ -548,8 +595,7 @@ Java_com_coding_assistant_ai_LlamaEngine_nativeGenerate(
         for (int mark : marks) {
             if (mark > i && mark < end) end = mark;
         }
-        llama_batch batch = llama_batch_get_one(tokens.data() + i, end - i);
-        if (llama_decode(s->ctx, batch) != 0) {
+        if (!decode(s, tokens.data() + i, end - i)) {
             LOGW("prompt decode failed at %d/%d", i, n_tok);
             forget_context(s);
             return to_bytes(env, "");

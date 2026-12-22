@@ -1,0 +1,176 @@
+--- a/ggml/src/ggml-hexagon/ggml-hexagon.cpp
++++ b/ggml/src/ggml-hexagon/ggml-hexagon.cpp
+@@ -336,6 +336,9 @@
+     std::atomic<uint64_t> batch_req_seq{0};
+     std::atomic<uint64_t> batch_rsp_seq{0};
+     std::atomic<uint32_t> last_error{HTP_STATUS_OK};
++    std::atomic<bool>     lost{false};
++
++    void fail(bool queue_lost);
+ 
+     uint64_t                cached_uid = 0;
+     std::vector<htp_opnode> cached_nodes;
+@@ -1909,6 +1912,14 @@
+     flush_batch();
+ }
+ 
++void ggml_hexagon_session::fail(bool queue_lost) {
++    this->last_error = HTP_STATUS_INTERNAL_ERR;
++    if (queue_lost) {
++        this->lost          = true;
++        this->batch_rsp_seq = this->batch_req_seq.load();
++    }
++}
++
+ void ggml_hexagon_session::flush_pending(bool all) {
+     for (auto & sub : this->mdev.sessions) {
+         sub->flush_pending(all);
+@@ -1942,12 +1953,16 @@
+         }
+ 
+         if (err != 0) {
+-            GGML_ABORT("ggml-hex: dspqueue_read failed: 0x%08x\n", (unsigned) err);
++            GGML_LOG_ERROR("ggml-hex: %s dspqueue_read failed: 0x%08x\n", this->c_name(), (unsigned) err);
++            this->fail(true);
++            return;
+         }
+ 
+         // Basic sanity checks
+         if (rsp_size != sizeof(rsp) || n_dbufs != 1) {
+-            GGML_ABORT("ggml-hex: %s dspcall : bad response : size %u dspbufs %u\n", this->c_name(), rsp_size, n_dbufs);
++            GGML_LOG_ERROR("ggml-hex: %s dspcall : bad response : size %u dspbufs %u\n", this->c_name(), rsp_size, n_dbufs);
++            this->fail(true);
++            return;
+         }
+ 
+         if (rsp.status > HTP_STATUS_OK) {
+@@ -1981,8 +1996,20 @@
+ void ggml_hexagon_session::flush_batch(size_t min_ops) {
+     if (op_batch->n_ops < min_ops) { return; }
+ 
++    if (this->last_error > HTP_STATUS_OK) {
++        op_batch->reset();
++        return;
++    }
++
+     op_batch->sort_buffers();
+-    this->mmap_buffers();
++    try {
++        this->mmap_buffers();
++    } catch (const std::exception & exc) {
++        GGML_LOG_ERROR("%s\n", exc.what());
++        this->fail(false);
++        op_batch->reset();
++        return;
++    }
+ 
+     htp_opbatch_req req {};
+     dspqueue_buffer dbuf{};
+@@ -1993,6 +2020,10 @@
+ 
+     if (!op_queue->push(req, dbuf, op_batch, seq)) {
+         flush_pending(false);
++        if (this->lost) {
++            op_batch->reset();
++            return;
++        }
+         op_queue->push(req, dbuf, op_batch, seq);
+     }
+ 
+@@ -2012,7 +2043,11 @@
+ 
+         int err = dspqueue_write(sub->queue, 0, 1, &sub_dbuf, sizeof(sub_req), (const uint8_t*) &sub_req, DSPQUEUE_TIMEOUT);
+         if (err != 0) {
+-            GGML_ABORT("ggml-hex: %s dspqueue_write failed: 0x%08x\n", sub->c_name(), (unsigned) err);
++            GGML_LOG_ERROR("ggml-hex: %s dspqueue_write failed: 0x%08x\n", sub->c_name(), (unsigned) err);
++            sub->fail(true);
++            this->fail(true);
++            op_batch->reset();
++            return;
+         }
+     }
+ 
+@@ -2020,7 +2055,10 @@
+ 
+     int err = dspqueue_write(this->queue, 0, 1, &dbuf, sizeof(req), (const uint8_t*) &req, DSPQUEUE_TIMEOUT);
+     if (err != 0) {
+-        GGML_ABORT("ggml-hex: %s dspqueue_write failed: 0x%08x\n", this->c_name(), (unsigned) err);
++        GGML_LOG_ERROR("ggml-hex: %s dspqueue_write failed: 0x%08x\n", this->c_name(), (unsigned) err);
++        this->fail(true);
++        op_batch->reset();
++        return;
+     }
+ 
+     op_batch->reset();
+@@ -2564,7 +2602,7 @@
+         // Stop dspqueue/opbatch processing
+         err = htp_iface_stop(this->handle);
+         if (err != 0) {
+-            GGML_ABORT("ggml-hex: htp_iface_stop failed: 0x%08x\n", (unsigned) err);
++            GGML_LOG_ERROR("ggml-hex: htp_iface_stop failed: 0x%08x\n", (unsigned) err);
+         }
+     }
+ 
+@@ -2608,7 +2646,7 @@
+     if (this->valid_queue) {
+         err = dspqueue_close(queue);
+         if (err != 0) {
+-            GGML_ABORT("ggml-hex: dspqueue_close failed: 0x%08x\n", (unsigned) err);
++            GGML_LOG_ERROR("ggml-hex: dspqueue_close failed: 0x%08x\n", (unsigned) err);
+         }
+     }
+ 
+@@ -2776,7 +2814,7 @@
+     // Wait until all pending ops complete
+     sess->flush_sync();
+     if (sess->last_error > HTP_STATUS_OK) {
+-        GGML_ABORT("ggml-hex: %s synchronize failed : dsp-error %s\n", sess->c_name(), status_to_str(sess->last_error));
++        GGML_LOG_ERROR("ggml-hex: %s synchronize failed : dsp-error %s\n", sess->c_name(), status_to_str(sess->last_error));
+     }
+ }
+ 
+@@ -3095,11 +3133,14 @@
+         if ((int32_t)(fence[0].load(std::memory_order_acquire) - hex_event->seq) >= 0) {
+             uint32_t status = fence[1].load(std::memory_order_acquire);
+             if (status > HTP_STATUS_OK) {
+-                GGML_ABORT("ggml-hex: %s event-synchronize failed : dsp-error %s\n",
++                GGML_LOG_ERROR("ggml-hex: %s event-synchronize failed : dsp-error %s\n",
+                            hex_event->sess->c_name(), status_to_str(status));
+             }
+             break;
+         }
++        if (hex_event->sess->last_error > HTP_STATUS_OK) {
++            break;
++        }
+         std::this_thread::yield();
+     }
+ }
+@@ -3167,7 +3208,7 @@
+                 sess->c_name(), tensor->name, data, offset, size, tensor->buffer ? (int) tensor->buffer->usage : -1);
+     sess->flush_sync();
+     if (sess->last_error > HTP_STATUS_OK) {
+-        GGML_ABORT("ggml-hex: %s get-tensor-async failed : dsp-error %s\n", sess->c_name(), status_to_str(sess->last_error));
++        GGML_LOG_ERROR("ggml-hex: %s get-tensor-async failed : dsp-error %s\n", sess->c_name(), status_to_str(sess->last_error));
+     }
+     ggml_backend_tensor_get(tensor, data, offset, size);
+ }
+@@ -3199,7 +3240,7 @@
+                 sess->c_name(), tensor->name, data, offset, size, n_copies, stride_tensor, stride_data, tensor->buffer ? (int) tensor->buffer->usage : -1);
+     sess->flush_sync();
+     if (sess->last_error > HTP_STATUS_OK) {
+-        GGML_ABORT("ggml-hex: %s get-tensor-2d-async failed : dsp-error %s\n", sess->c_name(), status_to_str(sess->last_error));
++        GGML_LOG_ERROR("ggml-hex: %s get-tensor-2d-async failed : dsp-error %s\n", sess->c_name(), status_to_str(sess->last_error));
+     }
+     ggml_backend_tensor_get_2d(tensor, data, offset, size, n_copies, stride_tensor, stride_data);
+ }
+@@ -3239,6 +3280,10 @@
+     auto dev_ctx = static_cast<ggml_backend_hexagon_device_context *>(dev->context);
+     auto sess    = dev_ctx->session();
+ 
++    if (!sess->lost) {
++        sess->last_error = HTP_STATUS_OK;
++    }
++
+     return new ggml_backend{
+         /* .guid      = */ ggml_backend_hexagon_guid(),
+         /* .interface = */ hexagon_backend_i,

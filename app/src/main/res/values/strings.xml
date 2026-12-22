@@ -175,7 +175,7 @@
     <string name="memory_tight">Tight, other apps may close</string>
     <string name="npu_not_found">The NPU could not be started on this chip.</string>
     <string name="npu_no_room">Not enough memory for the NPU. Close other apps or use a smaller model.</string>
-    <string name="npu_failed">The NPU could not load this model.</string>
+    <string name="npu_failed">The NPU could not run this model.</string>
     <string name="npu_crashed">The NPU stopped the app twice, so it is off. Turn it off and on to try again.</string>
     <string name="npu_shared">Part of the model runs on the NPU to save memory.</string>
     <string name="memory_paged">Paged from storage, slower</string>
@@ -213,6 +213,7 @@
     <string name="grant_auto">Grant with Shizuku or root</string>
     <string name="grant_failed">Access was not granted</string>
     <string name="settings_about">About</string>
+    <string name="last_crash">Last crash</string>
     <string name="version">Version</string>
 
     <string name="models_title">Models</string>
