@@ -77,8 +77,6 @@ android {
         }
         jniLibs {
             useLegacyPackaging = true
-            keepDebugSymbols += "**/libllama.so"
-            keepDebugSymbols += "**/libggml*.so"
         }
     }
 }
