@@ -15,7 +15,7 @@ class FunctionCallingInterpreter {
     private class Found(val start: Int, val end: Int, val name: String, val args: String)
 
     fun parse(text: String): ParseResult {
-        val found = listOf(::jsonCalls, ::taggedCalls)
+        val found = listOf(::parameterCalls, ::jsonCalls, ::taggedCalls)
             .map { it(text) }
             .filter { it.isNotEmpty() }
             .minByOrNull { it.first().start }
@@ -33,6 +33,8 @@ class FunctionCallingInterpreter {
         val cut = callStart.find(partial)?.range?.first ?: openTail.find(partial)?.range?.first ?: return partial
         return clean(partial.substring(0, cut))
     }
+
+    fun pendingTool(partial: String): String? = pendingName.find(partial)?.groupValues?.get(1)
 
     private fun proseWithout(text: String, found: List<Found>): String {
         val out = StringBuilder()
@@ -93,6 +95,29 @@ class FunctionCallingInterpreter {
             out += Found(match.range.first, end, match.groupValues[1], read.first)
             from = end
         }
+    }
+
+    private fun parameterCalls(text: String): List<Found> {
+        val starts = functionStart.findAll(text).toList()
+        return starts.mapIndexedNotNull { i, start ->
+            val from = start.range.last + 1
+            val limit = starts.getOrNull(i + 1)?.range?.first ?: text.length
+            val close = functionEnd.find(text, from)?.takeIf { it.range.first < limit }
+            val body = text.substring(from, close?.range?.first ?: limit)
+            val values = parameter.findAll(body).associate { it.groupValues[1] to parameterValue(it.groupValues[2]) }
+            val rest = body.replace(parameter, "").trim()
+            val args = when {
+                rest.isEmpty() && (close != null || values.isNotEmpty()) -> JsonObject(values)
+                values.isEmpty() -> objectOf(rest) ?: return@mapIndexedNotNull null
+                else -> return@mapIndexedNotNull null
+            }
+            Found(start.range.first, close?.range?.last?.plus(1) ?: limit, start.groupValues[1], args.toString())
+        }
+    }
+
+    private fun parameterValue(raw: String): JsonPrimitive {
+        val framed = raw.length > 1 && raw.first() == '\n' && raw.last() == '\n'
+        return JsonPrimitive(if (framed) raw.substring(1, raw.length - 1) else raw)
     }
 
     private fun readObject(text: String, start: Int): Pair<String, Int>? {
@@ -217,8 +242,12 @@ class FunctionCallingInterpreter {
             """(?:<\|?/?(?:tool_call|tool_code|function_call|tool)[^>{]*>|(?m:^)\s*call\s*:)\s*(?:call\s*:)?\s*([A-Za-z_]\w*)\s*\(?\s*(?=\{)""",
         )
         val taggedEnd = Regex("""\s*\)?\s*(?:<[/|]?(?:tool_call|tool_code|function_call|tool)\|?>)?""")
-        val callStart = Regex("""\{\s*"(?:function|tool)"\s*:\s*["{]|<\|?(?:tool_call|tool_code|function_call)\b""")
-        val openTail = Regex("""(?:```(?:json)?\s*)?\{\s*(?:"(?:\w*"?\s*:?\s*)?)?$|<\|?\w*$""")
+        val callStart = Regex("""\{\s*"(?:function|tool)"\s*:\s*["{]|<\|?(?:tool_call|tool_code|function_call)\b|<function=""")
+        val openTail = Regex("""(?:```(?:json)?\s*)?\{\s*(?:"(?:\w*"?\s*:?\s*)?)?$|<\|?\w*=?$""")
+        val functionStart = Regex("""(?:<tool_call>\s*)?<function=\s*"?([\w.-]+)"?\s*>""")
+        val functionEnd = Regex("""</function>(?:\s*</tool_call>)?|</tool_call>""")
+        val parameter = Regex("""<parameter=\s*"?([\w.-]+)"?\s*>(.*?)</parameter>""", RegexOption.DOT_MATCHES_ALL)
+        val pendingName = Regex("""(?:<function=\s*"?|\{\s*"(?:function|tool)"\s*:\s*")([\w.-]+)["\s>]""")
         val callTag = Regex("""<\|?/?(?:tool_call|tool_code|function_call)\|?>""")
         val emptyFence = Regex("""```(?:json|tool_code|tool_call)?\s*```""")
         val openFence = Regex("""```(?:json|tool_code|tool_call)?\s*$""")

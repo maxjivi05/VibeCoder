@@ -273,11 +273,12 @@ class AgentLoop(
                 lastEmit = now
                 val output = ModelOutput.parse(partial.toString())
                 val visible = interpreter.visiblePart(output.answer)
+                val tool = interpreter.pendingTool(output.answer)
                 _state.update {
-                    it.copy(streamingText = visible, thinkingText = joinThinking(earlierThinking, output.thinking))
+                    it.copy(streamingText = visible, currentTool = tool, thinkingText = joinThinking(earlierThinking, output.thinking))
                 }
             }
-        }.also { _state.update { it.copy(thinkingText = earlierThinking) } }
+        }.also { _state.update { it.copy(thinkingText = earlierThinking, currentTool = null) } }
     }
 
     private fun joinThinking(earlier: String, text: String): String = when {

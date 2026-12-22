@@ -19,6 +19,8 @@ object MemoryPlanner {
     private const val RECLAIMABLE_PERCENT = 65
     private const val MIN_SHARED_LAYERS_PERCENT = 25
     private const val TIGHT_CONTEXT = 8192
+    private const val LONG_CONTEXT = 32768
+    private const val LONG_CONTEXT_RAM_SHARE = 24
     const val MIN_CONTEXT = 4096
     const val ALL_LAYERS = -1
 
@@ -42,7 +44,8 @@ object MemoryPlanner {
     ): MemoryPlan {
         val perToken = metadata?.kvBytesPerToken?.takeIf { it > 0 } ?: FALLBACK_KV_PER_TOKEN
         val trained = metadata?.trainedContext?.takeIf { it > 0 } ?: Int.MAX_VALUE
-        val ceiling = minOf(if (contextLimit > 0) contextLimit else contextCeiling(totalRam), trained)
+        val affordable = if (npuAllowed) minOf(LONG_CONTEXT.toLong(), totalRam / LONG_CONTEXT_RAM_SHARE / perToken).toInt() else 0
+        val ceiling = minOf(if (contextLimit > 0) contextLimit else maxOf(contextCeiling(totalRam), affordable), trained)
         val floor = minOf(MIN_CONTEXT, ceiling)
         val reserve = maxOf(MIN_RESERVE, totalRam / 12)
 
@@ -54,7 +57,7 @@ object MemoryPlanner {
         val npuRoom = if (npuAllowed) maxOf(availableRam - reserve, totalRam * RECLAIMABLE_PERCENT / 100) - COMPUTE_OVERHEAD else 0L
         val npuContextRoom = npuRoom - modelBytes
         if (npuContextRoom >= floor * perToken) {
-            val tightCeiling = maxOf(floor, minOf(ceiling, TIGHT_CONTEXT))
+            val tightCeiling = maxOf(floor, minOf(ceiling, maxOf(TIGHT_CONTEXT, affordable)))
             return MemoryPlan(MemoryFit.TIGHT, contextFor(npuContextRoom, perToken, floor, tightCeiling), ALL_LAYERS)
         }
 

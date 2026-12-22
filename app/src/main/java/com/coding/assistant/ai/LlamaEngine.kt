@@ -118,7 +118,6 @@ class LlamaEngine(
                 nativeInit(hexDir.absolutePath, MAX_HTP_SESSIONS)
                 npuDeviceCount = nativeNpuDeviceCount()
                 val ndev = computeNdev(modelFile.length())
-                Log.i(TAG, "using $ndev HTP session(s) for ${modelFile.name} (${modelFile.length() / (1024 * 1024)} MB)")
 
                 val reclaimed = nativePageOut(IDLE_PAGE_OUT_BYTES)
                 val plan = planMemory(modelFile, tryNpu && npuDeviceCount > 0)
@@ -159,7 +158,7 @@ class LlamaEngine(
                 loadedContext = nativeContextSize(h)
 
                 _state.value = EngineState.Ready
-                Log.i(TAG, "Loaded ${modelFile.name} on $activeBackend (ndev=$ndev, " +
+                Log.i(TAG, "Loaded ${modelFile.name} on $activeBackend (" +
                     "ctx=$contextTokens, gen=$genTokens, promptBudget=$promptBudgetTokens)")
                 Result.success(Unit)
             } catch (e: Throwable) {
@@ -221,7 +220,7 @@ class LlamaEngine(
             Log.w(TAG, "mmproj not found: $mmprojPath")
             return false
         }
-        val ok = runCatching { nativeInitMtmd(h, mmprojPath, false) }.getOrDefault(false)
+        val ok = runCatching { nativeInitMtmd(h, mmprojPath) }.getOrDefault(false)
         multimodalReady = ok
         Log.i(TAG, "initMultimodal($mmprojPath) -> $ok")
         return ok
@@ -370,7 +369,7 @@ class LlamaEngine(
     private external fun nativeGenerate(
         handle: Long, prompt: ByteArray, maxTokens: Int, nKeepHead: Int, cb: Any,
     ): ByteArray
-    private external fun nativeInitMtmd(handle: Long, mmprojPath: String, useGpu: Boolean): Boolean
+    private external fun nativeInitMtmd(handle: Long, mmprojPath: String): Boolean
     private external fun nativeGenerateMultimodal(
         handle: Long, prompt: ByteArray, mediaPaths: Array<String>, maxTokens: Int, cb: Any,
         err: Array<String?>,

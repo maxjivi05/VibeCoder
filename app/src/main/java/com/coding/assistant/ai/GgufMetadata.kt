@@ -16,6 +16,7 @@ data class GgufMetadata(
     val keyLength: Int,
     val valueLength: Int,
     val trainedContext: Int,
+    val attentionInterval: Int = 1,
 ) {
     val kvBytesPerToken: Long
         get() {
@@ -23,7 +24,8 @@ data class GgufMetadata(
             val key = if (keyLength > 0) keyLength else perHead
             val value = if (valueLength > 0) valueLength else perHead
             val kv = if (kvHeads > 0) kvHeads else heads
-            return layers.toLong() * kv * (key + value) * Q8_BYTES_NUM / Q8_BYTES_DEN
+            val attentionLayers = (layers / attentionInterval.coerceAtLeast(1)).coerceAtLeast(1)
+            return attentionLayers.toLong() * kv * (key + value) * Q8_BYTES_NUM / Q8_BYTES_DEN
         }
 
     companion object {
@@ -72,6 +74,7 @@ data class GgufMetadata(
                 keyLength = int("attention.key_length"),
                 valueLength = int("attention.value_length"),
                 trainedContext = int("context_length"),
+                attentionInterval = int("full_attention_interval").coerceAtLeast(1),
             )
         }
     }

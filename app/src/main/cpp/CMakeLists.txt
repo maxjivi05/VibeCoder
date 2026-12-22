@@ -56,4 +56,4 @@ target_include_directories(llama_jni PRIVATE
 
 find_library(log-lib log)
 target_link_libraries(llama_jni mtmd llama ggml ggml-base ${log-lib} android)
-target_link_options(llama_jni PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,ALL)
+target_link_options(llama_jni PRIVATE -Wl,-z,max-page-size=16384 -Wl,--gc-sections -Wl,--exclude-libs,ALL)

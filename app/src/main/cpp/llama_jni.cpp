@@ -50,6 +50,7 @@ struct Session {
     std::vector<Checkpoint> checkpoints;
     bool needs_checkpoints = false;
     std::atomic<bool> npu_failed{false};
+    std::unordered_map<std::string, std::vector<float>> media;
 
     ~Session() {
         if (mctx)  mtmd_free(mctx);
@@ -317,6 +318,7 @@ std::shared_ptr<Session> load_session(const std::string& path, const LoadOptions
     mparams.n_gpu_layers = npu ? o.npu_layers : 0;
     mparams.devices = devices.data();
     if (o.paged) mparams.use_extra_bufts = false;
+    if (!npu) mparams.load_mode = o.paged ? LLAMA_LOAD_MODE_MMAP : LLAMA_LOAD_MODE_NONE;
     s->model = llama_model_load_from_file(path.c_str(), mparams);
     if (!s->model) {
         LOGW("model load failed on %s", s->backend.c_str());
@@ -363,6 +365,36 @@ std::shared_ptr<Session> load_session(const std::string& path, const LoadOptions
          n_decode, n_prefill, (int) devices.size() - 1);
     return s;
 }
+}
+
+int32_t eval_media_prompt(Session* s, const mtmd_input_chunks* chunks, llama_pos* n_past) {
+    const size_t count = mtmd_input_chunks_size(chunks);
+    std::unordered_map<std::string, std::vector<float>> used;
+    int32_t status = 0;
+    for (size_t i = 0; i < count && status == 0 && !s->cancel; i++) {
+        const mtmd_input_chunk* chunk = mtmd_input_chunks_get(chunks, i);
+        if (mtmd_input_chunk_get_type(chunk) == MTMD_INPUT_CHUNK_TYPE_TEXT) {
+            status = mtmd_helper_eval_chunk_single(s->mctx, s->ctx, chunk, *n_past, 0, 512, i + 1 == count, n_past);
+            continue;
+        }
+        const size_t tokens = mtmd_input_chunk_get_n_tokens(chunk);
+        const char* id = mtmd_input_chunk_get_id(chunk);
+        const std::string key = std::string(id ? id : "") + ":" + std::to_string(tokens) + ":" + std::to_string(used.size());
+        auto known = s->media.find(key);
+        if (known != s->media.end() && id && *id) {
+            used[key] = std::move(known->second);
+        } else {
+            const int64_t start = ggml_time_us();
+            status = mtmd_encode_chunk(s->mctx, chunk);
+            if (status != 0) break;
+            const float* values = mtmd_get_output_embd(s->mctx);
+            used[key].assign(values, values + tokens * (size_t) llama_model_n_embd_inp(s->model));
+            LOGI("media encoded in %.1f s (%zu tok)", (double) (ggml_time_us() - start) / 1e6, tokens);
+        }
+        status = mtmd_helper_decode_image_chunk(s->mctx, s->ctx, chunk, used[key].data(), *n_past, 0, 512, n_past, nullptr, nullptr);
+    }
+    s->media = std::move(used);
+    return s->cancel && status == 0 ? 2 : status;
 }
 
 extern "C" {
@@ -637,24 +669,28 @@ Java_com_coding_assistant_ai_LlamaEngine_nativeGenerate(
 
 JNIEXPORT jboolean JNICALL
 Java_com_coding_assistant_ai_LlamaEngine_nativeInitMtmd(
-        JNIEnv* env, jobject, jlong h, jstring jMmproj, jboolean useGpu) {
+        JNIEnv* env, jobject, jlong h, jstring jMmproj) {
     auto s = acquire(h);
     if (!s || !s->model) return JNI_FALSE;
     if (s->mctx) return JNI_TRUE;
 
     const char* mm = env->GetStringUTFChars(jMmproj, nullptr);
     auto p = mtmd_context_params_default();
-    p.use_gpu         = (bool) useGpu;
+    p.use_gpu         = s->backend != "CPU";
     p.print_timings   = false;
     p.n_threads       = 6;
     p.media_marker    = mtmd_default_marker();
     p.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
     p.warmup          = false;
     s->mctx = mtmd_init_from_file(mm, s->model, p);
+    if (!s->mctx && p.use_gpu) {
+        p.use_gpu = false;
+        s->mctx = mtmd_init_from_file(mm, s->model, p);
+    }
     env->ReleaseStringUTFChars(jMmproj, mm);
 
     if (!s->mctx) { LOGW("mtmd init failed"); return JNI_FALSE; }
-    LOGI("mtmd ready (vision=%d, audio=%d)",
+    LOGI("mtmd ready on %s (vision=%d, audio=%d)", p.use_gpu ? "NPU" : "CPU",
          (int) mtmd_support_vision(s->mctx), (int) mtmd_support_audio(s->mctx));
     return JNI_TRUE;
 }
@@ -716,7 +752,20 @@ Java_com_coding_assistant_ai_LlamaEngine_nativeGenerateMultimodal(
 
     forget_context(s);
     llama_pos new_n_past = 0;
-    int32_t er = mtmd_helper_eval_chunks(s->mctx, s->ctx, chunks, 0, 0, 512, true, &new_n_past);
+    const int failures = g_npu_failures;
+    const int64_t t_start = ggml_time_us();
+    int32_t er = -1;
+    try {
+        er = eval_media_prompt(s, chunks, &new_n_past);
+        llama_synchronize(s->ctx);
+    } catch (const std::exception& e) {
+        report_npu_error(e.what());
+    }
+    if (s->backend != "CPU" && g_npu_failures != failures) {
+        s->npu_failed = true;
+        er = -1;
+    }
+    const int64_t t_prefill = ggml_time_us();
     s->n_past = (int) new_n_past;
     mtmd_input_chunks_free(chunks);
     for (auto* b : owned) mtmd_bitmap_free(b);
@@ -728,8 +777,13 @@ Java_com_coding_assistant_ai_LlamaEngine_nativeGenerateMultimodal(
         return to_bytes(env, "");
     }
 
-    std::string out = sample_and_stream(env, s, (int) maxTokens, cb);
-    LOGI("mm generate done: %d chars out (n_past=%d)", (int) out.size(), s->n_past);
+    int n_gen = 0;
+    std::string out = sample_and_stream(env, s, (int) maxTokens, cb, &n_gen);
+    const int64_t t_end = ggml_time_us();
+    s->last_pp_tps = t_prefill > t_start ? (float) (new_n_past * 1e6 / (double) (t_prefill - t_start)) : 0.0f;
+    s->last_tg_tps = t_end > t_prefill && n_gen > 0 ? (float) (n_gen * 1e6 / (double) (t_end - t_prefill)) : 0.0f;
+    LOGI("mm generate done: %d tok, prompt %.1f s, decode %.1f t/s (n_past=%d)", n_gen,
+         (double) (t_prefill - t_start) / 1e6, s->last_tg_tps, s->n_past);
     return to_bytes(env, out);
 }
 
