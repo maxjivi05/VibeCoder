@@ -1,5 +1,6 @@
 package com.coding.assistant.workspace
 
+import com.coding.assistant.ai.GgufMetadata
 import com.coding.assistant.ai.MemoryFit
 import com.coding.assistant.ai.MemoryPlanner
 import com.coding.assistant.ai.ModelOutput
@@ -66,6 +67,20 @@ class GitServiceTest {
         assertFalse(large.allowNpu)
         assertEquals(MemoryFit.TOO_LARGE, MemoryPlanner.plan(20 * gb, null, 16 * gb, 9 * gb, true).fit)
         assertEquals(4096, MemoryPlanner.plan(2 * gb, null, 16 * gb, 12 * gb, true, 4096).contextTokens)
+    }
+
+    @Test
+    fun `a tight model still uses the npu and a bigger one shares it`() {
+        val gb = 1024L * 1024 * 1024
+        val meta = GgufMetadata("qwen35", "", 32, 4096, 32, 8, 0, 0, 262144)
+        val tight = MemoryPlanner.plan(5 * gb, meta, 12 * gb, 5 * gb, true)
+        assertEquals(MemoryFit.TIGHT, tight.fit)
+        assertEquals(MemoryPlanner.ALL_LAYERS, tight.npuLayers)
+        assertTrue(tight.contextTokens >= 4096)
+        assertEquals(MemoryFit.PAGED, MemoryPlanner.plan(5 * gb, meta, 12 * gb, 5 * gb, false).fit)
+        val shared = MemoryPlanner.plan(10 * gb, meta, 12 * gb, 5 * gb, true)
+        assertEquals(MemoryFit.PAGED, shared.fit)
+        assertTrue(shared.npuLayers in 8..31)
     }
 
     @Test

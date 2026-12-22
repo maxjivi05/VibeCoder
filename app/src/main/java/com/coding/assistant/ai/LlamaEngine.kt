@@ -56,8 +56,16 @@ class LlamaEngine(
     @Volatile var projectorFor: (String) -> File? = { null }
 
     private val engineMutex = Mutex()
+    private val guard = NpuGuard(context)
+    @Volatile private var npuProven = false
+    @Volatile var npuStatus: NpuStatus = NpuStatus.OFF
+        private set
+    @Volatile var npuError: String = ""
+        private set
 
-    data class PerfStats(val prefillTps: Float = 0f, val decodeTps: Float = 0f)
+    fun retryNpu() = guard.reset()
+
+    data class PerfStats(val prefillTps: Float = 0f, val decodeTps: Float = 0f, val tokens: Long = 0L)
     private val _perf = MutableStateFlow(PerfStats())
     val perf: StateFlow<PerfStats> = _perf.asStateFlow()
 
@@ -90,6 +98,7 @@ class LlamaEngine(
                 _state.value = EngineState.Ready
                 return@withLock Result.success(Unit)
             }
+            val tryNpu = allowNpu && guard.allowed
             try {
                 val modelFile = File(activeModelPath)
                 if (!modelFile.exists()) {
@@ -98,6 +107,7 @@ class LlamaEngine(
                 }
                 _state.value = EngineState.Loading
 
+                if (tryNpu) guard.enter(NpuGuard.Stage.LOAD)
                 val hexDir = extractHexagonLibs()
                 nativeInit(hexDir.absolutePath, MAX_HTP_SESSIONS)
                 npuDeviceCount = nativeNpuDeviceCount()
@@ -105,7 +115,7 @@ class LlamaEngine(
                 Log.i(TAG, "using $ndev HTP session(s) for ${modelFile.name} (${modelFile.length() / (1024 * 1024)} MB)")
 
                 val reclaimed = nativePageOut(IDLE_PAGE_OUT_BYTES)
-                val plan = planMemory(modelFile)
+                val plan = planMemory(modelFile, tryNpu && npuDeviceCount > 0)
                 lastPlan = plan
                 Log.i(TAG, "memory plan $plan after paging out ${reclaimed / MB} MB")
                 if (plan.fit == MemoryFit.TOO_LARGE) error(TOO_LARGE)
@@ -115,11 +125,12 @@ class LlamaEngine(
                     plan.contextTokens,
                     plan.allowNpu,
                     true,
-                    plan.fit == MemoryFit.PAGED,
+                    plan.fit != MemoryFit.COMFORTABLE,
                     config.temperature,
                     config.topP,
                     config.topK,
                     ndev,
+                    plan.npuLayers,
                 )
                 if (h == 0L) {
                     _state.value = EngineState.Error("Failed to load model into llama.cpp")
@@ -127,6 +138,16 @@ class LlamaEngine(
                 }
                 handle = h
                 activeBackend = runCatching { nativeBackend(h) }.getOrDefault("CPU")
+                npuStatus = when {
+                    activeBackend == "NPU" -> NpuStatus.IN_USE
+                    activeBackend != "CPU" -> NpuStatus.SHARED
+                    !allowNpu -> NpuStatus.OFF
+                    !tryNpu -> NpuStatus.CRASHED
+                    npuDeviceCount == 0 -> NpuStatus.NOT_FOUND
+                    !plan.allowNpu -> NpuStatus.NO_ROOM
+                    else -> NpuStatus.FAILED
+                }
+                npuError = String(nativeNpuError(), Charsets.UTF_8).trim()
                 architecture = nativeArchitecture(h)
                 loadedContext = nativeContextSize(h)
 
@@ -138,6 +159,9 @@ class LlamaEngine(
                 freeHandle()
                 _state.value = EngineState.Error(e.message ?: "init failed")
                 Result.failure(e as? Exception ?: RuntimeException(e))
+            } finally {
+                if (tryNpu) guard.leave(NpuGuard.Stage.LOAD)
+                npuProven = false
             }
         }
     }
@@ -151,7 +175,7 @@ class LlamaEngine(
         }
     }
 
-    private fun planMemory(modelFile: File): MemoryPlan {
+    private fun planMemory(modelFile: File, npuAllowed: Boolean): MemoryPlan {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         val mem = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
         return MemoryPlanner.plan(
@@ -159,9 +183,18 @@ class LlamaEngine(
             metadata = GgufMetadata.read(modelFile),
             totalRam = mem.totalMem,
             availableRam = mem.availMem,
-            npuAllowed = allowNpu,
+            npuAllowed = npuAllowed,
             contextLimit = contextLimit,
         )
+    }
+
+    suspend fun measureMemorySpeed(): Double = withContext(Dispatchers.IO) {
+        if (_state.value is EngineState.Loading || !engineMutex.tryLock()) return@withContext 0.0
+        try {
+            nativeMemorySpeed(MEMORY_TEST_THREADS)
+        } finally {
+            engineMutex.unlock()
+        }
     }
 
     suspend fun compactIdleMemory(): Long = withContext(Dispatchers.IO) {
@@ -232,7 +265,10 @@ class LlamaEngine(
                 return@withLock GenerationResult("", MISSING_PROJECTOR)
             }
             currentCoroutineContext().ensureActive()
+            val firstNpuRun = !npuProven && activeBackend != "CPU"
+            if (firstNpuRun) guard.enter(NpuGuard.Stage.REPLY)
             nativeArm(h)
+            val before = producedTokens.get()
             val cancelHook = cancelOnCompletion(h)
             try {
                 val err = arrayOfNulls<String>(1)
@@ -245,7 +281,7 @@ class LlamaEngine(
                     nativeGenerate(h, prompt.toByteArray(), maxTokens, keepHeadTokens, sink)
                 }
                 currentCoroutineContext().ensureActive()
-                _perf.value = PerfStats(nativePrefillTps(h), nativeDecodeTps(h))
+                _perf.value = PerfStats(nativePrefillTps(h), nativeDecodeTps(h), producedTokens.get() - before)
                 GenerationResult(String(bytes, Charsets.UTF_8), err[0])
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -253,6 +289,8 @@ class LlamaEngine(
                 GenerationResult("", e.message ?: "generation failed")
             } finally {
                 cancelHook?.dispose()
+                if (firstNpuRun) guard.leave(NpuGuard.Stage.REPLY)
+                npuProven = true
             }
         }
     }
@@ -277,39 +315,23 @@ class LlamaEngine(
 
     private fun extractHexagonLibs(): File {
         val dir = File(context.filesDir, "hexagon").apply { mkdirs() }
-        val assets = context.assets
-        val names = runCatching { assets.list("hexagon")?.toList() }.getOrNull() ?: emptyList()
-        for (name in names) {
-            val out = File(dir, name)
-            runCatching {
-                val assetSize = assets.openFd("hexagon/$name").use { it.length }
-                if (!out.exists() || out.length() != assetSize) {
-                    assets.open("hexagon/$name").use { input ->
-                        out.outputStream().use { input.copyTo(it) }
-                    }
-                    Log.i(TAG, "extracted hexagon lib $name (${out.length()} bytes)")
-                }
-                out.setReadable(true, false)
-            }.onFailure {
-                runCatching {
-                    if (!out.exists()) {
-                        assets.open("hexagon/$name").use { input ->
-                            out.outputStream().use { o -> input.copyTo(o) }
-                        }
-                    }
-                    out.setReadable(true, false)
-                }
-            }
-        }
+        val stamp = File(dir, "installed")
+        val build = context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime.toString()
+        if (stamp.isFile && stamp.readText() == build) return dir
+        dir.listFiles().orEmpty().filter { it.isFile }.forEach { it.delete() }
+        HexagonArchive.unpack(context.assets.open("hexagon.zip.xz"), dir)
+        stamp.writeText(build)
         return dir
     }
 
     private external fun nativeInit(hexLibDir: String, ndev: Int)
     private external fun nativeLoadModel(
         path: ByteArray, nCtx: Int, allowNpu: Boolean, flashAttn: Boolean, paged: Boolean,
-        temp: Float, topP: Float, topK: Int, nUseDevices: Int,
+        temp: Float, topP: Float, topK: Int, nUseDevices: Int, npuLayers: Int,
     ): Long
     private external fun nativePageOut(budgetBytes: Long): Long
+    private external fun nativeMemorySpeed(threads: Int): Double
+    private external fun nativeNpuError(): ByteArray
     private external fun nativeNpuDeviceCount(): Int
     private external fun nativeContextSize(handle: Long): Int
     private external fun nativeArchitecture(handle: Long): String
@@ -342,6 +364,8 @@ class LlamaEngine(
             "not enough free memory for this model; close other apps or choose a smaller one"
         private const val MISSING_PROJECTOR =
             "this model's vision/audio projector is not loaded, so attachments cannot be analysed"
+        private const val MEMORY_TEST_THREADS = 4
+
         init { System.loadLibrary("llama_jni") }
     }
 }

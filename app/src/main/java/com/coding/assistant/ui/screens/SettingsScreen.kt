@@ -21,6 +21,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,6 +39,7 @@ import com.coding.assistant.MainApplication
 import com.coding.assistant.R
 import com.coding.assistant.ai.LlamaEngine
 import com.coding.assistant.ai.MemoryFit
+import com.coding.assistant.ai.NpuStatus
 import com.coding.assistant.downloader.DeviceCompatChecker
 import com.coding.assistant.downloader.ModelDownloadService
 import com.coding.assistant.ui.components.AppButton
@@ -45,6 +47,7 @@ import com.coding.assistant.ui.components.DownloadProgress
 import com.coding.assistant.ui.components.GitHubTokenDialog
 import com.coding.assistant.ui.components.LinkRow
 import com.coding.assistant.ui.components.MessageBanner
+import com.coding.assistant.ui.components.ModelStats
 import com.coding.assistant.ui.components.RowDivider
 import com.coding.assistant.ui.components.ScreenHeader
 import com.coding.assistant.ui.components.Section
@@ -97,6 +100,8 @@ private fun ModelSection(app: MainApplication, onOpenModels: () -> Unit) {
     val download by ModelDownloadService.state.collectAsStateWithLifecycle()
     val catalog by app.modelManager.catalog.collectAsStateWithLifecycle()
     val best = remember(catalog) { app.modelManager.recommended() }
+    val speeds by app.modelSpeed.profile.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { app.measureChip() }
     val present = remember(selected, download, engineState) { app.modelManager.isModelDownloaded(selected.fileName) }
 
     Section(stringResource(R.string.settings_model)) {
@@ -118,6 +123,7 @@ private fun ModelSection(app: MainApplication, onOpenModels: () -> Unit) {
                     )
                 }
             }
+            ModelStats(selected, catalog.facts[selected.id], speeds.speedOf(selected))
             (engineState as? LlamaEngine.EngineState.Error)?.let { MessageBanner(it.message) }
             DownloadProgress(app)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -158,6 +164,7 @@ private fun PerformanceSection(app: MainApplication) {
             onChange = { on ->
                 app.settings.update { it.copy(allowNpu = on) }
                 app.engine.allowNpu = on
+                if (on) app.engine.retryNpu()
                 app.reloadModel()
             },
         )
@@ -177,6 +184,22 @@ private fun PerformanceSection(app: MainApplication) {
         if (engineState is LlamaEngine.EngineState.Ready) {
             RowDivider()
             ValueRow(stringResource(R.string.running_on), app.engine.activeBackend)
+            val reason = when (app.engine.npuStatus) {
+                NpuStatus.NOT_FOUND -> R.string.npu_not_found
+                NpuStatus.NO_ROOM -> R.string.npu_no_room
+                NpuStatus.FAILED -> R.string.npu_failed
+                NpuStatus.CRASHED -> R.string.npu_crashed
+                NpuStatus.SHARED -> R.string.npu_shared
+                NpuStatus.IN_USE, NpuStatus.OFF -> null
+            }
+            if (reason != null && device.isSnapdragon) {
+                val detail = app.engine.npuError.takeIf { app.engine.npuStatus in listOf(NpuStatus.NOT_FOUND, NpuStatus.FAILED) }
+                Text(
+                    listOfNotNull(stringResource(reason), detail?.takeIf { it.isNotEmpty() }).joinToString("\n"),
+                    style = MaterialTheme.typography.bodySmall, color = Warning,
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                )
+            }
             RowDivider()
             ValueRow(stringResource(R.string.context_active), stringResource(R.string.context_tokens, shortTokens(app.engine.contextTokens)))
             if (settings.contextLimit > app.engine.contextTokens) {
@@ -186,10 +209,18 @@ private fun PerformanceSection(app: MainApplication) {
                 )
             }
             RowDivider()
-            val paged = app.engine.lastPlan?.fit == MemoryFit.PAGED
+            val fit = app.engine.lastPlan?.fit
+            val paged = fit == MemoryFit.PAGED
             ValueRow(
                 stringResource(R.string.memory_mode),
-                stringResource(if (paged) R.string.memory_paged else R.string.memory_comfortable), if (paged) Warning else TextSecondary,
+                stringResource(
+                    when (fit) {
+                        MemoryFit.PAGED -> R.string.memory_paged
+                        MemoryFit.TIGHT -> R.string.memory_tight
+                        else -> R.string.memory_comfortable
+                    },
+                ),
+                if (paged) Warning else TextSecondary,
             )
         }
     }

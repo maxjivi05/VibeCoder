@@ -23,7 +23,12 @@ data class ImportState(
     val error: String? = null,
 )
 
-class ModelManager(private val context: Context, private val finder: ModelFinder, private val ramMb: Int) {
+class ModelManager(
+    private val context: Context,
+    private val finder: ModelFinder,
+    private val factFinder: ModelFactFinder,
+    private val ramMb: Int,
+) {
     val modelsDir: File = File(context.filesDir, "models").apply { mkdirs() }
 
     private val _importState = MutableStateFlow(ImportState())
@@ -70,22 +75,41 @@ class ModelManager(private val context: Context, private val finder: ModelFinder
     }
 
     suspend fun scanForModels(force: Boolean) {
-        val age = System.currentTimeMillis() - _catalog.value.scannedAt
-        if (!force && age in 0..SCAN_INTERVAL_MS) return
         if (!_scanning.compareAndSet(false, true)) return
+        try {
+            if (force || isStale(_catalog.value.scannedAt)) refreshModels()
+            if (force || isStale(_catalog.value.factsAt)) refreshFacts()
+        } finally {
+            _scanning.value = false
+        }
+    }
+
+    private fun isStale(time: Long) = System.currentTimeMillis() - time !in 0..SCAN_INTERVAL_MS
+
+    private suspend fun refreshFacts() {
+        val found = factFinder.find(_catalog.value.models)
+        if (found.isEmpty()) return
+        val ids = _catalog.value.models.map { it.id }.toSet()
+        publish(_catalog.value.copy(facts = _catalog.value.facts.filterKeys { it in ids } + found, factsAt = System.currentTimeMillis()))
+    }
+
+    private suspend fun publish(next: Catalog) {
+        withContext(Dispatchers.IO) { cacheFile.writeText(Web.json.encodeToString(next)) }
+        _catalog.value = next
+    }
+
+    private suspend fun refreshModels() {
         try {
             val found = finder.find(ramMb)
             val kept = _catalog.value.models.filter { it.id == _selectedModel.value.id || isModelDownloaded(it.fileName) }
             val next = Catalog(
                 ModelRanking.merge(ModelCatalog.models, kept + found.models), System.currentTimeMillis(), found.unsupported,
+                facts = _catalog.value.facts, factsAt = _catalog.value.factsAt,
             )
-            withContext(Dispatchers.IO) { cacheFile.writeText(Web.json.encodeToString(next)) }
-            _catalog.value = next
+            publish(next)
             if (!prefs.contains("selected_model_id")) _selectedModel.value = loadSelectedModel()
         } catch (e: IOException) {
             _catalog.value = _catalog.value.copy(error = e.message ?: e.javaClass.simpleName)
-        } finally {
-            _scanning.value = false
         }
     }
 

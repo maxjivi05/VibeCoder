@@ -2,6 +2,7 @@ package com.coding.assistant.ui.screens
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -45,20 +46,25 @@ import com.coding.assistant.R
 import com.coding.assistant.downloader.CatalogModel
 import com.coding.assistant.downloader.DeviceCompatChecker
 import com.coding.assistant.downloader.ModelDownloadService
+import com.coding.assistant.downloader.ModelFacts
 import com.coding.assistant.downloader.ModelRanking
+import com.coding.assistant.downloader.Speed
 import com.coding.assistant.ui.components.AppButton
 import com.coding.assistant.ui.components.AppCard
 import com.coding.assistant.ui.components.ConfirmDialog
 import com.coding.assistant.ui.components.DownloadProgress
 import com.coding.assistant.ui.components.IconTile
 import com.coding.assistant.ui.components.MessageBanner
+import com.coding.assistant.ui.components.ModelStats
 import com.coding.assistant.ui.components.ScreenHeader
 import com.coding.assistant.ui.components.SectionLabel
+import com.coding.assistant.ui.components.SegmentedControl
 import com.coding.assistant.ui.components.StatusDot
 import com.coding.assistant.ui.components.Tag
 import com.coding.assistant.ui.components.fileSize
 import com.coding.assistant.ui.theme.Accent
 import com.coding.assistant.ui.theme.Good
+import com.coding.assistant.ui.theme.Motion
 import com.coding.assistant.ui.theme.TextPrimary
 import com.coding.assistant.ui.theme.TextSecondary
 import com.coding.assistant.ui.theme.TextTertiary
@@ -84,10 +90,15 @@ fun ModelPickerScreen(app: MainApplication, onBack: () -> Unit) {
     val catalog by manager.catalog.collectAsStateWithLifecycle()
     val scanning by manager.scanning.collectAsStateWithLifecycle()
     val best = remember(catalog) { manager.recommended() }
+    val speeds by app.modelSpeed.profile.collectAsStateWithLifecycle()
+    var fastest by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) { app.measureChip() }
     LaunchedEffect(Unit) { manager.scanForModels(force = false) }
 
-    val models = remember(query, family, catalog) {
-        ModelRanking.sorted(catalog.models, device.totalRamMb).filter {
+    val models = remember(query, family, catalog, fastest, speeds) {
+        val ranked = ModelRanking.sorted(catalog.models, device.totalRamMb)
+        val ordered = if (fastest) ranked.sortedByDescending { speeds.speedOf(it)?.tokensPerSecond ?: 0.0 } else ranked
+        ordered.filter {
             (family == null || it.family == family) &&
                 (query.isBlank() || it.name.contains(query.trim(), true) || it.description.contains(query.trim(), true))
         }
@@ -114,6 +125,11 @@ fun ModelPickerScreen(app: MainApplication, onBack: () -> Unit) {
                 FilterChip(family == name, { family = if (family == name) null else name }, { Text(name) })
             }
         }
+        SegmentedControl(
+            listOf(false, true), fastest,
+            label = { stringResource(if (it) R.string.models_fastest else R.string.models_best) },
+            onSelect = { fastest = it }, modifier = Modifier.padding(horizontal = 16.dp),
+        )
         DownloadProgress(app, Modifier.padding(horizontal = 16.dp))
         LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             catalog.error?.let { item { MessageBanner(stringResource(R.string.models_scan_failed, it)) } }
@@ -124,6 +140,8 @@ fun ModelPickerScreen(app: MainApplication, onBack: () -> Unit) {
                 val present = remember(model, download, revision, imported) { manager.isModelDownloaded(model.fileName) }
                 ModelRow(
                     model = model,
+                    facts = catalog.facts[model.id],
+                    speed = speeds.speedOf(model),
                     present = present,
                     recommended = model.id == best.id,
                     inUse = selected.id == model.id && present,
@@ -137,9 +155,21 @@ fun ModelPickerScreen(app: MainApplication, onBack: () -> Unit) {
                         manager.selectModel(model)
                         manager.download(model)
                     },
+                    onCancel = { ModelDownloadService.cancelDownload(app) },
                     onDelete = { deleting = model },
                     modifier = Modifier.animateItem(),
                 )
+            }
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (speeds.memoryGbPerSecond > 0) {
+                        Text(
+                            stringResource(R.string.models_chip, device.socName, speeds.memoryGbPerSecond),
+                            style = MaterialTheme.typography.bodySmall, color = TextTertiary,
+                        )
+                    }
+                    Text(stringResource(R.string.scores_note), style = MaterialTheme.typography.bodySmall, color = TextTertiary)
+                }
             }
             if (catalog.unsupported > 0) {
                 item {
@@ -161,9 +191,13 @@ fun ModelPickerScreen(app: MainApplication, onBack: () -> Unit) {
     }
 }
 
+private const val SHORT_SCORES = 4
+
 @Composable
 private fun ModelRow(
     model: CatalogModel,
+    facts: ModelFacts?,
+    speed: Speed?,
     present: Boolean,
     recommended: Boolean,
     inUse: Boolean,
@@ -171,11 +205,14 @@ private fun ModelRow(
     downloading: Boolean,
     onUse: () -> Unit,
     onDownload: () -> Unit,
+    onCancel: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier,
 ) {
-    AppCard(modifier, selected = recommended) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    var expanded by rememberSaveable(model.id) { mutableStateOf(false) }
+    val more = (facts?.scores?.size ?: 0) > SHORT_SCORES
+    AppCard(modifier, selected = recommended, onClick = if (more) ({ expanded = !expanded }) else null) {
+        Column(Modifier.padding(16.dp).animateContentSize(Motion.standard()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (recommended) Tag(stringResource(R.string.model_recommended), Accent)
             Text(model.name, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
             if (model.description.isNotEmpty()) {
@@ -186,6 +223,7 @@ private fun ModelRow(
                 (listOf(fileSize(model.totalBytes)) + details.filter { it.isNotEmpty() }).joinToString("  ·  "),
                 style = MaterialTheme.typography.labelSmall, color = TextTertiary,
             )
+            ModelStats(model, facts, speed.takeIf { fits }, limit = if (expanded) Int.MAX_VALUE else SHORT_SCORES)
             if (!fits) {
                 Text(
                     stringResource(R.string.model_too_big, fileSize(model.minRamMb * 1024L * 1024L)),
@@ -202,9 +240,10 @@ private fun ModelRow(
                         Text(stringResource(R.string.model_in_use), style = MaterialTheme.typography.titleSmall, color = Good)
                     }
                     present -> AppButton(stringResource(R.string.model_use), onUse, Modifier.weight(1f), primary = recommended)
+                    downloading -> AppButton(stringResource(R.string.cancel), onCancel, Modifier.weight(1f), primary = false)
                     else -> AppButton(
                         stringResource(R.string.model_download), onDownload, Modifier.weight(1f),
-                        primary = recommended, enabled = fits && !downloading, icon = Icons.Default.Download,
+                        primary = recommended, enabled = fits, icon = Icons.Default.Download,
                     )
                 }
                 if (present) IconTile(Icons.Default.Delete, stringResource(R.string.delete), onDelete)

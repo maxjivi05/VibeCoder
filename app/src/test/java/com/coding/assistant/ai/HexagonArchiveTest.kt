@@ -1,0 +1,24 @@
+package com.coding.assistant.ai
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+
+class HexagonArchiveTest {
+    @get:Rule val folder = TemporaryFolder()
+
+    @Test
+    fun `every supported npu generation is packed`() {
+        HexagonArchive.unpack(File("src/main/assets/hexagon.zip.xz").inputStream(), folder.root)
+        val versions = listOf(73, 75, 79, 81, 85)
+        assertEquals(versions.map { "libggml-htp-v$it.so" }, folder.root.list().orEmpty().sorted())
+        for (version in versions) {
+            val bytes = File(folder.root, "libggml-htp-v$version.so").readBytes()
+            assertTrue(bytes.copyOfRange(1, 4).decodeToString() == "ELF")
+            assertEquals("%02x".format(bytes[36]), "$version")
+        }
+    }
+}

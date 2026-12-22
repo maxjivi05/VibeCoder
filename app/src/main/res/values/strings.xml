@@ -172,6 +172,12 @@
     <string name="context_reduced">Reduced to fit the free memory</string>
     <string name="memory_mode">Memory</string>
     <string name="memory_comfortable">Fits in memory</string>
+    <string name="memory_tight">Tight, other apps may close</string>
+    <string name="npu_not_found">The NPU could not be started on this chip.</string>
+    <string name="npu_no_room">Not enough memory for the NPU. Close other apps or use a smaller model.</string>
+    <string name="npu_failed">The NPU could not load this model.</string>
+    <string name="npu_crashed">The NPU stopped the app twice, so it is off. Turn it off and on to try again.</string>
+    <string name="npu_shared">Part of the model runs on the NPU to save memory.</string>
     <string name="memory_paged">Paged from storage, slower</string>
     <string name="settings_agent">Agent</string>
     <string name="ask_before_edits">Ask before changing files</string>
@@ -218,6 +224,24 @@
         <item quantity="one">%1$d newer model needs an app update</item>
         <item quantity="other">%1$d newer models need an app update</item>
     </plurals>
+    <string name="models_best">Best</string>
+    <string name="models_fastest">Fastest</string>
+    <string name="models_chip">%1$s, %2$.0f GB/s memory</string>
+    <string name="scores_note">Scores are published for the full-size models. The compressed versions here can score lower.</string>
+    <string name="scores_none">No published scores</string>
+    <string name="score_percent">%1$.0f%%</string>
+    <string name="score_bugs">Bug fixing</string>
+    <string name="score_hard_bugs">Hard bugs</string>
+    <string name="score_terminal">Commands</string>
+    <string name="score_writing">Writing code</string>
+    <string name="score_reasoning">Reasoning</string>
+    <string name="score_knowledge">Knowledge</string>
+    <string name="score_images">Images</string>
+    <string name="strength_coding">Coding</string>
+    <string name="strength_images">Images</string>
+    <string name="strength_audio">Audio</string>
+    <string name="speed_measured">%1$.1f tokens/s, measured here</string>
+    <string name="speed_estimated">About %1$.0f tokens/s, estimated</string>
     <string name="models_imported">Imported</string>
     <string name="model_import">Import a GGUF file</string>
     <string name="model_use">Use</string>

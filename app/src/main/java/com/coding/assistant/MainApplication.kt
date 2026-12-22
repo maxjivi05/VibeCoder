@@ -23,13 +23,16 @@ import com.coding.assistant.agent.tools.WriteFile
 import com.coding.assistant.ai.ChatSession
 import com.coding.assistant.ai.LlamaEngine
 import com.coding.assistant.ai.LlamaEngineConfig
+import com.coding.assistant.ai.MemoryFit
 import com.coding.assistant.connectors.ConnectorManager
 import com.coding.assistant.db.AppDatabase
 import com.coding.assistant.downloader.CatalogModel
 import com.coding.assistant.downloader.DeviceCompatChecker
 import com.coding.assistant.downloader.ModelDownloadService
+import com.coding.assistant.downloader.ModelFactFinder
 import com.coding.assistant.downloader.ModelFinder
 import com.coding.assistant.downloader.ModelManager
+import com.coding.assistant.downloader.ModelSpeed
 import com.coding.assistant.monitor.ResourceMonitor
 import com.coding.assistant.net.Web
 import com.coding.assistant.permissions.PermissionManager
@@ -37,6 +40,9 @@ import com.coding.assistant.workspace.GitCredentialManager
 import com.coding.assistant.workspace.GitService
 import com.coding.assistant.workspace.WorkspaceManager
 import com.coding.assistant.workspace.WorkspaceProject
+import java.io.File
+import java.io.PrintWriter
+import java.io.StringWriter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -47,9 +53,6 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import java.io.File
-import java.io.PrintWriter
-import java.io.StringWriter
 
 class MainApplication : Application() {
     lateinit var settings: AppSettings
@@ -65,6 +68,8 @@ class MainApplication : Application() {
     lateinit var workspaceManager: WorkspaceManager
         private set
     lateinit var modelManager: ModelManager
+        private set
+    lateinit var modelSpeed: ModelSpeed
         private set
     lateinit var resourceMonitor: ResourceMonitor
         private set
@@ -88,8 +93,10 @@ class MainApplication : Application() {
         modelManager = ModelManager(
             this,
             ModelFinder(web, File(applicationInfo.nativeLibraryDir, "libllama.so")),
+            ModelFactFinder(web),
             DeviceCompatChecker(this).getCapabilities().totalRamMb,
         )
+        modelSpeed = ModelSpeed(this)
 
         val git = GitService(gitCredentialManager::getGitHubToken)
         shell = SimpleShell(filesDir, cacheDir, packages = BusyBoxManager(this))
@@ -175,8 +182,22 @@ class MainApplication : Application() {
             }
         }
         scope.launch {
+            engine.perf.filter { it.tokens >= MIN_TIMED_TOKENS && it.decodeTps > 0f }.collect(::recordSpeed)
+        }
+        scope.launch {
             agent.changedFiles.filter { it.isNotEmpty() }.collect { workspaceManager.refresh() }
         }
+    }
+
+    private fun recordSpeed(perf: LlamaEngine.PerfStats) {
+        val file = File(engine.currentModelPath).name
+        val model = (modelManager.catalog.value.models + modelManager.imported.value).firstOrNull { it.fileName == file } ?: return
+        modelSpeed.record(model, perf.decodeTps.toDouble(), typical = engine.lastPlan?.fit != MemoryFit.PAGED)
+    }
+
+    suspend fun measureChip() {
+        if (modelSpeed.profile.value.memoryGbPerSecond > 0) return
+        modelSpeed.setMemorySpeed(engine.measureMemorySpeed())
     }
 
     private fun start() {
@@ -261,6 +282,7 @@ class MainApplication : Application() {
     }
 
     private companion object {
+        private const val MIN_TIMED_TOKENS = 32L
         const val MAX_CRASH_LOG = 512 * 1024L
     }
 }

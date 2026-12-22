@@ -23,6 +23,8 @@ data class Catalog(
     val scannedAt: Long = 0L,
     val unsupported: Int = 0,
     val error: String? = null,
+    val facts: Map<String, ModelFacts> = emptyMap(),
+    val factsAt: Long = 0L,
 )
 
 class ModelFinder(private val web: Web, private val runtime: File) {

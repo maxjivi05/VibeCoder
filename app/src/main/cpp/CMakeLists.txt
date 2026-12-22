@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22.1)
-project(llama_jni CXX)
+project(llama_jni C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -21,26 +21,33 @@ set_target_properties(ggml PROPERTIES IMPORTED_LOCATION ${JNILIBS}/libggml.so)
 # Vendored from llama.cpp tools/mtmd — compiled against our prebuilt
 # llama/ggml. Video support is left OFF (no ffmpeg/subprocess dep).
 # ------------------------------------------------------------------
-file(GLOB MTMD_MODEL_SRCS ${CMAKE_CURRENT_SOURCE_DIR}/mtmd/models/*.cpp)
-add_library(mtmd STATIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/mtmd/mtmd.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/mtmd/mtmd-audio.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/mtmd/mtmd-image.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/mtmd/mtmd-helper.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/mtmd/clip.cpp
-    ${MTMD_MODEL_SRCS}
+file(GLOB MTMD_SRCS
+    ${CMAKE_CURRENT_SOURCE_DIR}/mtmd/*.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/mtmd/models/*.cpp
 )
+set(VENDOR ${CMAKE_CURRENT_SOURCE_DIR}/vendor)
+set_source_files_properties(${VENDOR}/hash/sha1/sha1.c PROPERTIES LANGUAGE CXX)
+add_library(mtmd STATIC
+    ${MTMD_SRCS}
+    ${VENDOR}/hash/hash.cpp
+    ${VENDOR}/hash/xxhash/xxhash.c
+    ${VENDOR}/hash/sha1/sha1.c
+    ${VENDOR}/hash/sha256/sha256.c
+    ${VENDOR}/wuffs/wuffs-image.c
+    ${VENDOR}/wuffs/wuffs-v0.4-impl.c
+)
+target_include_directories(mtmd PRIVATE ${VENDOR}/hash)
 target_include_directories(mtmd PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/mtmd
     ${CMAKE_CURRENT_SOURCE_DIR}/include
     ${CMAKE_CURRENT_SOURCE_DIR}/vendor
 )
 # clip runs on CPU here; keep it optimized even in debug builds.
-target_compile_options(mtmd PRIVATE -O3 -fexceptions)
+target_compile_options(mtmd PRIVATE -O3 -fexceptions -fvisibility=hidden -ffunction-sections -fdata-sections)
 set_target_properties(mtmd PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_link_libraries(mtmd PUBLIC llama ggml ggml-base)
 
-add_library(llama_jni SHARED llama_jni.cpp idle_memory.cpp)
+add_library(llama_jni SHARED llama_jni.cpp idle_memory.cpp memory_speed.cpp)
 
 target_include_directories(llama_jni PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
@@ -49,3 +56,4 @@ target_include_directories(llama_jni PRIVATE
 
 find_library(log-lib log)
 target_link_libraries(llama_jni mtmd llama ggml ggml-base ${log-lib} android)
+target_link_options(llama_jni PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,ALL)

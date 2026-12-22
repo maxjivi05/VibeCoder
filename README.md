@@ -21,8 +21,16 @@ a shell with a Termux userland, git, GitHub, web research and MCP connectors.
 ```
 
 Add `-DliveNet=true` to the test command to include the tests that query live web and model
-services. The prebuilt llama.cpp and Hexagon libraries are committed under
-`app/src/main/jniLibs/arm64-v8a/` and `app/src/main/assets/hexagon/`.
+services.
+
+The prebuilt engine is llama.cpp `b13623`. `libllama`, `libggml`, `libggml-base` and `libggml-cpu` in
+`app/src/main/jniLibs/arm64-v8a/` are built from that tag with `GGML_HEXAGON=ON`, `GGML_HEXAGON_STUB=ON`
+and `GGML_OPENCL=OFF`. `libggml-hexagon` and the NPU libraries in `app/src/main/assets/hexagon.zip.xz` come
+from the official `llama-b13623-bin-android-arm64-snapdragon.tar.gz` release
+(SHA-256 `ed99d57adc291173a8285c40d44a2d2b56a1562191f17470df8ebd4639cdfaa2`). Update all of them, the
+headers and `cpp/mtmd` together.
+
+NPU generations covered: Hexagon v73, v75, v79, v81 and v85.
 
 ## Layout
 
@@ -31,12 +39,13 @@ Paths are relative to `app/src/main/`.
 | Path | What lives there |
 | --- | --- |
 | `cpp/llama_jni.cpp` | JNI bridge: tokenize, decode, sample, prefix cache, images and audio |
+| `cpp/memory_speed.cpp` | Times memory reads to estimate model speed |
 | `cpp/idle_memory.cpp` | Pages idle model memory out to zRAM |
 | `java/.../ai/` | Engine, memory planner, prompt building, output parsing |
 | `java/.../agent/` | Agent loop, task memory, compression, checkpoints, approvals |
 | `java/.../agent/tools/` | The tools the model can call |
 | `java/.../connectors/` | MCP client and connector presets |
-| `java/.../downloader/` | Model catalog, scan, ranking, downloads |
+| `java/.../downloader/` | Model catalog, scan, ranking, published scores, speed, downloads |
 | `java/.../workspace/` | Projects, indexing, git |
 | `java/.../ui/` | Compose screens and components |
 

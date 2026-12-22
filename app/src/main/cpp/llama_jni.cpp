@@ -14,6 +14,7 @@
 #include <sys/system_properties.h>
 
 #include "idle_memory.h"
+#include "memory_speed.h"
 #include "llama.h"
 #include "ggml-backend.h"
 #include "mtmd.h"
@@ -24,6 +25,11 @@
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, TAG, __VA_ARGS__)
 
 namespace {
+struct Checkpoint {
+    int n_tokens;
+    std::vector<uint8_t> state;
+};
+
 struct Session {
     llama_model*   model  = nullptr;
     llama_context* ctx    = nullptr;
@@ -38,6 +44,8 @@ struct Session {
     float last_pp_tps = 0.0f;
     float last_tg_tps = 0.0f;
     std::vector<llama_token> cached_tokens;
+    std::vector<Checkpoint> checkpoints;
+    bool needs_checkpoints = false;
 
     ~Session() {
         if (mctx)  mtmd_free(mctx);
@@ -75,7 +83,57 @@ jbyteArray to_bytes(JNIEnv* env, const std::string& s) {
 void forget_context(Session* s) {
     llama_memory_clear(llama_get_memory(s->ctx), true);
     s->cached_tokens.clear();
+    s->checkpoints.clear();
     s->n_past = 0;
+}
+
+constexpr size_t kMaxCheckpoints = 4;
+constexpr size_t kMaxCheckpointBytes = 384u * 1024u * 1024u;
+constexpr int kReplyMargin = 16;
+constexpr int kTurnMargin = 272;
+constexpr int kMinCheckpointGap = 64;
+
+void save_checkpoint(Session* s, int n_tokens) {
+    for (const auto & c : s->checkpoints) {
+        if (std::abs(c.n_tokens - n_tokens) < kMinCheckpointGap / 2) return;
+    }
+    const size_t size = llama_state_seq_get_size_ext(s->ctx, 0, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
+    if (size == 0 || size > kMaxCheckpointBytes) return;
+    size_t total = size;
+    for (const auto & c : s->checkpoints) total += c.state.size();
+    while (!s->checkpoints.empty() && (s->checkpoints.size() >= kMaxCheckpoints || total > kMaxCheckpointBytes)) {
+        const size_t oldest = s->checkpoints.size() > 1 ? 1 : 0;
+        total -= s->checkpoints[oldest].state.size();
+        s->checkpoints.erase(s->checkpoints.begin() + (long) oldest);
+    }
+    Checkpoint c{n_tokens, std::vector<uint8_t>(size)};
+    if (llama_state_seq_get_data_ext(s->ctx, c.state.data(), size, 0, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY) == size) {
+        s->checkpoints.push_back(std::move(c));
+    }
+}
+
+int rewind_to(Session* s, int common) {
+    llama_memory_t mem = llama_get_memory(s->ctx);
+    auto & list = s->checkpoints;
+    list.erase(std::remove_if(list.begin(), list.end(), [&](const Checkpoint & c) { return c.n_tokens > common; }), list.end());
+    const bool extends = common == (int) s->cached_tokens.size();
+    if (common > 0 && (extends || !s->needs_checkpoints || llama_memory_seq_pos_min(mem, 0) == 0) &&
+        llama_memory_seq_rm(mem, 0, common, -1)) {
+        return common;
+    }
+    const auto best = std::max_element(list.begin(), list.end(), [](const Checkpoint & a, const Checkpoint & b) {
+        return a.n_tokens < b.n_tokens;
+    });
+    if (common > 0 && best != list.end()) {
+        const int n = best->n_tokens;
+        const size_t size = best->state.size();
+        if (llama_state_seq_set_data_ext(s->ctx, best->state.data(), size, 0, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY) == size &&
+            llama_memory_seq_rm(mem, 0, n, -1)) {
+            return n;
+        }
+    }
+    forget_context(s);
+    return 0;
 }
 
 size_t incomplete_utf8_tail(const std::string& s) {
@@ -159,6 +217,8 @@ std::string sample_and_stream(JNIEnv* env, Session* s, int maxTokens, jobject cb
 }
 
 std::atomic<bool> g_backend_ready{false};
+std::mutex g_npu_error_mtx;
+std::string g_npu_error;
 
 std::vector<ggml_backend_dev_t> collect_htp_devices() {
     std::vector<ggml_backend_dev_t> devs;
@@ -177,6 +237,7 @@ std::vector<ggml_backend_dev_t> collect_htp_devices() {
 struct LoadOptions {
     int n_ctx;
     int n_htp;
+    int npu_layers;
     bool flash_attn;
     bool paged;
     float temp;
@@ -186,7 +247,7 @@ struct LoadOptions {
 
 void add_samplers(Session* s, const LoadOptions& o) {
     s->smpl = llama_sampler_chain_init(llama_sampler_chain_default_params());
-    llama_sampler_chain_add(s->smpl, llama_sampler_init_penalties(64, 1.05f, 0.0f, 0.0f));
+    llama_sampler_chain_add(s->smpl, llama_sampler_init_penalties(llama_vocab_n_tokens(s->vocab), 64, 1.05f, 0.0f, 0.0f));
     if (o.temp <= 0.0f) {
         llama_sampler_chain_add(s->smpl, llama_sampler_init_greedy());
         return;
@@ -201,14 +262,14 @@ std::shared_ptr<Session> load_session(const std::string& path, const LoadOptions
                                       const std::vector<ggml_backend_dev_t>& htp) {
     auto s = std::make_shared<Session>();
     const bool npu = !htp.empty();
-    s->backend = npu ? "NPU" : "CPU";
+    s->backend = !npu ? "CPU" : o.npu_layers < 0 ? "NPU" : "NPU + CPU";
 
     std::vector<ggml_backend_dev_t> devices(htp);
     if (npu) devices.resize((size_t) std::max(1, std::min(o.n_htp, (int) htp.size())));
     devices.push_back(nullptr);
 
     llama_model_params mparams = llama_model_default_params();
-    mparams.n_gpu_layers = npu ? 99 : 0;
+    mparams.n_gpu_layers = npu ? o.npu_layers : 0;
     mparams.devices = devices.data();
     if (o.paged) mparams.use_extra_bufts = false;
     s->model = llama_model_load_from_file(path.c_str(), mparams);
@@ -248,6 +309,7 @@ std::shared_ptr<Session> load_session(const std::string& path, const LoadOptions
         return nullptr;
     }
     s->n_ctx = (int) llama_n_ctx(s->ctx);
+    s->needs_checkpoints = llama_model_is_recurrent(s->model) || llama_model_is_hybrid(s->model) || llama_model_n_swa(s->model) > 0;
     llama_set_abort_callback(s->ctx, [](void* data) {
         return static_cast<Session*>(data)->cancel.load();
     }, s.get());
@@ -264,13 +326,14 @@ Java_com_coding_assistant_ai_LlamaEngine_nativeInit(
         JNIEnv* env, jobject, jstring jHexLibDir, jint ndev) {
     const char* dir = env->GetStringUTFChars(jHexLibDir, nullptr);
     setenv("ADSP_LIBRARY_PATH", dir, 1);
+    setenv("GGML_HEXAGON_LIBHTP_DIR", dir, 1);
     char prop[PROP_VALUE_MAX] = {0};
     int use_ndev = (int) ndev;
     if (__system_property_get("debug.hex.ndev", prop) > 0) {
         int v = atoi(prop); if (v >= 1 && v <= 4) use_ndev = v;
     }
     char nd[8]; snprintf(nd, sizeof(nd), "%d", use_ndev);
-    setenv("GGML_HEXAGON_NDEV", nd, 1);
+    setenv("GGML_HEXAGON_DEVICES", nd, 1);
 
     bool oppoll = false;
     if (__system_property_get("debug.hex.oppoll", prop) > 0) oppoll = atoi(prop) != 0;
@@ -289,6 +352,10 @@ Java_com_coding_assistant_ai_LlamaEngine_nativeInit(
 
     llama_log_set([](ggml_log_level level, const char* text, void*) {
         bool hex = text && strstr(text, "hex") != nullptr;
+        if (hex && level == GGML_LOG_LEVEL_ERROR) {
+            std::lock_guard<std::mutex> lk(g_npu_error_mtx);
+            g_npu_error = text;
+        }
         if (level >= GGML_LOG_LEVEL_WARN || hex)
             __android_log_print(ANDROID_LOG_INFO, hex ? "ggml-hex" : "llama", "%s", text);
     }, nullptr);
@@ -299,9 +366,10 @@ Java_com_coding_assistant_ai_LlamaEngine_nativeInit(
 JNIEXPORT jlong JNICALL
 Java_com_coding_assistant_ai_LlamaEngine_nativeLoadModel(
         JNIEnv* env, jobject, jbyteArray jPath, jint nCtx, jboolean allowNpu,
-        jboolean flashAttn, jboolean paged, jfloat temp, jfloat topP, jint topK, jint nUseDevices) {
+        jboolean flashAttn, jboolean paged, jfloat temp, jfloat topP, jint topK, jint nUseDevices,
+        jint npuLayers) {
     const std::string path = to_string(env, jPath);
-    const LoadOptions options{(int) nCtx, (int) nUseDevices, (bool) flashAttn, (bool) paged,
+    const LoadOptions options{(int) nCtx, (int) nUseDevices, (int) npuLayers, (bool) flashAttn, (bool) paged,
                               temp, topP, (int) topK};
 
     std::shared_ptr<Session> s;
@@ -318,6 +386,12 @@ Java_com_coding_assistant_ai_LlamaEngine_nativeLoadModel(
     return handle;
 }
 
+JNIEXPORT jbyteArray JNICALL
+Java_com_coding_assistant_ai_LlamaEngine_nativeNpuError(JNIEnv* env, jobject) {
+    std::lock_guard<std::mutex> lk(g_npu_error_mtx);
+    return to_bytes(env, g_npu_error);
+}
+
 JNIEXPORT jint JNICALL
 Java_com_coding_assistant_ai_LlamaEngine_nativeNpuDeviceCount(JNIEnv*, jobject) {
     return (jint) collect_htp_devices().size();
@@ -326,6 +400,11 @@ Java_com_coding_assistant_ai_LlamaEngine_nativeNpuDeviceCount(JNIEnv*, jobject) 
 JNIEXPORT jlong JNICALL
 Java_com_coding_assistant_ai_LlamaEngine_nativePageOut(JNIEnv*, jobject, jlong budgetBytes) {
     return (jlong) idle_memory::page_out((int64_t) budgetBytes);
+}
+
+JNIEXPORT jdouble JNICALL
+Java_com_coding_assistant_ai_LlamaEngine_nativeMemorySpeed(JNIEnv*, jobject, jint threads) {
+    return memory_speed::read_gb_per_second((int) threads);
 }
 
 JNIEXPORT jint JNICALL
@@ -453,32 +532,31 @@ Java_com_coding_assistant_ai_LlamaEngine_nativeGenerate(
     }
     const int n_tok = (int) tokens.size();
 
-    llama_memory_t mem = llama_get_memory(s->ctx);
-    int n_keep = 0;
-    if (!s->cached_tokens.empty() && llama_memory_seq_pos_min(mem, 0) == 0) {
-        const int lim = (int) std::min(s->cached_tokens.size(), tokens.size());
-        while (n_keep < lim && s->cached_tokens[n_keep] == tokens[n_keep]) n_keep++;
-        if (n_keep >= n_tok) n_keep = n_tok - 1;
-        if (n_keep < 0) n_keep = 0;
-    }
-
-    if (n_keep == 0 || !llama_memory_seq_rm(mem, 0, n_keep, -1)) {
-        forget_context(s);
-        n_keep = 0;
-    }
+    int common = 0;
+    const int lim = std::min((int) s->cached_tokens.size(), n_tok - 1);
+    while (common < lim && s->cached_tokens[common] == tokens[common]) common++;
+    const int n_keep = rewind_to(s, common);
     s->n_past = n_keep;
+
+    std::vector<int> marks;
+    if (s->needs_checkpoints) marks = {(int) nKeepHead, n_tok - kTurnMargin, n_tok - kReplyMargin};
 
     const int n_batch = 512;
     const int64_t t_start = ggml_time_us();
-    for (int i = n_keep; i < n_tok && !s->cancel; i += n_batch) {
-        int n = n_tok - i; if (n > n_batch) n = n_batch;
-        llama_batch batch = llama_batch_get_one(tokens.data() + i, n);
+    for (int i = n_keep; i < n_tok && !s->cancel;) {
+        int end = std::min(i + n_batch, n_tok);
+        for (int mark : marks) {
+            if (mark > i && mark < end) end = mark;
+        }
+        llama_batch batch = llama_batch_get_one(tokens.data() + i, end - i);
         if (llama_decode(s->ctx, batch) != 0) {
             LOGW("prompt decode failed at %d/%d", i, n_tok);
             forget_context(s);
             return to_bytes(env, "");
         }
-        s->n_past += n;
+        i = end;
+        s->n_past = end;
+        if (end >= kMinCheckpointGap && std::find(marks.begin(), marks.end(), end) != marks.end()) save_checkpoint(s, end);
     }
     const int64_t t_prefill = ggml_time_us();
     const int n_prefilled = n_tok - n_keep;
@@ -551,7 +629,7 @@ Java_com_coding_assistant_ai_LlamaEngine_nativeGenerateMultimodal(
     for (int i = 0; i < nPaths; i++) {
         jstring js = (jstring) env->GetObjectArrayElement(jPaths, i);
         const char* p = env->GetStringUTFChars(js, nullptr);
-        auto w = mtmd_helper_bitmap_init_from_file(s->mctx, p, false);
+        auto w = mtmd_helper_bitmap_init_from_file(s->mctx, p, false, mtmd_helper_init_opt_default());
         LOGI("load media #%d '%s' -> %s", i, p, w.bitmap ? "ok" : "FAIL");
         env->ReleaseStringUTFChars(js, p);
         env->DeleteLocalRef(js);
@@ -564,8 +642,9 @@ Java_com_coding_assistant_ai_LlamaEngine_nativeGenerateMultimodal(
         return to_bytes(env, "");
     }
 
-    mtmd_input_text txt;
+    mtmd_input_text txt{};
     txt.text          = promptStr.c_str();
+    txt.text_len      = promptStr.size();
     txt.add_special   = true;
     txt.parse_special = true;
 
