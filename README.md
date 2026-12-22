@@ -74,7 +74,7 @@ toolchain.
 ## Credits and licence
 
 - [llama.cpp](https://github.com/ggml-org/llama.cpp), ggml and mtmd (MIT)
-- [DroidDeck](https://github.com/Droid-Deck/DroidDeck) for the idle memory page-out approach
+- [DroidDeck](https://github.com/Droid-Deck/DroidDeck) for the idle memory page-out approach and the visual style the interface follows
 - [Termux](https://github.com/termux/termux-packages) packages for the shell userland
 - [JGit](https://www.eclipse.org/jgit/), [jsoup](https://jsoup.org), [OkHttp](https://square.github.io/okhttp/),
   [Shizuku](https://github.com/RikkaApps/Shizuku), [XZ for Java](https://tukaani.org/xz/java.html)

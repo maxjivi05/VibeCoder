@@ -15,7 +15,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import com.coding.assistant.R
 import com.coding.assistant.ui.AttachmentImporter
-import com.coding.assistant.ui.theme.MatrixGreen
+import com.coding.assistant.ui.theme.Accent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -26,7 +26,7 @@ fun MediaImage(path: String, maxSide: Int, scale: ContentScale, modifier: Modifi
     }
     val shown = bitmap
     if (shown != null) Image(shown, stringResource(R.string.attached_image), modifier, contentScale = scale)
-    else Icon(Icons.Default.Image, stringResource(R.string.attached_image), modifier, tint = MatrixGreen)
+    else Icon(Icons.Default.Image, stringResource(R.string.attached_image), modifier, tint = Accent)
 }
 
 private fun decode(path: String, maxSide: Int): ImageBitmap? {

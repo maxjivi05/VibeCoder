@@ -29,7 +29,7 @@ class AgentService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun notification() = Notifications.builder(this, Notifications.AGENT, android.R.drawable.stat_notify_sync)
+    private fun notification() = Notifications.builder(this, Notifications.AGENT)
         .setContentTitle(getString(R.string.agent_working))
         .addAction(
             0, getString(R.string.stop),

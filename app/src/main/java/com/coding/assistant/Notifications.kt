@@ -23,13 +23,13 @@ object Notifications {
         )
     }
 
-    fun builder(context: Context, channel: String, icon: Int): NotificationCompat.Builder {
+    fun builder(context: Context, channel: String): NotificationCompat.Builder {
         val open = PendingIntent.getActivity(
             context, 0, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         return NotificationCompat.Builder(context, channel)
-            .setSmallIcon(icon)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentIntent(open)
             .setOngoing(true)
             .setOnlyAlertOnce(true)

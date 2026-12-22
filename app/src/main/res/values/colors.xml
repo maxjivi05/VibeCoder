@@ -1,13 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="neural_background">#FF0A0A0F</color>
-    <color name="neural_surface">#FF12121A</color>
-    <color name="matrix_green">#FF00FF41</color>
-    <color name="terminal_amber">#FFFFB000</color>
-    <color name="electric_blue">#FF4488FF</color>
-    <color name="pulsing_red">#FFFF3355</color>
-    <color name="text_primary">#FFE8E8F0</color>
-    <color name="text_secondary">#FF9898A8</color>
-    <color name="ic_launcher_background">#FF0A0A0F</color>
-    <color name="ic_launcher_foreground">#FF00FF41</color>
+    <color name="app_background">#FF0A0B0D</color>
 </resources>

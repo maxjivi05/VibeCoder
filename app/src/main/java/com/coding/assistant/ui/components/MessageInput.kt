@@ -5,7 +5,14 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,9 +39,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,6 +50,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
@@ -51,11 +60,14 @@ import androidx.compose.ui.unit.dp
 import com.coding.assistant.R
 import com.coding.assistant.ui.ChatViewModel
 import com.coding.assistant.ui.StagedAttachment
-import com.coding.assistant.ui.theme.MatrixGreen
-import com.coding.assistant.ui.theme.NeuralBackground
-import com.coding.assistant.ui.theme.NeuralSurface
-import com.coding.assistant.ui.theme.NeuralSurfaceVariant
-import com.coding.assistant.ui.theme.PulsingRed
+import com.coding.assistant.ui.theme.Accent
+import com.coding.assistant.ui.theme.AppBackground
+import com.coding.assistant.ui.theme.CardSurface
+import com.coding.assistant.ui.theme.Danger
+import com.coding.assistant.ui.theme.LineStrong
+import com.coding.assistant.ui.theme.Motion
+import com.coding.assistant.ui.theme.OnAccent
+import com.coding.assistant.ui.theme.RaisedSurface
 import com.coding.assistant.ui.theme.TextSecondary
 import com.coding.assistant.ui.theme.TextTertiary
 
@@ -70,31 +82,42 @@ fun MessageInput(
     onSent: () -> Unit,
 ) {
     val canSend = enabled && !model.recording && (model.draft.isNotBlank() || model.attachments.isNotEmpty())
-    Surface(color = NeuralSurface) {
+    var focused by remember { mutableStateOf(false) }
+    val edge by animateColorAsState(if (focused) Accent.copy(alpha = 0.6f) else LineStrong, Motion.standard(), label = "edge")
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).clip(InputShape).background(CardSurface)
+            .border(1.dp, edge, InputShape),
+    ) {
+        AnimatedVisibility(visible = model.attachments.isNotEmpty()) { AttachmentRow(model) }
         Column {
-            AnimatedVisibility(visible = model.attachments.isNotEmpty()) { AttachmentRow(model) }
-            Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.Bottom) {
+            Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.Bottom) {
                 if (model.recording) {
                     FilledIconButton(
                         onClick = model::stopRecording,
-                        colors = IconButtonDefaults.filledIconButtonColors(containerColor = PulsingRed, contentColor = NeuralBackground),
+                        colors = IconButtonDefaults.filledIconButtonColors(containerColor = Danger, contentColor = AppBackground),
                     ) { Icon(Icons.Default.Stop, contentDescription = stringResource(R.string.stop_recording)) }
                 } else {
                     AttachButton(model, onRecord)
                 }
-                OutlinedTextField(
+                TextField(
                     value = model.draft,
                     onValueChange = { model.draft = it },
                     placeholder = {
                         Text(
                             if (model.recording) stringResource(R.string.recording) else hint,
-                            color = if (model.recording) PulsingRed else TextTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (model.recording) Danger else TextTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     },
                     textStyle = MaterialTheme.typography.bodyMedium,
-                    shape = RoundedCornerShape(12.dp),
+                    colors = TextFieldDefaults.colors(
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent,
+                        focusedIndicatorColor = Color.Transparent,
+                        unfocusedIndicatorColor = Color.Transparent,
+                    ),
                     maxLines = 6,
-                    modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
+                    modifier = Modifier.weight(1f).onFocusChanged { focused = it.isFocused },
                 )
                 val stops = busy && !canSend
                 FilledIconButton(
@@ -106,12 +129,15 @@ fun MessageInput(
                     },
                     enabled = stops || canSend,
                     colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = if (stops) PulsingRed else MatrixGreen,
-                        contentColor = NeuralBackground,
-                        disabledContainerColor = NeuralSurfaceVariant,
+                        containerColor = if (stops) Danger else Accent,
+                        contentColor = OnAccent,
+                        disabledContainerColor = RaisedSurface,
                     ),
                 ) {
-                    AnimatedContent(stops, label = "send") { stop ->
+                    AnimatedContent(
+                        stops, label = "send",
+                        transitionSpec = { (scaleIn(Motion.settle(), 0.6f) + fadeIn()) togetherWith (scaleOut(Motion.quick(), 0.6f) + fadeOut()) },
+                    ) { stop ->
                         if (stop) Icon(Icons.Default.Stop, contentDescription = stringResource(R.string.stop))
                         else Icon(Icons.AutoMirrored.Filled.Send, contentDescription = stringResource(R.string.send))
                     }
@@ -120,6 +146,8 @@ fun MessageInput(
         }
     }
 }
+
+private val InputShape = RoundedCornerShape(26.dp)
 
 @Composable
 private fun AttachButton(model: ChatViewModel, onRecord: () -> Unit) {
@@ -136,7 +164,7 @@ private fun AttachButton(model: ChatViewModel, onRecord: () -> Unit) {
 
     Box {
         IconButton(onClick = { open = true }) {
-            Icon(Icons.Default.Add, contentDescription = stringResource(R.string.attach), tint = MatrixGreen)
+            Icon(Icons.Default.Add, contentDescription = stringResource(R.string.attach), tint = TextSecondary)
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             Entry(R.string.attach_photo, Icons.Default.Image) {
@@ -157,16 +185,16 @@ private fun AttachmentRow(model: ChatViewModel) {
     ) {
         items(model.attachments, key = { it.path }) { item ->
             Row(
-                Modifier.animateItem().clip(RoundedCornerShape(8.dp)).background(NeuralSurfaceVariant).padding(start = 6.dp),
+                Modifier.animateItem().clip(RoundedCornerShape(8.dp)).background(RaisedSurface).padding(start = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 when (item.kind) {
                     StagedAttachment.Kind.IMAGE ->
                         MediaImage(item.path, 128, ContentScale.Crop, Modifier.size(36.dp).clip(RoundedCornerShape(6.dp)))
-                    StagedAttachment.Kind.AUDIO -> Icon(Icons.Default.AudioFile, null, tint = MatrixGreen, modifier = Modifier.size(24.dp))
+                    StagedAttachment.Kind.AUDIO -> Icon(Icons.Default.AudioFile, null, tint = Accent, modifier = Modifier.size(24.dp))
                     StagedAttachment.Kind.FILE ->
-                        Icon(Icons.AutoMirrored.Filled.InsertDriveFile, null, tint = MatrixGreen, modifier = Modifier.size(24.dp))
+                        Icon(Icons.AutoMirrored.Filled.InsertDriveFile, null, tint = Accent, modifier = Modifier.size(24.dp))
                 }
                 Text(
                     item.name.let { if (it.length > 20) it.take(18) + "…" else it },

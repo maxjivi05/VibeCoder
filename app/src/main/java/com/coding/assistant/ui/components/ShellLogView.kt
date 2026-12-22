@@ -11,10 +11,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -22,13 +20,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.coding.assistant.R
 import com.coding.assistant.agent.tools.SimpleShell
-import com.coding.assistant.ui.theme.MatrixGreen
-import com.coding.assistant.ui.theme.NeuralSurface
-import com.coding.assistant.ui.theme.PulsingRed
+import com.coding.assistant.ui.theme.Accent
+import com.coding.assistant.ui.theme.CodeStyle
+import com.coding.assistant.ui.theme.Danger
 import com.coding.assistant.ui.theme.TextPrimary
 import com.coding.assistant.ui.theme.TextSecondary
 import com.coding.assistant.ui.theme.TextTertiary
@@ -72,23 +69,22 @@ fun ShellLogView(
 
 @Composable
 private fun ShellEntry(command: String, output: String, exitCode: Int?, modifier: Modifier) {
-    Surface(color = NeuralSurface, shape = RoundedCornerShape(8.dp), modifier = modifier.fillMaxWidth()) {
+    AppCard(modifier) {
         SelectionContainer {
-            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (exitCode == null) PulsingDot(MatrixGreen)
+                    if (exitCode == null) PulsingDot(Accent)
                     Text(
-                        "$ $command", style = MaterialTheme.typography.bodySmall, color = TextPrimary,
-                        fontFamily = FontFamily.Monospace, modifier = Modifier.weight(1f),
+                        "$ $command", style = CodeStyle, color = TextPrimary,
+                        modifier = Modifier.weight(1f),
                     )
                     if (exitCode != null && exitCode != 0) {
-                        Text(stringResource(R.string.exit_code, exitCode), style = MaterialTheme.typography.labelSmall, color = PulsingRed)
+                        Text(stringResource(R.string.exit_code, exitCode), style = MaterialTheme.typography.labelSmall, color = Danger)
                     }
                 }
                 if (output.isNotBlank()) {
                     Text(
-                        output.trimEnd(), style = MaterialTheme.typography.bodySmall, color = TextSecondary,
-                        fontFamily = FontFamily.Monospace,
+                        output.trimEnd(), style = CodeStyle, color = TextSecondary,
                     )
                 }
             }

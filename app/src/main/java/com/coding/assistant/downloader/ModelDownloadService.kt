@@ -104,7 +104,7 @@ class ModelDownloadService : Service() {
         val percent = (state.progress * 100).toInt()
         val text = if (state.phase == DownloadState.Phase.VERIFYING) getString(R.string.download_verifying)
         else getString(R.string.download_progress, state.fileName, percent)
-        return Notifications.builder(this, Notifications.DOWNLOADS, android.R.drawable.stat_sys_download)
+        return Notifications.builder(this, Notifications.DOWNLOADS)
             .setContentTitle(getString(R.string.download_title))
             .setContentText(text)
             .setProgress(100, percent, state.total <= 0 || state.phase == DownloadState.Phase.VERIFYING)

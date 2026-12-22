@@ -1,6 +1,7 @@
 package com.coding.assistant.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -9,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material3.HorizontalDivider
@@ -36,11 +36,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import com.coding.assistant.R
-import com.coding.assistant.ui.theme.CardBorder
-import com.coding.assistant.ui.theme.ElectricBlue
-import com.coding.assistant.ui.theme.NeuralBackground
-import com.coding.assistant.ui.theme.TerminalAmber
+import com.coding.assistant.ui.theme.Accent
+import com.coding.assistant.ui.theme.CardSurface
+import com.coding.assistant.ui.theme.CodeStyle
+import com.coding.assistant.ui.theme.ControlShape
+import com.coding.assistant.ui.theme.Line
+import com.coding.assistant.ui.theme.RaisedSurface
 import com.coding.assistant.ui.theme.TextPrimary
 import com.coding.assistant.ui.theme.TextSecondary
 import com.coding.assistant.ui.theme.TextTertiary
@@ -48,7 +51,7 @@ import com.coding.assistant.ui.theme.TextTertiary
 @Composable
 fun MarkdownText(text: String, modifier: Modifier = Modifier, color: Color = TextPrimary) {
     val blocks = remember(text) { Markdown.parse(text) }
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         blocks.forEach { block ->
             when (block) {
                 is MarkdownBlock.Paragraph -> Text(styled(block.text), style = MaterialTheme.typography.bodyMedium, color = color)
@@ -66,7 +69,7 @@ fun MarkdownText(text: String, modifier: Modifier = Modifier, color: Color = Tex
                     color = TextSecondary, modifier = Modifier.padding(start = 10.dp),
                 )
                 is MarkdownBlock.Code -> CodeBlock(block)
-                MarkdownBlock.Rule -> HorizontalDivider(color = CardBorder)
+                MarkdownBlock.Rule -> HorizontalDivider(color = Line)
             }
         }
     }
@@ -76,10 +79,10 @@ fun MarkdownText(text: String, modifier: Modifier = Modifier, color: Color = Tex
 private fun CodeBlock(block: MarkdownBlock.Code) {
     val clipboard = LocalClipboardManager.current
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(NeuralBackground),
+        Modifier.fillMaxWidth().clip(ControlShape).background(CardSurface).border(1.dp, Line, ControlShape),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 10.dp)) {
-            Text(block.language, style = MaterialTheme.typography.labelSmall, color = TextTertiary, modifier = Modifier.weight(1f))
+            Text(block.language.ifEmpty { stringResource(R.string.code) }, style = MaterialTheme.typography.labelSmall, color = TextTertiary, modifier = Modifier.weight(1f))
             IconButton(onClick = { clipboard.setText(AnnotatedString(block.text)) }, modifier = Modifier.size(36.dp)) {
                 Icon(
                     Icons.Default.ContentCopy, contentDescription = stringResource(R.string.copy),
@@ -89,8 +92,7 @@ private fun CodeBlock(block: MarkdownBlock.Code) {
         }
         Text(
             block.text,
-            style = MaterialTheme.typography.bodySmall,
-            fontFamily = FontFamily.Monospace,
+            style = CodeStyle,
             color = TextPrimary,
             softWrap = false,
             modifier = Modifier.horizontalScroll(rememberScrollState()).padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
@@ -105,10 +107,10 @@ private fun styled(text: String): AnnotatedString = buildAnnotatedString {
             is MarkdownSpan.Bold -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(span.text) }
             is MarkdownSpan.Italic -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append(span.text) }
             is MarkdownSpan.Code -> withStyle(
-                SpanStyle(fontFamily = FontFamily.Monospace, color = TerminalAmber, background = NeuralBackground),
+                SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 0.9.em, background = RaisedSurface),
             ) { append(span.text) }
             is MarkdownSpan.Link -> withLink(
-                LinkAnnotation.Url(span.url, TextLinkStyles(SpanStyle(color = ElectricBlue))),
+                LinkAnnotation.Url(span.url, TextLinkStyles(SpanStyle(color = Accent))),
             ) { append(span.text) }
         }
     }

@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
@@ -18,13 +17,11 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -44,9 +41,8 @@ import androidx.compose.ui.unit.dp
 import com.coding.assistant.R
 import com.coding.assistant.agent.AgentLoop
 import com.coding.assistant.db.SessionEntity
-import com.coding.assistant.ui.theme.MatrixGreen
-import com.coding.assistant.ui.theme.NeuralSurface
-import com.coding.assistant.ui.theme.NeuralSurfaceVariant
+import com.coding.assistant.ui.theme.Accent
+import com.coding.assistant.ui.theme.CardSurface
 import com.coding.assistant.ui.theme.TextPrimary
 import com.coding.assistant.ui.theme.TextTertiary
 import kotlinx.coroutines.launch
@@ -64,14 +60,14 @@ fun SessionSheet(sessions: List<SessionEntity>, currentId: String, agent: AgentL
         scope.launch { sheet.hide() }.invokeOnCompletion { onDismiss() }
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = NeuralSurface) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = CardSurface) {
         val (active, archived) = sessions.partition { it.status == "active" }
-        LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item {
-                FilledTonalButton(onClick = { leave(agent::startNewSession) }, modifier = Modifier.fillMaxWidth()) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Text(stringResource(R.string.new_session), modifier = Modifier.padding(start = 6.dp))
-                }
+                AppButton(
+                    stringResource(R.string.new_session), { leave(agent::startNewSession) },
+                    Modifier.fillMaxWidth().padding(bottom = 6.dp), icon = Icons.Default.Add,
+                )
             }
 
             fun LazyListScope.rows(list: List<SessionEntity>) = items(list, key = { it.sessionId }) { row ->
@@ -87,10 +83,7 @@ fun SessionSheet(sessions: List<SessionEntity>, currentId: String, agent: AgentL
             rows(active)
             if (archived.isNotEmpty()) {
                 item(key = "archived") {
-                    Text(
-                        stringResource(R.string.archived_sessions), style = MaterialTheme.typography.labelSmall,
-                        color = TextTertiary, modifier = Modifier.padding(top = 8.dp),
-                    )
+                    SectionLabel(stringResource(R.string.archived_sessions), Modifier.padding(vertical = 8.dp))
                 }
                 rows(archived)
             }
@@ -121,17 +114,12 @@ private fun SessionRow(
     onDelete: () -> Unit,
     modifier: Modifier,
 ) {
-    Surface(
-        onClick = onOpen,
-        color = if (current) MatrixGreen.copy(alpha = 0.12f) else NeuralSurfaceVariant,
-        shape = RoundedCornerShape(8.dp),
-        modifier = modifier.fillMaxWidth(),
-    ) {
-        Row(Modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+    AppCard(modifier, selected = current, onClick = onOpen) {
+        Row(Modifier.padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).padding(vertical = 12.dp)) {
                 Text(
-                    row.displayName, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    color = if (current) MatrixGreen else TextPrimary,
+                    row.displayName, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    color = if (current) Accent else TextPrimary,
                 )
                 val count = pluralStringResource(R.plurals.message_count, row.messageCount, row.messageCount)
                 Text(
@@ -168,7 +156,7 @@ fun TextPrompt(
     var text by remember { mutableStateOf(initial) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = NeuralSurface,
+        containerColor = CardSurface,
         title = { Text(title) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -1,6 +1,8 @@
 package com.coding.assistant.ui.components
 
 import android.text.format.DateUtils
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -18,7 +20,6 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -36,9 +37,8 @@ import androidx.compose.ui.unit.dp
 import com.coding.assistant.R
 import com.coding.assistant.ai.ChatMessage
 import com.coding.assistant.ai.MessageRole
-import com.coding.assistant.ui.theme.ElectricBlue
-import com.coding.assistant.ui.theme.MatrixGreen
-import com.coding.assistant.ui.theme.NeuralSurfaceVariant
+import com.coding.assistant.ui.theme.Accent
+import com.coding.assistant.ui.theme.ControlShape
 import com.coding.assistant.ui.theme.TextSecondary
 import com.coding.assistant.ui.theme.TextTertiary
 import java.net.URI
@@ -47,32 +47,33 @@ import java.net.URI
 fun MessageBubble(message: ChatMessage, modifier: Modifier = Modifier) {
     val isUser = message.role == MessageRole.USER
     Column(modifier.fillMaxWidth(), horizontalAlignment = if (isUser) Alignment.End else Alignment.Start) {
-        Surface(
-            shape = RoundedCornerShape(12.dp, 12.dp, if (isUser) 4.dp else 12.dp, if (isUser) 12.dp else 4.dp),
-            color = if (isUser) MatrixGreen.copy(alpha = 0.14f) else NeuralSurfaceVariant,
-            modifier = if (isUser) Modifier.padding(start = 40.dp) else Modifier.fillMaxWidth(),
-        ) {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                message.mediaPaths.forEach { MessageMedia(it) }
-                if (message.content.isNotBlank()) SelectionContainer { MarkdownText(message.content) }
-                if (message.sources.isNotEmpty()) Sources(message.sources)
-            }
+        if (isUser) {
+            Column(
+                Modifier.padding(start = 48.dp).clip(UserShape).background(Accent.copy(alpha = 0.16f))
+                    .border(1.dp, Accent.copy(alpha = 0.25f), UserShape).padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) { MessageBody(message) }
+        } else {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) { MessageBody(message) }
         }
         MessageFooter(message)
     }
 }
 
+private val UserShape = RoundedCornerShape(18.dp, 18.dp, 6.dp, 18.dp)
+
+@Composable
+private fun MessageBody(message: ChatMessage) {
+    message.mediaPaths.forEach { MessageMedia(it) }
+    if (message.content.isNotBlank()) SelectionContainer { MarkdownText(message.content) }
+    if (message.sources.isNotEmpty()) Sources(message.sources)
+}
+
 @Composable
 fun StreamingBubble(text: String, modifier: Modifier = Modifier) {
-    Surface(
-        shape = RoundedCornerShape(12.dp, 12.dp, 12.dp, 4.dp),
-        color = NeuralSurfaceVariant,
-        modifier = modifier.fillMaxWidth(),
-    ) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            MarkdownText(text)
-            PulsingDot(MatrixGreen)
-        }
+    Column(modifier.fillMaxWidth().padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        MarkdownText(text)
+        PulsingDot(Accent)
     }
 }
 
@@ -85,7 +86,7 @@ private fun MessageFooter(message: ChatMessage) {
         DateUtils.formatDateTime(context, message.timestamp, DateUtils.FORMAT_SHOW_TIME or day)
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(time, style = MaterialTheme.typography.labelSmall, color = TextTertiary, modifier = Modifier.padding(start = 8.dp))
+        Text(time, style = MaterialTheme.typography.labelSmall, color = TextTertiary, modifier = Modifier)
         IconButton(onClick = { clipboard.setText(AnnotatedString(message.content)) }, modifier = Modifier.size(36.dp)) {
             Icon(
                 Icons.Default.ContentCopy, contentDescription = stringResource(R.string.copy),
@@ -99,10 +100,10 @@ private fun MessageFooter(message: ChatMessage) {
 private fun MessageMedia(path: String) {
     val name = path.substringAfterLast('/')
     if (name.substringAfterLast('.').lowercase() == "jpg") {
-        MediaImage(path, 1024, ContentScale.Fit, Modifier.heightIn(max = 220.dp).clip(RoundedCornerShape(8.dp)))
+        MediaImage(path, 1024, ContentScale.Fit, Modifier.heightIn(max = 220.dp).clip(ControlShape))
     } else {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(Icons.Default.AudioFile, contentDescription = null, tint = MatrixGreen, modifier = Modifier.size(20.dp))
+            Icon(Icons.Default.AudioFile, contentDescription = null, tint = Accent, modifier = Modifier.size(20.dp))
             Text(name, style = MaterialTheme.typography.bodySmall, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
@@ -122,9 +123,9 @@ private fun Sources(urls: List<String>) {
                     .clickable { runCatching { opener.openUri(url) } }
                     .padding(vertical = 8.dp, horizontal = 4.dp),
             ) {
-                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, tint = ElectricBlue, modifier = Modifier.size(14.dp))
+                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, tint = Accent, modifier = Modifier.size(14.dp))
                 Text(
-                    remember(url) { shortUrl(url) }, style = MaterialTheme.typography.bodySmall, color = ElectricBlue,
+                    remember(url) { shortUrl(url) }, style = MaterialTheme.typography.bodySmall, color = Accent,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }

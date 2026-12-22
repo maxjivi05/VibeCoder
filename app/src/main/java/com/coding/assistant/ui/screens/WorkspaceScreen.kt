@@ -5,6 +5,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -12,39 +15,37 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -54,23 +55,30 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.coding.assistant.MainApplication
 import com.coding.assistant.R
+import com.coding.assistant.ui.components.AppButton
+import com.coding.assistant.ui.components.AppCard
 import com.coding.assistant.ui.components.ConfirmDialog
 import com.coding.assistant.ui.components.GitHubTokenDialog
+import com.coding.assistant.ui.components.IconTile
+import com.coding.assistant.ui.components.LinkRow
 import com.coding.assistant.ui.components.MessageBanner
+import com.coding.assistant.ui.components.RowDivider
 import com.coding.assistant.ui.components.ScreenHeader
-import com.coding.assistant.ui.components.SectionCard
+import com.coding.assistant.ui.components.Section
+import com.coding.assistant.ui.components.SectionLabel
 import com.coding.assistant.ui.components.TextPrompt
 import com.coding.assistant.ui.components.fileSize
-import com.coding.assistant.ui.theme.MatrixGreen
-import com.coding.assistant.ui.theme.NeuralSurface
-import com.coding.assistant.ui.theme.NeuralSurfaceVariant
-import com.coding.assistant.ui.theme.TerminalAmber
+import com.coding.assistant.ui.theme.Accent
+import com.coding.assistant.ui.theme.CardSurface
+import com.coding.assistant.ui.theme.CodeStyle
+import com.coding.assistant.ui.theme.Good
+import com.coding.assistant.ui.theme.Line
+import com.coding.assistant.ui.theme.Motion
 import com.coding.assistant.ui.theme.TextPrimary
 import com.coding.assistant.ui.theme.TextSecondary
 import com.coding.assistant.ui.theme.TextTertiary
@@ -79,10 +87,10 @@ import com.coding.assistant.workspace.FileIndexer
 import com.coding.assistant.workspace.SavedWorkspace
 import com.coding.assistant.workspace.StoragePaths
 import com.coding.assistant.workspace.WorkspaceProject
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 
 @Composable
 fun WorkspaceScreen(app: MainApplication, onOpened: () -> Unit) {
@@ -93,22 +101,21 @@ fun WorkspaceScreen(app: MainApplication, onOpened: () -> Unit) {
     Column(Modifier.fillMaxSize()) {
         ScreenHeader(project?.rootPath?.substringAfterLast('/') ?: stringResource(R.string.tab_workspace)) {
             if (project != null) {
-                IconButton(onClick = { app.scope.launch { manager.refresh() } }) {
-                    Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.refresh), tint = TextSecondary)
-                }
-                IconButton(onClick = manager::clearWorkspace) {
-                    Icon(Icons.Default.Close, contentDescription = stringResource(R.string.close_project), tint = TextSecondary)
-                }
+                IconTile(Icons.Default.Refresh, stringResource(R.string.refresh), { app.scope.launch { manager.refresh() } })
+                IconTile(Icons.Default.Close, stringResource(R.string.close_project), manager::clearWorkspace)
             }
         }
         AnimatedVisibility(visible = state.isIndexing) {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                LinearProgressIndicator(Modifier.fillMaxWidth())
+                LinearProgressIndicator(Modifier.fillMaxWidth().height(3.dp), trackColor = Line)
                 Text(state.progress.ifBlank { stringResource(R.string.indexing) }, style = MaterialTheme.typography.labelSmall, color = TextTertiary)
             }
         }
         state.lastError?.let { MessageBanner(it, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
-        AnimatedContent(project?.rootPath, label = "project") { root ->
+        AnimatedContent(
+            project?.rootPath, label = "project",
+            transitionSpec = { fadeIn(Motion.standard()) togetherWith fadeOut(Motion.quick()) },
+        ) { root ->
             if (root != null && project != null) ProjectView(app, project) else ProjectList(app, state.isIndexing, onOpened)
         }
     }
@@ -158,52 +165,55 @@ private fun ProjectList(app: MainApplication, busy: Boolean, onOpened: () -> Uni
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { folder.launch(null) }, enabled = !busy, modifier = Modifier.weight(1f)) { Text(stringResource(R.string.open_folder)) }
-                OutlinedButton(onClick = { creating = true }, enabled = !busy, modifier = Modifier.weight(1f)) { Text(stringResource(R.string.new_project)) }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                AppButton(
+                    stringResource(R.string.open_folder), { folder.launch(null) }, Modifier.weight(1f),
+                    enabled = !busy, icon = Icons.Default.FolderOpen,
+                )
+                AppButton(
+                    stringResource(R.string.new_project), { creating = true }, Modifier.weight(1f),
+                    primary = false, enabled = !busy, icon = Icons.Default.Add,
+                )
             }
         }
         error?.let { item { MessageBanner(it, onDismiss = { error = null }) } }
         item {
-            SectionCard(stringResource(R.string.clone_repository), Icons.Default.Code) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Section(stringResource(R.string.clone_repository), Modifier.padding(top = 12.dp)) {
+                Row(
+                    Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     OutlinedTextField(
                         value = cloneInput, onValueChange = { cloneInput = it }, singleLine = true, modifier = Modifier.weight(1f),
-                        placeholder = { Text(stringResource(R.string.clone_hint), color = TextTertiary) },
+                        textStyle = MaterialTheme.typography.bodyMedium,
+                        placeholder = {
+                            Text(
+                                stringResource(R.string.clone_hint), style = MaterialTheme.typography.bodyMedium,
+                                color = TextTertiary, maxLines = 1,
+                            )
+                        },
                     )
-                    Button(
-                        onClick = {
+                    AppButton(
+                        stringResource(R.string.clone),
+                        {
                             val url = cloneInput
                             open { manager.cloneRepository(url).onSuccess { cloneInput = "" } }
                         },
                         enabled = cloneInput.isNotBlank() && !busy,
-                    ) { Text(stringResource(R.string.clone)) }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        stringResource(R.string.github_token) + ": " +
-                            stringResource(if (hasToken) R.string.connected else R.string.not_connected),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (hasToken) MatrixGreen else TextTertiary, modifier = Modifier.weight(1f),
-                    )
-                    TextButton(onClick = { editingToken = true }) { Text(stringResource(R.string.change)) }
-                }
-            }
-        }
-        item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(stringResource(R.string.projects_folder), style = MaterialTheme.typography.labelSmall, color = TextTertiary)
-                    Text(
-                        baseDir, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace,
-                        color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                 }
-                TextButton(onClick = { base.launch(null) }) { Text(stringResource(R.string.change)) }
+                RowDivider()
+                LinkRow(
+                    Icons.Default.Key, stringResource(R.string.github_token),
+                    stringResource(if (hasToken) R.string.connected else R.string.not_connected), { editingToken = true },
+                    dot = if (hasToken) Good else TextTertiary,
+                )
+                RowDivider()
+                LinkRow(Icons.Default.Folder, stringResource(R.string.projects_folder), baseDir, { base.launch(null) })
             }
         }
         if (projects.isNotEmpty()) {
-            item { Text(stringResource(R.string.projects), style = MaterialTheme.typography.titleMedium, color = TextPrimary) }
+            item { SectionLabel(stringResource(R.string.projects), Modifier.padding(top = 12.dp)) }
         }
         items(projects, key = { it.rootPath }) { saved ->
             ProjectRow(
@@ -239,18 +249,18 @@ private fun ProjectList(app: MainApplication, busy: Boolean, onOpened: () -> Uni
 
 @Composable
 private fun ProjectRow(saved: SavedWorkspace, enabled: Boolean, onOpen: () -> Unit, onDelete: (() -> Unit)?, modifier: Modifier) {
-    Surface(onClick = onOpen, enabled = enabled, color = NeuralSurface, shape = RoundedCornerShape(8.dp), modifier = modifier.fillMaxWidth()) {
+    AppCard(modifier, onClick = { if (enabled) onOpen() }) {
         Row(
-            Modifier.heightIn(min = 56.dp).padding(start = 12.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+            Modifier.heightIn(min = 64.dp).padding(start = 16.dp, end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             val git = saved.gitRemote.isNotBlank()
             Icon(
                 if (git) Icons.Default.Code else Icons.Default.Folder, contentDescription = null,
-                tint = if (git) TerminalAmber else TextTertiary, modifier = Modifier.size(20.dp),
+                tint = if (git) Accent else TextSecondary, modifier = Modifier.size(22.dp),
             )
             Column(Modifier.weight(1f)) {
-                Text(saved.name, style = MaterialTheme.typography.bodyMedium, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(saved.name, style = MaterialTheme.typography.titleSmall, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
                     saved.gitRemote.ifBlank { saved.rootPath }, style = MaterialTheme.typography.labelSmall, color = TextTertiary,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -291,7 +301,7 @@ private fun ProjectView(app: MainApplication, project: WorkspaceProject) {
         val summary = listOf(
             pluralStringResource(R.plurals.file_count, project.fileCount, project.fileCount), fileSize(project.totalSizeBytes), languages,
         ).filter { it.isNotBlank() }.joinToString(" · ")
-        Text(summary, style = MaterialTheme.typography.bodySmall, color = TextSecondary, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+        Text(summary, style = MaterialTheme.typography.bodySmall, color = TextSecondary, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 8.dp)) {
             items(visible, key = { it.first.path }) { (entry, depth) ->
                 val open = entry.path in expanded
@@ -311,7 +321,7 @@ private fun ProjectView(app: MainApplication, project: WorkspaceProject) {
 @Composable
 private fun FileRow(entry: FileEntry, depth: Int, open: Boolean, modifier: Modifier, onClick: () -> Unit) {
     Row(
-        modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 40.dp)
+        modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 44.dp)
             .padding(start = (16 + depth.coerceAtMost(8) * 14).dp, end = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -322,10 +332,10 @@ private fun FileRow(entry: FileEntry, depth: Int, open: Boolean, modifier: Modif
                 open -> Icons.Default.FolderOpen
                 else -> Icons.Default.Folder
             },
-            contentDescription = null, tint = if (entry.isDirectory) TerminalAmber else TextTertiary, modifier = Modifier.size(18.dp),
+            contentDescription = null, tint = if (entry.isDirectory) Accent else TextTertiary, modifier = Modifier.size(18.dp),
         )
         Text(
-            entry.name, style = MaterialTheme.typography.bodySmall, color = TextPrimary, modifier = Modifier.weight(1f),
+            entry.name, style = MaterialTheme.typography.bodyMedium, color = TextPrimary, modifier = Modifier.weight(1f),
             maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
         if (!entry.isDirectory) Text(fileSize(entry.sizeBytes), style = MaterialTheme.typography.labelSmall, color = TextTertiary)
@@ -344,11 +354,11 @@ private fun FileSheet(app: MainApplication, entry: FileEntry, onDismiss: () -> U
             )
         }
     }
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = NeuralSurfaceVariant) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = CardSurface) {
         Column(Modifier.padding(horizontal = 16.dp)) {
             Text(entry.name, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
             SelectionContainer(Modifier.padding(vertical = 8.dp).verticalScroll(rememberScrollState())) {
-                Text(text, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = TextPrimary)
+                Text(text, style = CodeStyle, color = TextPrimary)
             }
         }
     }

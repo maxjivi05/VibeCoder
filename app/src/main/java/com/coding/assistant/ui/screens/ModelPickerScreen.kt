@@ -8,24 +8,23 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -45,19 +44,25 @@ import com.coding.assistant.MainApplication
 import com.coding.assistant.R
 import com.coding.assistant.downloader.CatalogModel
 import com.coding.assistant.downloader.DeviceCompatChecker
-import com.coding.assistant.downloader.ModelRanking
 import com.coding.assistant.downloader.ModelDownloadService
+import com.coding.assistant.downloader.ModelRanking
+import com.coding.assistant.ui.components.AppButton
+import com.coding.assistant.ui.components.AppCard
 import com.coding.assistant.ui.components.ConfirmDialog
 import com.coding.assistant.ui.components.DownloadProgress
+import com.coding.assistant.ui.components.IconTile
 import com.coding.assistant.ui.components.MessageBanner
 import com.coding.assistant.ui.components.ScreenHeader
+import com.coding.assistant.ui.components.SectionLabel
+import com.coding.assistant.ui.components.StatusDot
+import com.coding.assistant.ui.components.Tag
 import com.coding.assistant.ui.components.fileSize
-import com.coding.assistant.ui.theme.MatrixGreen
-import com.coding.assistant.ui.theme.NeuralSurface
-import com.coding.assistant.ui.theme.TerminalAmber
+import com.coding.assistant.ui.theme.Accent
+import com.coding.assistant.ui.theme.Good
 import com.coding.assistant.ui.theme.TextPrimary
 import com.coding.assistant.ui.theme.TextSecondary
 import com.coding.assistant.ui.theme.TextTertiary
+import com.coding.assistant.ui.theme.Warning
 import kotlinx.coroutines.launch
 
 @Composable
@@ -93,30 +98,27 @@ fun ModelPickerScreen(app: MainApplication, onBack: () -> Unit) {
             if (scanning) {
                 CircularProgressIndicator(Modifier.padding(12.dp).size(24.dp), strokeWidth = 2.dp)
             } else {
-                IconButton(onClick = { app.scope.launch { manager.scanForModels(force = true) } }) {
-                    Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.models_scan), tint = TextSecondary)
-                }
+                IconTile(Icons.Default.Refresh, stringResource(R.string.models_scan), { app.scope.launch { manager.scanForModels(force = true) } })
             }
-            IconButton(onClick = { importer.launch(arrayOf("*/*")) }) {
-                Icon(Icons.Default.FileOpen, contentDescription = stringResource(R.string.model_import), tint = MatrixGreen)
-            }
+            IconTile(Icons.Default.FileOpen, stringResource(R.string.model_import), { importer.launch(arrayOf("*/*")) })
         }
         OutlinedTextField(
             value = query, onValueChange = { query = it }, singleLine = true,
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = TextTertiary) },
             placeholder = { Text(stringResource(R.string.models_search), color = TextTertiary) },
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
         )
-        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             item { FilterChip(family == null, { family = null }, { Text(stringResource(R.string.models_all)) }) }
             items(catalog.models.map { it.family }.distinct()) { name ->
                 FilterChip(family == name, { family = if (family == name) null else name }, { Text(name) })
             }
         }
         DownloadProgress(app, Modifier.padding(horizontal = 16.dp))
-        LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             catalog.error?.let { item { MessageBanner(stringResource(R.string.models_scan_failed, it)) } }
             if (imported.isNotEmpty()) {
-                item { Text(stringResource(R.string.models_imported), style = MaterialTheme.typography.labelSmall, color = TextTertiary) }
+                item { SectionLabel(stringResource(R.string.models_imported)) }
             }
             items(imported + models, key = { it.id }) { model ->
                 val present = remember(model, download, revision, imported) { manager.isModelDownloaded(model.fileName) }
@@ -172,45 +174,40 @@ private fun ModelRow(
     onDelete: () -> Unit,
     modifier: Modifier,
 ) {
-    Surface(color = NeuralSurface, shape = RoundedCornerShape(12.dp), modifier = modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (recommended) {
-                Text(stringResource(R.string.model_recommended), style = MaterialTheme.typography.labelSmall, color = MatrixGreen)
-            }
-            Text(model.name, style = MaterialTheme.typography.titleMedium, color = if (inUse) MatrixGreen else TextPrimary)
+    AppCard(modifier, selected = recommended) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (recommended) Tag(stringResource(R.string.model_recommended), Accent)
+            Text(model.name, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
             if (model.description.isNotEmpty()) {
                 Text(model.description, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
             }
-            val details = listOf(model.parameterCount, model.quantization, model.released.take(7), model.license).filter { it.isNotEmpty() }
+            val details = listOf(model.parameterCount, model.quantization, model.released.take(7), model.license)
             Text(
-                (details + fileSize(model.totalBytes)).joinToString(" · "),
+                (listOf(fileSize(model.totalBytes)) + details.filter { it.isNotEmpty() }).joinToString("  ·  "),
                 style = MaterialTheme.typography.labelSmall, color = TextTertiary,
             )
             if (!fits) {
                 Text(
                     stringResource(R.string.model_too_big, fileSize(model.minRamMb * 1024L * 1024L)),
-                    style = MaterialTheme.typography.bodySmall, color = TerminalAmber,
+                    style = MaterialTheme.typography.bodySmall, color = Warning,
                 )
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 when {
-                    inUse -> Text(
-                        stringResource(R.string.model_in_use), style = MaterialTheme.typography.labelLarge,
-                        color = MatrixGreen, modifier = Modifier.weight(1f),
+                    inUse -> Row(
+                        Modifier.weight(1f).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        StatusDot(Good)
+                        Text(stringResource(R.string.model_in_use), style = MaterialTheme.typography.titleSmall, color = Good)
+                    }
+                    present -> AppButton(stringResource(R.string.model_use), onUse, Modifier.weight(1f), primary = recommended)
+                    else -> AppButton(
+                        stringResource(R.string.model_download), onDownload, Modifier.weight(1f),
+                        primary = recommended, enabled = fits && !downloading, icon = Icons.Default.Download,
                     )
-                    present -> Button(onClick = onUse) { Text(stringResource(R.string.model_use)) }
-                    else -> Button(onClick = onDownload, enabled = fits && !downloading) {
-                        Text(stringResource(R.string.model_download, fileSize(model.totalBytes)))
-                    }
                 }
-                if (present) {
-                    IconButton(onClick = onDelete) {
-                        Icon(
-                            Icons.Default.Delete, contentDescription = stringResource(R.string.delete),
-                            tint = TextTertiary, modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
+                if (present) IconTile(Icons.Default.Delete, stringResource(R.string.delete), onDelete)
             }
         }
     }

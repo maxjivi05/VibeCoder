@@ -4,12 +4,17 @@ import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,22 +23,26 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SmallFloatingActionButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -47,8 +56,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -62,24 +75,31 @@ import com.coding.assistant.ai.ChatMessage
 import com.coding.assistant.ai.LlamaEngine
 import com.coding.assistant.monitor.ResourceMonitor
 import com.coding.assistant.ui.ChatViewModel
+import com.coding.assistant.ui.components.AppButton
+import com.coding.assistant.ui.components.AppCard
 import com.coding.assistant.ui.components.ConfirmDialog
-import com.coding.assistant.ui.components.ContextProgressMeter
+import com.coding.assistant.ui.components.IconTile
 import com.coding.assistant.ui.components.MessageBanner
 import com.coding.assistant.ui.components.MessageBubble
 import com.coding.assistant.ui.components.MessageInput
 import com.coding.assistant.ui.components.SessionSheet
 import com.coding.assistant.ui.components.ShellLogView
+import com.coding.assistant.ui.components.StatusDot
+import com.coding.assistant.ui.components.StatusStrip
 import com.coding.assistant.ui.components.StreamingBubble
 import com.coding.assistant.ui.components.TaskPanel
 import com.coding.assistant.ui.components.ThinkingCard
-import com.coding.assistant.ui.components.UsageBar
-import com.coding.assistant.ui.theme.ElectricBlue
-import com.coding.assistant.ui.theme.MatrixGreen
-import com.coding.assistant.ui.theme.NeuralSurface
-import com.coding.assistant.ui.theme.NeuralSurfaceVariant
+import com.coding.assistant.ui.theme.Accent
+import com.coding.assistant.ui.theme.ControlShape
+import com.coding.assistant.ui.theme.Danger
+import com.coding.assistant.ui.theme.Good
+import com.coding.assistant.ui.theme.LineStrong
+import com.coding.assistant.ui.theme.Motion
+import com.coding.assistant.ui.theme.RaisedSurface
 import com.coding.assistant.ui.theme.TextPrimary
 import com.coding.assistant.ui.theme.TextSecondary
 import com.coding.assistant.ui.theme.TextTertiary
+import com.coding.assistant.ui.theme.Warning
 import kotlinx.coroutines.launch
 
 @Composable
@@ -106,31 +126,41 @@ fun ChatScreen(app: MainApplication, onOpenModels: () -> Unit, modifier: Modifie
         ChatHeader(app, state, showShell, entries.size, onShowShell = { showShell = it })
         ThinkingCard(
             busy = state.busy,
-            activity = state.runningCommand ?: state.currentTool,
+            activity = stringResource(activityOf(state.currentTool)),
             details = state.thinkingText,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp),
         )
-        TaskPanel(memory, Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
-        Crossfade(showShell, Modifier.weight(1f), label = "view") { shell ->
+        TaskPanel(memory, Modifier.padding(horizontal = 16.dp, vertical = 5.dp))
+        AnimatedContent(
+            showShell, Modifier.weight(1f), label = "view",
+            transitionSpec = {
+                val direction = if (targetState) 1 else -1
+                (fadeIn(Motion.standard()) + slideInHorizontally(Motion.standard()) { it / 10 * direction }) togetherWith fadeOut(Motion.quick())
+            },
+        ) { shell ->
             if (shell) {
                 ShellLogView(
                     entries, state.runningCommand.takeIf { state.currentTool == "run_shell_command" }, live,
                     onClear = { app.shell.clearLog(state.sessionId) },
                 )
             } else {
-                MessageList(messages, state, list) { EmptyChat(app, engineState, onOpenModels) }
+                MessageList(messages, state, list) { EmptyChat(app, engineState, onOpenModels, onStarter = { model.draft = it }) }
             }
         }
         val notice = model.error ?: state.notice
         AnimatedVisibility(visible = notice != null) {
             MessageBanner(
-                notice.orEmpty(), color = ElectricBlue,
+                notice.orEmpty(), color = Accent,
                 onDismiss = { model.error = null; agent.dismissNotice() },
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp),
             )
         }
         AnimatedVisibility(visible = changed.isNotEmpty() && !state.busy) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                StatusDot(Good)
                 Text(
                     pluralStringResource(R.plurals.files_changed, changed.size, changed.size),
                     style = MaterialTheme.typography.bodySmall, color = TextSecondary, modifier = Modifier.weight(1f),
@@ -187,7 +217,7 @@ private fun MessageList(
             reverseLayout = true,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.Top),
+            verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Top),
         ) {
             if (streaming) item(key = "streaming") { StreamingBubble(state.streamingText) }
             items(messages.asReversed(), key = { it.id }) { MessageBubble(it, Modifier.animateItem()) }
@@ -198,41 +228,68 @@ private fun MessageList(
             exit = fadeOut() + scaleOut(),
             modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
         ) {
-            SmallFloatingActionButton(onClick = { scope.launch { list.animateScrollToItem(0) } }, containerColor = NeuralSurfaceVariant) {
-                Icon(Icons.Default.KeyboardArrowDown, contentDescription = stringResource(R.string.scroll_to_latest), tint = MatrixGreen)
+            SmallFloatingActionButton(onClick = { scope.launch { list.animateScrollToItem(0) } }, containerColor = RaisedSurface, shape = CircleShape) {
+                Icon(Icons.Default.KeyboardArrowDown, contentDescription = stringResource(R.string.scroll_to_latest), tint = Accent)
             }
         }
     }
 }
 
+private fun activityOf(tool: String?): Int = when (tool) {
+    "read_file" -> R.string.tool_read
+    "search_workspace" -> R.string.tool_search
+    "write_file", "edit_workspace_file" -> R.string.tool_edit
+    "run_shell_command" -> R.string.tool_shell
+    "update_plan" -> R.string.tool_plan
+    "git" -> R.string.tool_git
+    "github" -> R.string.tool_github
+    "clone_github_repository" -> R.string.tool_clone
+    "execute_web_research" -> R.string.tool_web
+    "use_connector" -> R.string.tool_connector
+    else -> R.string.thinking
+}
+
 @Composable
-private fun EmptyChat(app: MainApplication, engineState: LlamaEngine.EngineState, onOpenModels: () -> Unit) {
+private fun EmptyChat(app: MainApplication, engineState: LlamaEngine.EngineState, onOpenModels: () -> Unit, onStarter: (String) -> Unit) {
     val workspace by app.workspaceManager.state.collectAsStateWithLifecycle()
     val present = app.engine.isModelPresent()
     Column(
-        Modifier.fillMaxSize().padding(32.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
     ) {
+        if (LocalConfiguration.current.screenHeightDp >= 560) {
+            Image(painterResource(R.drawable.ic_launcher_foreground), contentDescription = null, modifier = Modifier.size(128.dp))
+        }
         val title = when {
             engineState is LlamaEngine.EngineState.Error -> stringResource(R.string.chat_model_error, engineState.message)
             engineState is LlamaEngine.EngineState.Loading -> stringResource(R.string.chat_loading)
             !present -> stringResource(R.string.chat_no_model)
             else -> stringResource(R.string.chat_empty)
         }
-        Text(title, style = MaterialTheme.typography.titleLarge, color = TextPrimary, textAlign = TextAlign.Center)
+        val failed = engineState is LlamaEngine.EngineState.Error
+        Text(
+            title, style = if (failed) MaterialTheme.typography.titleMedium else MaterialTheme.typography.headlineMedium,
+            color = TextPrimary, textAlign = TextAlign.Center, modifier = Modifier.padding(bottom = 8.dp),
+        )
+        val action = Modifier.widthIn(max = 320.dp).fillMaxWidth()
         when {
-            !present -> Button(onClick = onOpenModels) { Text(stringResource(R.string.get_model)) }
-            engineState is LlamaEngine.EngineState.Error -> {
-                Button(onClick = app::loadModel) { Text(stringResource(R.string.retry)) }
-                TextButton(onClick = onOpenModels) { Text(stringResource(R.string.browse_models)) }
+            !present -> AppButton(stringResource(R.string.get_model), onOpenModels, action, icon = Icons.Default.Download)
+            failed -> {
+                AppButton(stringResource(R.string.retry), app::loadModel, action)
+                AppButton(stringResource(R.string.browse_models), onOpenModels, action, primary = false)
             }
-            engineState is LlamaEngine.EngineState.Uninitialized ->
-                Button(onClick = app::loadModel) { Text(stringResource(R.string.load_model)) }
-            workspace.activeProject == null -> Text(
-                stringResource(R.string.chat_empty_no_project), style = MaterialTheme.typography.bodyMedium,
-                color = TextTertiary, textAlign = TextAlign.Center,
-            )
+            engineState is LlamaEngine.EngineState.Uninitialized -> AppButton(stringResource(R.string.load_model), app::loadModel, action)
+            else -> {
+                val starters = if (workspace.activeProject != null) listOf(R.string.starter_explain, R.string.starter_bug, R.string.starter_tests)
+                else listOf(R.string.starter_app, R.string.starter_research)
+                starters.forEach { id ->
+                    val text = stringResource(id)
+                    AppCard(Modifier.widthIn(max = 420.dp), onClick = { onStarter(text) }) {
+                        Text(text, style = MaterialTheme.typography.titleSmall, color = TextPrimary, modifier = Modifier.padding(16.dp))
+                    }
+                }
+            }
         }
     }
 }
@@ -242,56 +299,69 @@ private fun ChatHeader(app: MainApplication, state: AgentState, showShell: Boole
     val usage by app.resourceMonitor.usage.collectAsStateWithLifecycle(ResourceMonitor.Usage())
     val perf by app.engine.perf.collectAsStateWithLifecycle()
     val sessions by app.agent.sessions.collectAsStateWithLifecycle(emptyList())
+    val selected by app.modelManager.selectedModel.collectAsStateWithLifecycle()
+    val engineState by app.engine.state.collectAsStateWithLifecycle()
     var showSessions by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
 
-    Column {
-        UsageBar(usage, app.engine.activeBackend == "NPU", perf.decodeTps)
-        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Surface(onClick = { showSessions = true }, color = NeuralSurface, shape = RoundedCornerShape(8.dp), modifier = Modifier.weight(1f)) {
-                Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            state.sessionName, style = MaterialTheme.typography.titleMedium, color = TextPrimary,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+    Column(Modifier.padding(start = 16.dp, end = 14.dp, top = 8.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                Modifier.weight(1f).clip(ControlShape).clickable(role = Role.Button) { showSessions = true }.padding(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f, fill = false)) {
+                    Text(
+                        state.sessionName, style = MaterialTheme.typography.titleLarge, color = TextPrimary,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        StatusDot(
+                            when (engineState) {
+                                is LlamaEngine.EngineState.Ready -> Good
+                                is LlamaEngine.EngineState.Loading -> Warning
+                                is LlamaEngine.EngineState.Error -> Danger
+                                else -> TextTertiary
+                            },
                         )
-                        if (state.linkedWorkspace.isNotBlank()) {
-                            Text(state.linkedWorkspace, style = MaterialTheme.typography.labelSmall, color = MatrixGreen, maxLines = 1)
-                        }
+                        Text(
+                            listOf(state.linkedWorkspace, selected.name).filter { it.isNotBlank() }.joinToString("  ·  "),
+                            style = MaterialTheme.typography.labelSmall, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
                     }
-                    Icon(Icons.Default.ArrowDropDown, contentDescription = stringResource(R.string.sessions), tint = TextTertiary)
                 }
+                Icon(Icons.Default.ArrowDropDown, contentDescription = stringResource(R.string.sessions), tint = TextTertiary)
             }
-            TextButton(onClick = { onShowShell(!showShell) }) {
-                Text(
-                    when {
-                        showShell -> stringResource(R.string.tab_chat)
-                        shellCount > 0 -> stringResource(R.string.shell_count, shellCount)
-                        else -> stringResource(R.string.shell)
-                    },
-                )
-            }
+            val shellLabel = if (shellCount > 0) stringResource(R.string.shell_count, shellCount) else stringResource(R.string.shell)
+            IconTile(
+                if (showShell) Icons.AutoMirrored.Filled.Chat else Icons.Default.Terminal,
+                if (showShell) stringResource(R.string.tab_chat) else shellLabel, { onShowShell(!showShell) }, active = showShell,
+            )
             Box {
-                IconButton(onClick = { showMenu = true }) {
-                    Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.menu), tint = TextSecondary)
-                }
-                DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                IconTile(Icons.Default.MoreVert, stringResource(R.string.menu), { showMenu = true })
+                DropdownMenu(
+                    expanded = showMenu, onDismissRequest = { showMenu = false }, shape = ControlShape, border = BorderStroke(1.dp, LineStrong),
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.new_session)) },
+                        onClick = { showMenu = false; app.agent.startNewSession() },
+                    )
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.compress_context)) },
                         enabled = !state.busy,
                         onClick = { showMenu = false; app.agent.compressNow() },
                     )
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.clear_chat)) },
+                        text = { Text(stringResource(R.string.clear_chat), color = Danger) },
                         onClick = { showMenu = false; confirmClear = true },
                     )
                 }
             }
         }
-        ContextProgressMeter(
-            state.contextUtilization, state.isCompressing, app.engine.contextTokens,
-            Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+        StatusStrip(
+            state.contextUtilization, state.isCompressing, app.engine.contextTokens, usage,
+            app.engine.activeBackend == "NPU", perf.decodeTps,
         )
     }
 

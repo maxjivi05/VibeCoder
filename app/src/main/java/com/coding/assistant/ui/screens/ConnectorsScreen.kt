@@ -5,12 +5,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
@@ -21,8 +19,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -43,12 +39,15 @@ import com.coding.assistant.R
 import com.coding.assistant.connectors.Connector
 import com.coding.assistant.connectors.ConnectorError
 import com.coding.assistant.connectors.ConnectorManager
+import com.coding.assistant.ui.components.AppCard
+import com.coding.assistant.ui.components.AppSwitch
+import com.coding.assistant.ui.components.IconTile
 import com.coding.assistant.ui.components.MessageBanner
 import com.coding.assistant.ui.components.ScreenHeader
 import com.coding.assistant.ui.components.TextPrompt
-import com.coding.assistant.ui.theme.MatrixGreen
-import com.coding.assistant.ui.theme.NeuralSurface
-import com.coding.assistant.ui.theme.PulsingRed
+import com.coding.assistant.ui.theme.CardSurface
+import com.coding.assistant.ui.theme.Danger
+import com.coding.assistant.ui.theme.Good
 import com.coding.assistant.ui.theme.TextPrimary
 import com.coding.assistant.ui.theme.TextSecondary
 import com.coding.assistant.ui.theme.TextTertiary
@@ -78,12 +77,10 @@ fun ConnectorsScreen(manager: ConnectorManager, onBack: () -> Unit) {
 
     Column(Modifier.fillMaxSize()) {
         ScreenHeader(stringResource(R.string.connectors), onBack) {
-            IconButton(onClick = { adding = true }) {
-                Icon(Icons.Default.Add, contentDescription = stringResource(R.string.connector_custom), tint = MatrixGreen)
-            }
+            IconTile(Icons.Default.Add, stringResource(R.string.connector_custom), { adding = true })
         }
         LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            item { Text(stringResource(R.string.connectors_intro), style = MaterialTheme.typography.bodySmall, color = TextTertiary) }
+            item { Text(stringResource(R.string.connectors_intro), style = MaterialTheme.typography.bodySmall, color = TextTertiary, modifier = Modifier.padding(start = 4.dp, bottom = 6.dp)) }
             items(connectors, key = { it.id }) { connector ->
                 ConnectorRow(
                     connector = connector,
@@ -129,26 +126,26 @@ private fun ConnectorRow(
     onRemove: () -> Unit,
     modifier: Modifier,
 ) {
-    Surface(color = NeuralSurface, shape = RoundedCornerShape(12.dp), modifier = modifier.fillMaxWidth()) {
-        Column(Modifier.padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 8.dp)) {
+    AppCard(modifier, selected = connector.enabled) {
+        Column(Modifier.padding(start = 16.dp, end = 14.dp, top = 12.dp, bottom = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Column(Modifier.weight(1f)) {
+                Column(Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(connector.name, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                     Text(
-                        connector.summary.ifBlank { connector.url }, style = MaterialTheme.typography.bodySmall, color = TextSecondary,
+                        connector.summary.replaceFirstChar(Char::titlecase).ifBlank { connector.url }, style = MaterialTheme.typography.bodySmall, color = TextSecondary,
                     )
                     if (connector.enabled) {
                         val count = connector.toolNames.size
                         Text(
                             pluralStringResource(R.plurals.connector_tools, count, count),
-                            style = MaterialTheme.typography.labelSmall, color = MatrixGreen,
+                            style = MaterialTheme.typography.labelMedium, color = Good,
                         )
                     }
                 }
                 if (connector.needsToken || connector.custom) RowButton(Icons.Default.Key, R.string.connector_token, onToken)
                 if (connector.custom) RowButton(Icons.Default.Delete, R.string.delete, onRemove)
                 if (attempt == Attempt.Running) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
-                else Switch(checked = connector.enabled, onCheckedChange = onToggle)
+                else AppSwitch(connector.enabled, onToggle)
             }
             if (attempt is Attempt.Failed) MessageBanner(stringResource(R.string.connector_failed, attempt.message))
         }
@@ -170,7 +167,7 @@ private fun AddConnectorDialog(manager: ConnectorManager, onAdded: (String) -> U
     var error by remember { mutableStateOf<ConnectorError?>(null) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = NeuralSurface,
+        containerColor = CardSurface,
         title = { Text(stringResource(R.string.connector_custom)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -182,7 +179,7 @@ private fun AddConnectorDialog(manager: ConnectorManager, onAdded: (String) -> U
                 )
                 error?.let {
                     val text = if (it == ConnectorError.DUPLICATE) R.string.connector_duplicate else R.string.connector_invalid_url
-                    Text(stringResource(text), style = MaterialTheme.typography.bodySmall, color = PulsingRed)
+                    Text(stringResource(text), style = MaterialTheme.typography.bodySmall, color = Danger)
                 }
             }
         },
