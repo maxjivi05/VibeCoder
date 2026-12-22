@@ -130,13 +130,13 @@ fun MessageBanner(text: String, modifier: Modifier = Modifier, color: Color = Da
 }
 
 @Composable
-fun ConfirmDialog(text: String, confirm: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+fun ConfirmDialog(text: String, confirm: String, onConfirm: () -> Unit, onDismiss: () -> Unit, color: Color = Danger) {
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = CardSurface,
         text = { Text(text, style = MaterialTheme.typography.bodyMedium, color = TextPrimary) },
         confirmButton = {
-            TextButton(onClick = { onDismiss(); onConfirm() }) { Text(confirm, color = Danger) }
+            TextButton(onClick = { onDismiss(); onConfirm() }) { Text(confirm, color = color) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel), color = TextSecondary) } },
     )

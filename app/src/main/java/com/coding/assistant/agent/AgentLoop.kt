@@ -11,6 +11,7 @@ import com.coding.assistant.ai.FunctionCall
 import com.coding.assistant.ai.LlamaEngine
 import com.coding.assistant.ai.MessageRole
 import com.coding.assistant.ai.ModelOutput
+import com.coding.assistant.ai.ModelReply
 import com.coding.assistant.db.SessionEntity
 import com.coding.assistant.db.ToolLogEntity
 import com.coding.assistant.workspace.GitService
@@ -79,6 +80,9 @@ class AgentLoop(
 
     init {
         session.taskState = { workspace.memory.value.render() }
+        session.notices = listOf(
+            R.string.agent_repeating, R.string.agent_step_limit, R.string.agent_failed, R.string.agent_empty,
+        ).map { context.resources.getText(it).toString().substringBefore('%').trim() }.filter { it.length >= MIN_NOTICE }
         useSession(newId())
     }
 
@@ -116,6 +120,10 @@ class AgentLoop(
     fun dismissNotice() = _state.update { it.copy(notice = null) }
 
     private suspend fun runTurn(text: String, mediaPaths: List<String>) {
+        if (!engine.isInitialized()) {
+            _state.update { it.copy(notice = context.getString(R.string.load_model_first)) }
+            return
+        }
         _state.update { it.copy(busy = true, streamingText = "", thinkingText = "", notice = null) }
         turnSources.clear()
         workspace.checkpoints.beginTurn()
@@ -123,12 +131,6 @@ class AgentLoop(
             if (_state.value.linkedWorkspace.isBlank() && session.getHistory().size <= 1) linkCurrentProject()
             store.create(currentRow(text))
             record(session.addUserMessage(text, mediaPaths))
-            if (!engine.isInitialized()) {
-                engine.initialize().onFailure {
-                    finish(context.getString(R.string.agent_no_model, it.message.orEmpty()))
-                    return
-                }
-            }
             runSteps()
         } catch (e: CancellationException) {
             withContext(NonCancellable) { keepPartial() }
@@ -200,7 +202,7 @@ class AgentLoop(
     fun refreshContext() {
         session.contextWindow = engine.contextTokens
         workspace.resultLimit = session.maxMessageChars
-        session.updateToolDescriptions(tools.describe())
+        session.updateTools(tools.describe(), tools.schemas())
         session.setUserInstructions(settings.value.customInstructions)
         session.setWorkspaceContext(projectContext((engine.contextTokens * PROJECT_SHARE).toInt() * CHARS_PER_TOKEN))
         session.recountTokens()
@@ -217,9 +219,9 @@ class AgentLoop(
             session.ensureFitsContext(engine.promptBudgetTokens)
 
             val result = generate()
-            val output = ModelOutput.parse(result.text)
+            val output = result.reply ?: ModelOutput.parse(result.text).let { ModelReply(it.answer, it.thinking) }
             appendThinking(output.thinking)
-            if (output.answer.isEmpty()) {
+            if (output.content.isBlank() && output.calls.isEmpty()) {
                 if (result.error == null && emptyReplies++ == 0) {
                     record(session.addNote("Your last reply was empty. Answer the user, or call one tool."))
                     return@repeat
@@ -227,9 +229,9 @@ class AgentLoop(
                 finish(context.getString(R.string.agent_empty, result.error ?: context.getString(R.string.agent_no_text)))
                 return
             }
-            when (val parsed = interpreter.parse(output.answer)) {
+            when (val parsed = interpreter.read(output)) {
                 is FunctionCallingInterpreter.ParseResult.TextOnly -> {
-                    finish(output.answer)
+                    finish(output.content.trim())
                     return
                 }
                 is FunctionCallingInterpreter.ParseResult.Malformed -> {
@@ -262,23 +264,31 @@ class AgentLoop(
         val partial = StringBuilder()
         val earlierThinking = _state.value.thinkingText
         var lastEmit = 0L
+        var structured = false
         return engine.generate(
             prompt = session.buildPrompt(),
             mediaPaths = session.collectMediaPaths(),
             keepHeadTokens = session.systemTokenCount(),
+            onPartial = { reply ->
+                structured = true
+                showProgress(reply.content, reply.calls.lastOrNull()?.name, joinThinking(earlierThinking, reply.thinking))
+            },
         ) { piece ->
+            if (structured) return@generate
             partial.append(piece)
             val now = System.currentTimeMillis()
             if (now - lastEmit >= STREAM_INTERVAL_MS) {
                 lastEmit = now
                 val output = ModelOutput.parse(partial.toString())
-                val visible = interpreter.visiblePart(output.answer)
-                val tool = interpreter.pendingTool(output.answer)
-                _state.update {
-                    it.copy(streamingText = visible, currentTool = tool, thinkingText = joinThinking(earlierThinking, output.thinking))
-                }
+                showProgress(output.answer, null, joinThinking(earlierThinking, output.thinking))
             }
         }.also { _state.update { it.copy(thinkingText = earlierThinking, currentTool = null) } }
+    }
+
+    private fun showProgress(text: String, tool: String?, thinking: String) = _state.update {
+        it.copy(
+            streamingText = interpreter.visiblePart(text), currentTool = tool ?: interpreter.pendingTool(text), thinkingText = thinking,
+        )
     }
 
     private fun joinThinking(earlier: String, text: String): String = when {
@@ -503,6 +513,7 @@ class AgentLoop(
         const val TAG = "AgentLoop"
         const val WEB = "execute_web_research"
         const val MAX_STEPS = 40
+        const val MIN_NOTICE = 12
         const val MAX_REPEATS = 2
         const val STREAM_INTERVAL_MS = 50L
         const val COMPRESS_AT = 0.8f

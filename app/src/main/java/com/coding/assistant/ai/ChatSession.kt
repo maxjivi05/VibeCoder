@@ -3,6 +3,14 @@ package com.coding.assistant.ai
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
 import java.util.concurrent.atomic.AtomicLong
 
 data class ChatMessage(
@@ -45,10 +53,14 @@ class ChatSession(
     private val transcript = mutableListOf<ChatMessage>()
     private var lastTimestamp = 0L
     @Volatile var taskState: () -> String = { "" }
+    @Volatile var notices: List<String> = emptyList()
     private val _messagesState = MutableStateFlow<List<ChatMessage>>(emptyList())
     val messages: StateFlow<List<ChatMessage>> = _messagesState
 
     private var toolDescriptions: String = ""
+    private var toolSchemas: String = ""
+    private var toolSchemaTokens = 0
+    private var unsupportedModel: String? = null
     private var workspaceContext: String = ""
     private var hasGitHubToken: Boolean = false
     private var userInstructions: String = ""
@@ -76,10 +88,15 @@ class ChatSession(
     }
 
     @Synchronized
-    fun updateToolDescriptions(descriptions: String) {
+    fun updateTools(descriptions: String, schemas: String) {
         toolDescriptions = descriptions
+        toolSchemas = schemas
+        toolSchemaTokens = if (usesModelTools()) countTokens(schemas) else 0
         rebuild()
     }
+
+    private fun usesModelTools(): Boolean =
+        toolSchemas.isNotEmpty() && engine.supportsTools && unsupportedModel != engine.architecture
 
     @Synchronized
     fun setUserInstructions(text: String) {
@@ -92,7 +109,7 @@ class ChatSession(
     private fun upsertSystemMessage() {
         val systemIdx = _messages.indexOfFirst { it.role == MessageRole.SYSTEM }
         val systemPrompt = SystemPrompt.build(
-            toolDescriptions, workspaceContext, userInstructions, hasGitHubToken,
+            toolDescriptions.takeUnless { usesModelTools() }, workspaceContext, userInstructions, hasGitHubToken,
         )
         val sysMsg = ChatMessage(role = MessageRole.SYSTEM, content = systemPrompt, tokenCount = countTokens(systemPrompt))
         if (systemIdx != -1) {
@@ -188,10 +205,10 @@ class ChatSession(
 
     @Synchronized
     fun systemTokenCount(): Int =
-        _messages.firstOrNull { it.role == MessageRole.SYSTEM }?.let { countTokens(it.content) } ?: 0
+        _messages.firstOrNull { it.role == MessageRole.SYSTEM }?.let { countTokens(it.content) + toolSchemaTokens } ?: 0
 
     @Synchronized
-    fun promptTokens(): Int = _messages.sumOf { it.tokenCount + TURN_OVERHEAD } + countTokens(taskState())
+    fun promptTokens(): Int = _messages.sumOf { it.tokenCount + TURN_OVERHEAD } + countTokens(taskState()) + toolSchemaTokens
 
     @Synchronized
     fun ensureFitsContext(maxPromptTokens: Int) {
@@ -237,6 +254,95 @@ class ChatSession(
 
     @Synchronized
     fun buildPrompt(): String {
+        if (usesModelTools()) {
+            engine.prepareChat(modelMessages().toString(), toolSchemas)?.let { return it }
+            unsupportedModel = engine.architecture
+            toolSchemaTokens = 0
+            upsertSystemMessage()
+        }
+        return buildTextPrompt()
+    }
+
+    private fun modelMessages(): JsonArray {
+        val currentTurn = currentTurnIndex()
+        val out = mutableListOf<Turn>()
+        val waiting = ArrayDeque<FunctionCall>()
+
+        fun push(role: String, content: String) {
+            if (content.isBlank()) return
+            val last = out.lastOrNull()
+            if (last?.role == role && last.calls.isEmpty()) out[out.lastIndex] = last.copy(content = "${last.content}\n\n$content")
+            else out += Turn(role, content)
+        }
+
+        for ((i, msg) in _messages.withIndex()) {
+            if (msg.role != MessageRole.TOOL) waiting.clear()
+            when (msg.role) {
+                MessageRole.SYSTEM -> push("system", msg.content)
+                MessageRole.USER -> push("user", userContent(msg, i == currentTurn))
+                MessageRole.ASSISTANT -> when {
+                    isNotice(msg) -> Unit
+                    msg.toolCalls.isEmpty() -> push("assistant", msg.content)
+                    else -> {
+                        val calls = msg.toolCalls.mapIndexed { n, call -> call.copy(id = callId(i, n)) }
+                        waiting += calls
+                        out += Turn("assistant", msg.content, calls)
+                    }
+                }
+                MessageRole.TOOL -> {
+                    val result = msg.toolResult ?: msg.content
+                    val call = waiting.removeFirstOrNull()
+                    if (call == null) push("user", "$TOOL_RESULT$result") else out += Turn("tool", result, answers = call)
+                }
+            }
+        }
+        taskState().takeIf { it.isNotBlank() }?.let { state ->
+            val last = out.lastOrNull()
+            if (last == null || last.role !in listOf("user", "tool")) push("user", state)
+            else out[out.lastIndex] = last.copy(content = "${last.content}\n\n$state")
+        }
+        return JsonArray(out.map { it.toJson() })
+    }
+
+    private fun callId(message: Int, call: Int): String = "call%05d".format(message * 10 + call)
+
+    private fun isNotice(msg: ChatMessage): Boolean =
+        msg.role == MessageRole.ASSISTANT && notices.any { msg.content.startsWith(it) }
+
+    private data class Turn(
+        val role: String,
+        val content: String,
+        val calls: List<FunctionCall> = emptyList(),
+        val answers: FunctionCall? = null,
+    ) {
+        fun toJson(): JsonObject = buildJsonObject {
+            put("role", role)
+            put("content", content)
+            if (calls.isNotEmpty()) {
+                putJsonArray("tool_calls") {
+                    calls.forEach { call ->
+                        addJsonObject {
+                            put("id", call.id)
+                            put("type", "function")
+                            putJsonObject("function") {
+                                put("name", call.name)
+                                put("arguments", validArguments(call.arguments))
+                            }
+                        }
+                    }
+                }
+            }
+            answers?.let {
+                put("tool_call_id", it.id)
+                put("name", it.name)
+            }
+        }
+
+        private fun validArguments(text: String): String =
+            text.takeIf { runCatching { Json.parseToJsonElement(it) is JsonObject }.getOrDefault(false) } ?: "{}"
+    }
+
+    private fun buildTextPrompt(): String {
         val currentTurn = currentTurnIndex()
         val roles = mutableListOf<String>()
         val contents = mutableListOf<String>()
@@ -255,8 +361,8 @@ class ChatSession(
             when (msg.role) {
                 MessageRole.SYSTEM -> push("system", msg.content)
                 MessageRole.USER -> push("user", userContent(msg, i == currentTurn))
-                MessageRole.ASSISTANT -> push("assistant", assistantContent(msg))
-                MessageRole.TOOL -> push("user", "TOOL RESULT:\n${msg.toolResult ?: msg.content}")
+                MessageRole.ASSISTANT -> if (!isNotice(msg)) push("assistant", assistantContent(msg))
+                MessageRole.TOOL -> push("user", "$TOOL_RESULT${msg.toolResult ?: msg.content}")
             }
         }
         push("user", taskState())
@@ -264,7 +370,8 @@ class ChatSession(
     }
 
     fun render(roles: List<String>, contents: List<String>): String =
-        ChatTemplates.render(engine.architecture, roles, contents, engine::applyChatTemplate)
+        engine.prepareChat(JsonArray(roles.zip(contents) { role, content -> Turn(role, content).toJson() }).toString(), "")
+            ?: ChatTemplates.render(engine.architecture, roles, contents, engine::applyChatTemplate)
 
     private fun userContent(msg: ChatMessage, isCurrentTurn: Boolean): String {
         if (msg.mediaPaths.isEmpty()) return msg.content
@@ -299,6 +406,7 @@ class ChatSession(
     private companion object {
         const val CHARS_PER_TOKEN = 3
         const val TURN_OVERHEAD = 6
+        const val TOOL_RESULT = "TOOL RESULT:\n"
         const val MEDIA_TOKENS = 300
         const val TRIMMED_RESULT = "(older tool output removed to free context; call the tool again if needed)"
         const val TRIMMED_ARGS = "{\"note\": \"arguments removed to free context\"}"

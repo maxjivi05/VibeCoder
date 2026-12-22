@@ -5,8 +5,14 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
 
 class ToolRegistry(tools: List<AgentTool>) {
     private val tools: Map<String, AgentTool> = tools.associateBy { it.name }
@@ -52,6 +58,30 @@ class ToolRegistry(tools: List<AgentTool>) {
     }
 
     fun names(): List<String> = tools.values.filter { it.available }.map { it.name }
+
+    fun schemas(): String = JsonArray(
+        tools.values.filter { it.available }.map { tool ->
+            buildJsonObject {
+                put("type", "function")
+                putJsonObject("function") {
+                    put("name", tool.name)
+                    put("description", tool.description)
+                    putJsonObject("parameters") {
+                        put("type", "object")
+                        putJsonObject("properties") {
+                            tool.schema.parameters.forEach { (key, spec) ->
+                                putJsonObject(key) {
+                                    put("type", spec.type)
+                                    if (spec.description.isNotEmpty()) put("description", spec.description)
+                                }
+                            }
+                        }
+                        putJsonArray("required") { tool.schema.required.forEach { add(it) } }
+                    }
+                }
+            }
+        },
+    ).toString()
 
     fun describe(): String = tools.values.filter { it.available }.joinToString("\n") { tool ->
         val params = tool.schema.parameters.entries.joinToString("; ") { (key, spec) ->

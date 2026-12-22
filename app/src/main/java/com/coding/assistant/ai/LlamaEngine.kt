@@ -29,7 +29,7 @@ class LlamaEngine(
         data class Error(val message: String) : EngineState()
     }
 
-    data class GenerationResult(val text: String, val error: String? = null)
+    data class GenerationResult(val text: String, val error: String? = null, val reply: ModelReply? = null)
 
     private val _state = MutableStateFlow<EngineState>(EngineState.Uninitialized)
     val state: StateFlow<EngineState> = _state.asStateFlow()
@@ -39,6 +39,8 @@ class LlamaEngine(
     @Volatile var activeBackend: String = "CPU"
         private set
     @Volatile var multimodalReady: Boolean = false
+        private set
+    @Volatile override var supportsTools: Boolean = false
         private set
     @Volatile override var architecture: String = ""
         private set
@@ -155,6 +157,7 @@ class LlamaEngine(
                 }
                 npuError = String(nativeNpuError(), Charsets.UTF_8).trim()
                 architecture = nativeArchitecture(h)
+                supportsTools = nativeSupportsTools(h)
                 loadedContext = nativeContextSize(h)
 
                 _state.value = EngineState.Ready
@@ -172,7 +175,19 @@ class LlamaEngine(
         }
     }
 
-    private inner class TokenSink(private val onText: (String) -> Unit) {
+    private inner class TokenSink(
+        private val onText: (String) -> Unit,
+        private val onPartial: (ModelReply) -> Unit,
+    ) {
+        var reply: ModelReply? = null
+            private set
+
+        @Suppress("unused")
+        fun onReply(json: ByteArray, partial: Boolean) {
+            val parsed = ModelReply.parse(String(json, Charsets.UTF_8)) ?: return
+            if (partial) onPartial(parsed) else reply = parsed
+        }
+
         @Suppress("unused")
         fun onToken(piece: ByteArray) {
             if (piece.isEmpty()) return
@@ -233,6 +248,13 @@ class LlamaEngine(
             ?: (text.length / 4)
     }
 
+    override fun prepareChat(messages: String, tools: String): String? {
+        val h = handle
+        if (h == 0L) return null
+        return runCatching { nativePrepareChat(h, messages.toByteArray(), tools.toByteArray()).toString(Charsets.UTF_8) }
+            .getOrNull()?.takeIf { it.isNotEmpty() }
+    }
+
     override fun applyChatTemplate(roles: List<String>, contents: List<String>): String? {
         val h = handle
         if (h == 0L || roles.isEmpty()) return null
@@ -259,15 +281,16 @@ class LlamaEngine(
         mediaPaths: List<String> = emptyList(),
         keepHeadTokens: Int = 0,
         maxTokens: Int = genTokens,
+        onPartial: (ModelReply) -> Unit = {},
         onText: (String) -> Unit = {},
     ): GenerationResult {
         val before = producedTokens.get()
-        val result = generateOnce(prompt, mediaPaths, keepHeadTokens, maxTokens, onText)
+        val result = generateOnce(prompt, mediaPaths, keepHeadTokens, maxTokens, onPartial, onText)
         if (!npuFailed || activeBackend == "CPU") return result
         release()
         val reloaded = initialize()
         if (reloaded.isFailure || producedTokens.get() != before) return result
-        return generateOnce(prompt, mediaPaths, keepHeadTokens, maxTokens.coerceAtMost(genTokens), onText)
+        return generateOnce(prompt, mediaPaths, keepHeadTokens, maxTokens.coerceAtMost(genTokens), onPartial, onText)
     }
 
     private suspend fun generateOnce(
@@ -275,6 +298,7 @@ class LlamaEngine(
         mediaPaths: List<String>,
         keepHeadTokens: Int,
         maxTokens: Int,
+        onPartial: (ModelReply) -> Unit,
         onText: (String) -> Unit,
     ): GenerationResult = withContext(Dispatchers.IO) {
         engineMutex.withLock {
@@ -294,7 +318,7 @@ class LlamaEngine(
             val cancelHook = cancelOnCompletion(h)
             try {
                 val err = arrayOfNulls<String>(1)
-                val sink = TokenSink(onText)
+                val sink = TokenSink(onText, onPartial)
                 val bytes = if (mediaPaths.isNotEmpty()) {
                     nativeGenerateMultimodal(
                         h, prompt.toByteArray(), mediaPaths.toTypedArray(), maxTokens, sink, err,
@@ -304,7 +328,7 @@ class LlamaEngine(
                 }
                 currentCoroutineContext().ensureActive()
                 _perf.value = PerfStats(nativePrefillTps(h), nativeDecodeTps(h), producedTokens.get() - before)
-                GenerationResult(String(bytes, Charsets.UTF_8), err[0])
+                GenerationResult(String(bytes, Charsets.UTF_8), err[0], sink.reply)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -332,6 +356,7 @@ class LlamaEngine(
         handle = 0L
         multimodalReady = false
         architecture = ""
+        supportsTools = false
         loadedContext = 0
         if (h != 0L) runCatching { nativeFree(h) }
     }
@@ -363,6 +388,8 @@ class LlamaEngine(
     private external fun nativeDecodeTps(handle: Long): Float
     private external fun nativePrefillTps(handle: Long): Float
     private external fun nativeCountTokens(handle: Long, text: ByteArray): Int
+    private external fun nativeSupportsTools(handle: Long): Boolean
+    private external fun nativePrepareChat(handle: Long, messages: ByteArray, tools: ByteArray): ByteArray
     private external fun nativeApplyChatTemplate(
         handle: Long, roles: Array<ByteArray>, contents: Array<ByteArray>, addAssistant: Boolean,
     ): ByteArray

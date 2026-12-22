@@ -3,12 +3,19 @@ package com.coding.assistant.ai
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Test
 
 private class FakeEngine(
     override val architecture: String = "",
     private val render: ((List<String>, List<String>) -> String?)? = null,
 ) : PromptEngine {
+    override var supportsTools: Boolean = false
+    var native: (String, String) -> String? = { _, _ -> null }
+    override fun prepareChat(messages: String, tools: String): String? = native(messages, tools)
     var lastRoles: List<String> = emptyList()
     var lastContents: List<String> = emptyList()
     override fun countTokens(text: String): Int = text.length / 4
@@ -60,7 +67,7 @@ class ChatSessionTest {
     fun `prompt forbids asserting nonexistence and mandates research`() {
         val prompt = systemPromptOf(ChatSession(FakeEngine(), contextWindow = 8192))
         assertTrue(prompt.contains("execute_web_research"))
-        assertTrue(prompt.contains("Not recognizing a name"))
+        assertTrue(prompt.contains("never guess"))
         assertTrue(prompt.contains("doesn't exist"))
     }
 
@@ -182,5 +189,63 @@ class ChatSessionTest {
         session.restore(listOf(old, new), ChatMessage(role = MessageRole.USER, content = "SUMMARY", uiVisible = false), 3)
         assertEquals(listOf("SUMMARY", "new"), session.getHistory().drop(1).map { it.content })
         assertEquals(listOf("old", "new"), session.messages.value.map { it.content })
+    }
+
+    private val schemas = """[{"type":"function","function":{"name":"read_file"}}]"""
+
+    private fun toolSession(engine: FakeEngine) = ChatSession(engine, contextWindow = 8192).apply {
+        updateTools("- read_file: Read a file.", schemas)
+    }
+
+    @Test
+    fun `models with tool support get the tools in their own format`() {
+        var sent = ""
+        val engine = FakeEngine().apply { supportsTools = true; native = { messages, tools -> sent = messages; "PROMPT$tools" } }
+        val session = toolSession(engine)
+        session.taskState = { "Goal: ship it" }
+        session.addUserMessage("read it")
+        session.addAssistantMessage("", listOf(FunctionCall("x", "read_file", """{"filePath":"a"}""")))
+        session.addToolResult("x", "contents")
+
+        assertEquals("PROMPT$schemas", session.buildPrompt())
+        val turns = Json.parseToJsonElement(sent).jsonArray.map { it.jsonObject }
+        assertEquals(listOf("system", "user", "assistant", "tool"), turns.map { it.getValue("role").jsonPrimitive.content })
+        val call = turns[2].getValue("tool_calls").jsonArray.single().jsonObject
+        assertEquals(call["id"], turns[3]["tool_call_id"])
+        assertEquals("contents\n\nGoal: ship it", turns[3].getValue("content").jsonPrimitive.content)
+        assertFalse("tools are described once, by the template", "read_file: Read" in systemPromptOf(session))
+    }
+
+    @Test
+    fun `a template that cannot take tools falls back to text`() {
+        val engine = FakeEngine().apply { supportsTools = true }
+        val session = toolSession(engine)
+        session.addUserMessage("read it")
+        val prompt = session.buildPrompt()
+        assertTrue("- read_file: Read a file." in prompt)
+        assertTrue("TOOL CALLS" in prompt)
+    }
+
+    @Test
+    fun `a tool result without its call is still sent`() {
+        var sent = ""
+        val engine = FakeEngine().apply { supportsTools = true; native = { messages, _ -> sent = messages; "P" } }
+        val session = toolSession(engine)
+        session.addUserMessage("go")
+        session.addToolResult("", "orphan")
+        session.buildPrompt()
+        assertTrue("orphan" in sent)
+        assertFalse("\"tool\"" in sent)
+    }
+
+    @Test
+    fun `app notices are shown but never sent as the model's words`() {
+        val session = ChatSession(FakeEngine(), contextWindow = 8192)
+        session.notices = listOf("I kept repeating")
+        session.addUserMessage("what is it")
+        session.addAssistantMessage("I kept repeating the same step.")
+        session.addUserMessage("continue")
+        assertFalse("I kept repeating" in session.buildPrompt())
+        assertEquals(3, session.messages.value.size)
     }
 }

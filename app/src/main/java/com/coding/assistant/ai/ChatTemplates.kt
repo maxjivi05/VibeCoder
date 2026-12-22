@@ -8,10 +8,6 @@ object ChatTemplates {
         "<|eot_id|>", "<|endoftext|>", "<turn|>", "<|turn>", "<|tool_response>", "<|return|>",
     )
 
-    private val renderable = listOf(
-        "<|im_start|>", "<|start_header_id|>", "<start_of_turn>", "<|channel|>", "[INST]", "<|assistant|>",
-    )
-
     fun render(
         architecture: String,
         roles: List<String>,
@@ -38,9 +34,6 @@ object ChatTemplates {
         }
         append("<|im_start|>assistant\n")
     }
-
-    fun canRender(architecture: String, template: String): Boolean =
-        architecture.startsWith("gemma4") || renderable.any { it in template }
 
     fun cutAtTurnMarker(text: String): String {
         val cut = turnMarkers.mapNotNull { m -> text.indexOf(m).takeIf { it >= 0 } }.minOrNull()

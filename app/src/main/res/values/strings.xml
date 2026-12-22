@@ -22,13 +22,16 @@
 
     <string name="chat_hint">What should we build or fix?</string>
     <string name="chat_hint_busy">Send to interrupt</string>
-    <string name="chat_hint_no_model">Download a model first</string>
     <string name="chat_empty">What are we building?</string>
     <string name="chat_no_model">No model on this device yet</string>
     <string name="chat_model_error">The model could not be loaded: %1$s</string>
     <string name="chat_loading">Loading model</string>
     <string name="get_model">Get a model</string>
     <string name="load_model">Load model</string>
+    <string name="load_named">Load %1$s</string>
+    <string name="load_model_first">Load a model to send messages.</string>
+    <string name="choose_model">Choose a model</string>
+    <string name="chat_not_loaded">No model loaded</string>
     <string name="unload_model">Unload model</string>
     <string name="send">Send</string>
     <string name="attach">Attach</string>
@@ -118,7 +121,6 @@
 
     <string name="agent_working">Working on your request</string>
     <string name="agent_stopped">(stopped)</string>
-    <string name="agent_no_model">The model is not ready: %1$s</string>
     <string name="agent_failed">Something went wrong: %1$s</string>
     <string name="agent_empty">I could not produce a reply: %1$s</string>
     <string name="agent_no_text">the model returned nothing</string>
@@ -245,8 +247,6 @@
     <string name="speed_estimated">About %1$.0f tokens/s, estimated</string>
     <string name="models_imported">Imported</string>
     <string name="model_import">Import a GGUF file</string>
-    <string name="model_use">Use</string>
-    <string name="model_in_use">In use</string>
     <string name="model_download">Download</string>
     <string name="model_too_big">Needs %1$s of memory</string>
     <string name="delete_model_confirm">Delete %1$s from this device?</string>

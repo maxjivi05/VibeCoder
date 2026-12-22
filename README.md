@@ -23,6 +23,10 @@ a shell with a Termux userland, git, GitHub, web research and MCP connectors.
 Add `-DliveNet=true` to the test command to include the tests that query live web and model
 services.
 
+Tools are offered in each model's own format. `chat_format.cpp` reads the chat template inside the GGUF
+with llama.cpp's `common` code (from the same tag), limits tool calls to valid ones while the model writes,
+and reads the reply back. Models whose template has no tool support get the tools as text instead.
+
 The prebuilt engine is llama.cpp `b13623`. `libllama`, `libggml`, `libggml-base` and `libggml-cpu` in
 `app/src/main/jniLibs/arm64-v8a/` are built from that tag with `GGML_HEXAGON=ON`, `GGML_HEXAGON_STUB=ON`
 and `GGML_OPENCL=OFF`. `libggml-hexagon` is built from the
@@ -84,7 +88,8 @@ toolchain.
 
 ## Credits and licence
 
-- [llama.cpp](https://github.com/ggml-org/llama.cpp), ggml and mtmd (MIT)
+- [llama.cpp](https://github.com/ggml-org/llama.cpp), ggml, mtmd and its chat template code in `app/src/main/cpp/common` (MIT)
+- [JSON for Modern C++](https://github.com/nlohmann/json) (MIT)
 - [DroidDeck](https://github.com/Droid-Deck/DroidDeck) for the idle memory page-out approach and the visual style the interface follows
 - [Termux](https://github.com/termux/termux-packages) packages for the shell userland
 - [JGit](https://www.eclipse.org/jgit/), [jsoup](https://jsoup.org), [OkHttp](https://square.github.io/okhttp/),

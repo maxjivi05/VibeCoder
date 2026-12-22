@@ -206,10 +206,6 @@ class MainApplication : Application() {
             workspaceManager.restoreLastWorkspace()
             agent.resumeLatest()
         }
-        scope.launch {
-            if (engine.isModelPresent()) engine.initialize()
-            agent.refreshContext()
-        }
     }
 
     fun useModel(model: CatalogModel) {

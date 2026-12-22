@@ -115,6 +115,7 @@ fun AppNavigation(app: MainApplication) {
 @Composable
 private fun MainScaffold(app: MainApplication) {
     var route by rememberSaveable { mutableStateOf(Route.CHAT) }
+    var modelsFrom by rememberSaveable { mutableStateOf(Route.SETTINGS) }
     val agentState by app.agent.state.collectAsStateWithLifecycle()
     val isTab = tabs.any { it.route == route }
 
@@ -126,9 +127,12 @@ private fun MainScaffold(app: MainApplication) {
         ) notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
-    BackHandler(enabled = route != Route.CHAT) { route = if (isTab) Route.CHAT else Route.SETTINGS }
+    BackHandler(enabled = route != Route.CHAT) { route = if (isTab) Route.CHAT else if (route == Route.MODELS) modelsFrom else Route.SETTINGS }
 
-    val select = { next: Route -> route = next }
+    val select = { next: Route ->
+        if (next == Route.MODELS) modelsFrom = route
+        route = next
+    }
     val ime = WindowInsets.ime
     val density = LocalDensity.current
     val typing by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
@@ -140,12 +144,12 @@ private fun MainScaffold(app: MainApplication) {
                 NavRail(route, select)
                 VerticalDivider(color = Line)
                 Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.TopCenter) {
-                    Box(Modifier.widthIn(max = 840.dp)) { Screens(app, route, select) }
+                    Box(Modifier.widthIn(max = 840.dp)) { Screens(app, route, modelsFrom, select) }
                 }
             }
         } else {
             Column(Modifier.fillMaxSize().windowInsetsPadding(bars)) {
-                Box(Modifier.weight(1f)) { Screens(app, route, select) }
+                Box(Modifier.weight(1f)) { Screens(app, route, modelsFrom, select) }
                 AnimatedVisibility(
                     isTab && !typing,
                     enter = expandVertically(Motion.standard()) + fadeIn(Motion.standard()),
@@ -163,7 +167,7 @@ private fun DrawScope.drawGlow() {
 }
 
 @Composable
-private fun Screens(app: MainApplication, route: Route, onRoute: (Route) -> Unit) {
+private fun Screens(app: MainApplication, route: Route, modelsFrom: Route, onRoute: (Route) -> Unit) {
     val holder = rememberSaveableStateHolder()
     AnimatedContent(
         targetState = route,
@@ -181,7 +185,9 @@ private fun Screens(app: MainApplication, route: Route, onRoute: (Route) -> Unit
                 Route.SETTINGS -> SettingsScreen(
                     app, onOpenModels = { onRoute(Route.MODELS) }, onOpenConnectors = { onRoute(Route.CONNECTORS) },
                 )
-                Route.MODELS -> ModelPickerScreen(app, onBack = { onRoute(Route.SETTINGS) })
+                Route.MODELS -> ModelPickerScreen(
+                    app, onBack = { onRoute(modelsFrom) }, onChosen = { if (modelsFrom == Route.CHAT) onRoute(Route.CHAT) },
+                )
                 Route.CONNECTORS -> ConnectorsScreen(app.connectors, onBack = { onRoute(Route.SETTINGS) })
             }
         }

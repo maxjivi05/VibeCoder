@@ -44,10 +44,14 @@ class ModelFinderTest {
                 repo("unsloth/X-4B-MTP-GGUF", file),
                 repo("bartowski/someone_X-4B-GGUF", file),
                 repo("unsloth/X-4B-GGUF", file, template = "<|im_start|>"),
-                repo("unsloth/Y-4B-GGUF", file, template = "tools unknown markers"),
                 repo("unsloth/Z-4B-GGUF", listOf("../a-Q4_0.gguf", "a-Q4_0-00001-of-00002.gguf")),
             ).isEmpty(),
         )
+    }
+
+    @Test
+    fun `a new chat format is accepted when it takes tools`() {
+        assertEquals("Y 4B", found(repo("unsloth/Y-4B-GGUF", listOf("a-Q4_0.gguf"), template = "tools unknown markers")).single().name)
     }
 
     @Test

@@ -42,6 +42,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.coding.assistant.MainApplication
+import com.coding.assistant.ai.LlamaEngine
 import com.coding.assistant.R
 import com.coding.assistant.downloader.CatalogModel
 import com.coding.assistant.downloader.DeviceCompatChecker
@@ -72,7 +73,8 @@ import com.coding.assistant.ui.theme.Warning
 import kotlinx.coroutines.launch
 
 @Composable
-fun ModelPickerScreen(app: MainApplication, onBack: () -> Unit) {
+fun ModelPickerScreen(app: MainApplication, onBack: () -> Unit, onChosen: () -> Unit) {
+    val engineState by app.engine.state.collectAsStateWithLifecycle()
     val manager = app.modelManager
     val selected by manager.selectedModel.collectAsStateWithLifecycle()
     val imported by manager.imported.collectAsStateWithLifecycle()
@@ -144,12 +146,14 @@ fun ModelPickerScreen(app: MainApplication, onBack: () -> Unit) {
                     speed = speeds.speedOf(model),
                     present = present,
                     recommended = model.id == best.id,
-                    inUse = selected.id == model.id && present,
+                    inUse = selected.id == model.id && engineState is LlamaEngine.EngineState.Ready,
+                    loading = selected.id == model.id && engineState is LlamaEngine.EngineState.Loading,
                     fits = model.imported || device.canRun(model),
                     downloading = download.active && download.fileName in listOf(model.fileName, model.mmprojFile),
                     onUse = {
                         if (manager.missingFiles(model).isNotEmpty()) manager.download(model)
                         app.useModel(model)
+                        onChosen()
                     },
                     onDownload = {
                         manager.selectModel(model)
@@ -201,6 +205,7 @@ private fun ModelRow(
     present: Boolean,
     recommended: Boolean,
     inUse: Boolean,
+    loading: Boolean,
     fits: Boolean,
     downloading: Boolean,
     onUse: () -> Unit,
@@ -232,14 +237,18 @@ private fun ModelRow(
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 when {
-                    inUse -> Row(
+                    inUse || loading -> Row(
                         Modifier.weight(1f).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        StatusDot(Good)
-                        Text(stringResource(R.string.model_in_use), style = MaterialTheme.typography.titleSmall, color = Good)
+                        val color = if (loading) Warning else Good
+                        StatusDot(color)
+                        Text(
+                            stringResource(if (loading) R.string.model_loading else R.string.model_loaded),
+                            style = MaterialTheme.typography.titleSmall, color = color,
+                        )
                     }
-                    present -> AppButton(stringResource(R.string.model_use), onUse, Modifier.weight(1f), primary = recommended)
+                    present -> AppButton(stringResource(R.string.load_model), onUse, Modifier.weight(1f), primary = recommended)
                     downloading -> AppButton(stringResource(R.string.cancel), onCancel, Modifier.weight(1f), primary = false)
                     else -> AppButton(
                         stringResource(R.string.model_download), onDownload, Modifier.weight(1f),

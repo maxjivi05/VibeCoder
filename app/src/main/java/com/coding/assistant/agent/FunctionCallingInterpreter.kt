@@ -1,6 +1,7 @@
 package com.coding.assistant.agent
 
 import com.coding.assistant.ai.FunctionCall
+import com.coding.assistant.ai.ModelReply
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -13,6 +14,12 @@ class FunctionCallingInterpreter {
     }
 
     private class Found(val start: Int, val end: Int, val name: String, val args: String)
+
+    fun read(reply: ModelReply): ParseResult {
+        if (reply.calls.isEmpty()) return parse(reply.content)
+        val calls = reply.calls.mapIndexed { i, call -> FunctionCall("call_$i", call.name, call.arguments.ifBlank { "{}" }) }
+        return ParseResult.FunctionCallDetected(calls, clean(reply.content))
+    }
 
     fun parse(text: String): ParseResult {
         val found = listOf(::parameterCalls, ::jsonCalls, ::taggedCalls)

@@ -115,6 +115,7 @@ fun ChatScreen(app: MainApplication, onOpenModels: () -> Unit, modifier: Modifie
     val live by app.shell.liveOutput.collectAsStateWithLifecycle()
     val entries = remember(log, state.sessionId) { log.filter { it.sessionId == state.sessionId } }
     var showShell by rememberSaveable { mutableStateOf(false) }
+    var askForModel by remember { mutableStateOf(false) }
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
 
@@ -168,17 +169,10 @@ fun ChatScreen(app: MainApplication, onOpenModels: () -> Unit, modifier: Modifie
                 TextButton(onClick = agent::undoLastTurn) { Text(stringResource(R.string.undo)) }
             }
         }
-        val present = engineState is LlamaEngine.EngineState.Ready || app.engine.isModelPresent()
+        val loading = stringResource(R.string.chat_loading)
         MessageInput(
             model = model,
-            hint = stringResource(
-                when {
-                    !present -> R.string.chat_hint_no_model
-                    state.busy -> R.string.chat_hint_busy
-                    else -> R.string.chat_hint
-                },
-            ),
-            enabled = present,
+            hint = stringResource(if (state.busy) R.string.chat_hint_busy else R.string.chat_hint),
             busy = state.busy,
             onRecord = {
                 val granted = ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO)
@@ -186,10 +180,23 @@ fun ChatScreen(app: MainApplication, onOpenModels: () -> Unit, modifier: Modifie
                 else microphone.launch(Manifest.permission.RECORD_AUDIO)
             },
             onStop = agent::cancelGeneration,
-            onSent = {
-                showShell = false
-                scope.launch { list.scrollToItem(0) }
+            onSend = {
+                when (engineState) {
+                    is LlamaEngine.EngineState.Ready -> {
+                        model.send()
+                        showShell = false
+                        scope.launch { list.scrollToItem(0) }
+                    }
+                    is LlamaEngine.EngineState.Loading -> model.error = loading
+                    else -> askForModel = true
+                }
             },
+        )
+    }
+    if (askForModel) {
+        ConfirmDialog(
+            stringResource(R.string.load_model_first), stringResource(R.string.choose_model),
+            onConfirm = onOpenModels, onDismiss = { askForModel = false }, color = Accent,
         )
     }
 }
@@ -252,6 +259,7 @@ private fun activityOf(tool: String?): Int = when (tool) {
 @Composable
 private fun EmptyChat(app: MainApplication, engineState: LlamaEngine.EngineState, onOpenModels: () -> Unit, onStarter: (String) -> Unit) {
     val workspace by app.workspaceManager.state.collectAsStateWithLifecycle()
+    val selected by app.modelManager.selectedModel.collectAsStateWithLifecycle()
     val present = app.engine.isModelPresent()
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 16.dp),
@@ -265,6 +273,7 @@ private fun EmptyChat(app: MainApplication, engineState: LlamaEngine.EngineState
             engineState is LlamaEngine.EngineState.Error -> stringResource(R.string.chat_model_error, engineState.message)
             engineState is LlamaEngine.EngineState.Loading -> stringResource(R.string.chat_loading)
             !present -> stringResource(R.string.chat_no_model)
+            engineState is LlamaEngine.EngineState.Uninitialized -> stringResource(R.string.chat_not_loaded)
             else -> stringResource(R.string.chat_empty)
         }
         val failed = engineState is LlamaEngine.EngineState.Error
@@ -279,7 +288,10 @@ private fun EmptyChat(app: MainApplication, engineState: LlamaEngine.EngineState
                 AppButton(stringResource(R.string.retry), app::loadModel, action)
                 AppButton(stringResource(R.string.browse_models), onOpenModels, action, primary = false)
             }
-            engineState is LlamaEngine.EngineState.Uninitialized -> AppButton(stringResource(R.string.load_model), app::loadModel, action)
+            engineState is LlamaEngine.EngineState.Uninitialized -> {
+                AppButton(stringResource(R.string.load_named, selected.name), app::loadModel, action)
+                AppButton(stringResource(R.string.choose_model), onOpenModels, action, primary = false)
+            }
             else -> {
                 val starters = if (workspace.activeProject != null) listOf(R.string.starter_explain, R.string.starter_bug, R.string.starter_tests)
                 else listOf(R.string.starter_app, R.string.starter_research)
@@ -326,7 +338,10 @@ private fun ChatHeader(app: MainApplication, state: AgentState, showShell: Boole
                             },
                         )
                         Text(
-                            listOf(state.linkedWorkspace, selected.name).filter { it.isNotBlank() }.joinToString("  ·  "),
+                            listOf(
+                                state.linkedWorkspace,
+                                if (engineState is LlamaEngine.EngineState.Uninitialized) stringResource(R.string.chat_not_loaded) else selected.name,
+                            ).filter { it.isNotBlank() }.joinToString("  ·  "),
                             style = MaterialTheme.typography.labelSmall, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     }

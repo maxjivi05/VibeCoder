@@ -19,6 +19,8 @@
 #include "idle_memory.h"
 #include "memory_speed.h"
 #include "llama.h"
+#include "chat_format.h"
+#include "sampling.h"
 #include "ggml-backend.h"
 #include "mtmd.h"
 #include "mtmd-helper.h"
@@ -51,6 +53,8 @@ struct Session {
     bool needs_checkpoints = false;
     std::atomic<bool> npu_failed{false};
     std::unordered_map<std::string, std::vector<float>> media;
+    std::unique_ptr<ChatFormat> chat;
+    SamplingOptions sampling{};
 
     ~Session() {
         if (mctx)  mtmd_free(mctx);
@@ -94,6 +98,7 @@ void forget_context(Session* s) {
 
 constexpr size_t kMaxCheckpoints = 4;
 constexpr size_t kMaxCheckpointBytes = 384u * 1024u * 1024u;
+constexpr int64_t kReplyIntervalUs = 80000;
 constexpr int kReplyMargin = 16;
 constexpr int kTurnMargin = 272;
 constexpr int kMinCheckpointGap = 64;
@@ -206,11 +211,12 @@ bool ends_with_turn_marker(const std::string& out) {
     return false;
 }
 
-std::string sample_and_stream(JNIEnv* env, Session* s, int maxTokens, jobject cb,
+std::string sample_and_stream(JNIEnv* env, Session* s, const std::string& prompt, int maxTokens, jobject cb,
                               int* n_generated = nullptr,
                               std::vector<llama_token>* cache = nullptr) {
     jclass cbClass = env->GetObjectClass(cb);
     jmethodID onToken = env->GetMethodID(cbClass, "onToken", "([B)V");
+    jmethodID onReply = env->GetMethodID(cbClass, "onReply", "([BZ)V");
     env->DeleteLocalRef(cbClass);
     std::string out;
     std::string pending;
@@ -223,11 +229,36 @@ std::string sample_and_stream(JNIEnv* env, Session* s, int maxTokens, jobject cb
         if (env->ExceptionCheck()) { env->ExceptionClear(); return false; }
         return true;
     };
+    std::unique_ptr<common_sampler, void (*)(common_sampler*)> guided(nullptr, common_sampler_free);
+    ChatFormat* chat = s->chat && s->chat->prepared(prompt) ? s->chat.get() : nullptr;
+    if (chat) {
+        try {
+            guided.reset(chat->start(s->sampling));
+        } catch (const std::exception& e) {
+            LOGW("tool format unavailable: %s", e.what());
+        }
+        if (!guided) chat = nullptr;
+    }
+    auto emit_reply = [&](bool partial) {
+        try {
+            jbyteArray reply = to_bytes(env, chat->reply(partial));
+            if (reply) {
+                env->CallVoidMethod(cb, onReply, reply, (jboolean) partial);
+                env->DeleteLocalRef(reply);
+            }
+            if (env->ExceptionCheck()) env->ExceptionClear();
+        } catch (const std::exception& e) {
+            if (!partial) LOGW("reply not in the model's format: %s", e.what());
+        }
+    };
+    int64_t reply_shown = 0;
+    int64_t reply_cost = 0;
     llama_sampler_reset(s->smpl);
     char piece[512];
     int generated = 0;
     for (int i = 0; i < maxTokens && !s->cancel; i++) {
-        llama_token tok = llama_sampler_sample(s->smpl, s->ctx, -1);
+        llama_token tok = guided ? common_sampler_sample(guided.get(), s->ctx, -1) : llama_sampler_sample(s->smpl, s->ctx, -1);
+        if (guided) common_sampler_accept(guided.get(), tok, true);
         if (llama_vocab_is_eog(s->vocab, tok)) break;
         generated++;
 
@@ -242,6 +273,16 @@ std::string sample_and_stream(JNIEnv* env, Session* s, int maxTokens, jobject cb
                 if (!emit(ready)) break;
             }
         }
+        if (chat && n > 0) {
+            chat->append(std::string(piece, n), tok);
+            if (chat->stopped()) break;
+            const int64_t now = ggml_time_us();
+            if (now - reply_shown > kReplyIntervalUs + 40 * reply_cost) {
+                emit_reply(true);
+                reply_shown = ggml_time_us();
+                reply_cost = reply_shown - now;
+            }
+        }
         if (ends_with_turn_marker(out)) break;
         if (s->n_past >= s->n_ctx - 1) break;
         if (!decode(s, &tok, 1)) {
@@ -252,6 +293,7 @@ std::string sample_and_stream(JNIEnv* env, Session* s, int maxTokens, jobject cb
         if (cache) cache->push_back(tok);
     }
     if (!pending.empty()) emit(pending);
+    if (chat && !s->cancel) emit_reply(false);
     if (n_generated) *n_generated = generated;
     return out;
 }
@@ -286,12 +328,10 @@ struct LoadOptions {
     int npu_layers;
     bool flash_attn;
     bool paged;
-    float temp;
-    float top_p;
-    int top_k;
+    SamplingOptions sampling;
 };
 
-void add_samplers(Session* s, const LoadOptions& o) {
+void add_samplers(Session* s, const SamplingOptions& o) {
     s->smpl = llama_sampler_chain_init(llama_sampler_chain_default_params());
     llama_sampler_chain_add(s->smpl, llama_sampler_init_penalties(llama_vocab_n_tokens(s->vocab), 64, 1.05f, 0.0f, 0.0f));
     if (o.temp <= 0.0f) {
@@ -360,7 +400,9 @@ std::shared_ptr<Session> load_session(const std::string& path, const LoadOptions
     llama_set_abort_callback(s->ctx, [](void* data) {
         return static_cast<Session*>(data)->cancel.load();
     }, s.get());
-    add_samplers(s.get(), o);
+    add_samplers(s.get(), o.sampling);
+    s->sampling = o.sampling;
+    s->chat = ChatFormat::create(s->model);
     LOGI("model loaded on %s (n_ctx=%d, threads=%d/%d, htp=%d)", s->backend.c_str(), s->n_ctx,
          n_decode, n_prefill, (int) devices.size() - 1);
     return s;
@@ -445,7 +487,7 @@ Java_com_coding_assistant_ai_LlamaEngine_nativeLoadModel(
         jint npuLayers) {
     const std::string path = to_string(env, jPath);
     const LoadOptions options{(int) nCtx, (int) nUseDevices, (int) npuLayers, (bool) flashAttn, (bool) paged,
-                              temp, topP, (int) topK};
+                              {temp, topP, (int) topK}};
 
     std::shared_ptr<Session> s;
     if (allowNpu) {
@@ -548,6 +590,26 @@ Java_com_coding_assistant_ai_LlamaEngine_nativeCountTokens(
     const std::string text = to_string(env, jText);
     const int n = -llama_tokenize(s->vocab, text.data(), (int) text.size(), nullptr, 0, false, true);
     return n < 0 ? 0 : n;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_coding_assistant_ai_LlamaEngine_nativeSupportsTools(JNIEnv*, jobject, jlong h) {
+    auto s = acquire(h);
+    return s && s->chat && s->chat->supports_tools() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_coding_assistant_ai_LlamaEngine_nativePrepareChat(
+        JNIEnv* env, jobject, jlong h, jbyteArray jMessages, jbyteArray jTools) {
+    auto s = acquire(h);
+    if (!s || !s->chat) return to_bytes(env, "");
+    std::lock_guard<std::mutex> gen_lock(s->gen_mtx);
+    try {
+        return to_bytes(env, s->chat->prepare(to_string(env, jMessages), to_string(env, jTools)));
+    } catch (const std::exception& e) {
+        LOGW("chat template failed: %s", e.what());
+        return to_bytes(env, "");
+    }
 }
 
 JNIEXPORT jbyteArray JNICALL
@@ -653,7 +715,7 @@ Java_com_coding_assistant_ai_LlamaEngine_nativeGenerate(
     s->cached_tokens = tokens;
 
     int n_gen = 0;
-    std::string out = sample_and_stream(env, s, (int) maxTokens, cb, &n_gen, &s->cached_tokens);
+    std::string out = sample_and_stream(env, s, promptStr, (int) maxTokens, cb, &n_gen, &s->cached_tokens);
     const int64_t t_end = ggml_time_us();
 
     const double pp_tps = (t_prefill > t_start && n_prefilled > 0)
@@ -778,7 +840,7 @@ Java_com_coding_assistant_ai_LlamaEngine_nativeGenerateMultimodal(
     }
 
     int n_gen = 0;
-    std::string out = sample_and_stream(env, s, (int) maxTokens, cb, &n_gen);
+    std::string out = sample_and_stream(env, s, promptStr, (int) maxTokens, cb, &n_gen);
     const int64_t t_end = ggml_time_us();
     s->last_pp_tps = t_prefill > t_start ? (float) (new_n_past * 1e6 / (double) (t_prefill - t_start)) : 0.0f;
     s->last_tg_tps = t_end > t_prefill && n_gen > 0 ? (float) (n_gen * 1e6 / (double) (t_end - t_prefill)) : 0.0f;

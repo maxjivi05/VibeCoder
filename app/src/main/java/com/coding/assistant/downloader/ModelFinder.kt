@@ -1,6 +1,5 @@
 package com.coding.assistant.downloader
 
-import com.coding.assistant.ai.ChatTemplates
 import com.coding.assistant.net.Web
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -160,7 +159,7 @@ class ModelFinder(private val web: Web, private val runtime: File) {
             val open = repo.gated == JsonNull || repo.gated.toString() == "false"
             if (!open || !repoId.matches(repo.id) || skippedRepo.containsMatchIn(name)) return null
             if (repo.id.startsWith("bartowski/") && '_' in name) return null
-            if ("tools" !in gguf.template || !ChatTemplates.canRender(gguf.architecture, gguf.template)) return null
+            if ("tools" !in gguf.template) return null
 
             val files = repo.siblings.map { it.rfilename }.filter(safeFile::matches)
             val (quant, file) = QUANTS.firstNotNullOfOrNull { quant ->

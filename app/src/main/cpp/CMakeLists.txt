@@ -47,6 +47,21 @@ target_compile_options(mtmd PRIVATE -O3 -fexceptions -fvisibility=hidden -ffunct
 set_target_properties(mtmd PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_link_libraries(mtmd PUBLIC llama ggml ggml-base)
 
+file(GLOB CHAT_SRCS
+    ${CMAKE_CURRENT_SOURCE_DIR}/common/*.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/common/jinja/*.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/common/parsers/*.cpp
+)
+add_library(chat STATIC ${CHAT_SRCS} chat_format.cpp)
+target_include_directories(chat PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/common
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/vendor
+)
+target_compile_options(chat PRIVATE -Oz -g0 -fexceptions -frtti -fvisibility=hidden -ffunction-sections -fdata-sections)
+set_target_properties(chat PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_link_libraries(chat PUBLIC llama ggml ggml-base)
+
 add_library(llama_jni SHARED llama_jni.cpp idle_memory.cpp memory_speed.cpp)
 
 target_include_directories(llama_jni PRIVATE
@@ -55,5 +70,5 @@ target_include_directories(llama_jni PRIVATE
 )
 
 find_library(log-lib log)
-target_link_libraries(llama_jni mtmd llama ggml ggml-base ${log-lib} android)
+target_link_libraries(llama_jni chat mtmd llama ggml ggml-base ${log-lib} android)
 target_link_options(llama_jni PRIVATE -Wl,-z,max-page-size=16384 -Wl,--gc-sections -Wl,--exclude-libs,ALL)

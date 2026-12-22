@@ -75,13 +75,12 @@ import com.coding.assistant.ui.theme.TextTertiary
 fun MessageInput(
     model: ChatViewModel,
     hint: String,
-    enabled: Boolean,
     busy: Boolean,
     onRecord: () -> Unit,
     onStop: () -> Unit,
-    onSent: () -> Unit,
+    onSend: () -> Unit,
 ) {
-    val canSend = enabled && !model.recording && (model.draft.isNotBlank() || model.attachments.isNotEmpty())
+    val canSend = !model.recording && (model.draft.isNotBlank() || model.attachments.isNotEmpty())
     var focused by remember { mutableStateOf(false) }
     val edge by animateColorAsState(if (focused) Accent.copy(alpha = 0.6f) else LineStrong, Motion.standard(), label = "edge")
     Column(
@@ -121,12 +120,7 @@ fun MessageInput(
                 )
                 val stops = busy && !canSend
                 FilledIconButton(
-                    onClick = {
-                        if (stops) onStop() else {
-                            model.send()
-                            onSent()
-                        }
-                    },
+                    onClick = if (stops) onStop else onSend,
                     enabled = stops || canSend,
                     colors = IconButtonDefaults.filledIconButtonColors(
                         containerColor = if (stops) Danger else Accent,

@@ -16,8 +16,9 @@ import java.io.File
 
 class SearchWorkspace(private val workspace: ToolWorkspace) : AgentTool {
     override val name = "search_workspace"
+    override val available: Boolean get() = workspace.project != null
     override val description =
-        "Find text or file names in the project. Returns path:line matches."
+        "Find text or file names inside the open project. It does not search the web. Returns path:line matches."
     override val schema = ToolSchema(
         name = name,
         description = description,

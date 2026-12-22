@@ -19,6 +19,7 @@ class GitTool(
     private val workspace: ToolWorkspace,
 ) : AgentTool {
     override val name = "git"
+    override val available: Boolean get() = workspace.project != null
     override val description =
         "Git in the project folder. action: status, diff, log, branches, checkout, create_branch, commit, pull, push, init."
     override val schema = ToolSchema(

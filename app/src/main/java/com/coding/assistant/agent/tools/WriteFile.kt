@@ -15,7 +15,7 @@ import kotlinx.coroutines.withContext
 
 class WriteFile(private val workspace: ToolWorkspace) : AgentTool {
     override val name = "write_file"
-    override val description = "Create a file, or replace a whole file, with the complete content."
+    override val description = "Create a file, or replace a whole file, with the complete content. Only when the user wants a file."
     override val schema = ToolSchema(
         name = name,
         description = description,
