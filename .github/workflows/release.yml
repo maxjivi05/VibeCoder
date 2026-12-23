@@ -44,7 +44,7 @@ jobs:
             exit 1
           fi
           if [ -z "$KEYSTORE" ]; then
-            echo "::error::The signing secrets are missing. See Releases in README.md"
+            echo "::error::The signing secrets are missing. See docs/BUILDING.md"
             exit 1
           fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
