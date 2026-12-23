@@ -29,6 +29,7 @@ import com.coding.assistant.connectors.ConnectorCatalog
 import com.coding.assistant.connectors.ConnectorManager
 import com.coding.assistant.db.AppDatabase
 import com.coding.assistant.downloader.CatalogModel
+import com.coding.assistant.downloader.Chip
 import com.coding.assistant.downloader.DeviceCompatChecker
 import com.coding.assistant.downloader.ModelDownloadService
 import com.coding.assistant.downloader.ModelFactFinder
@@ -86,6 +87,7 @@ class MainApplication : Application() {
     lateinit var exit: AppExit
         private set
 
+    val device by lazy { DeviceCompatChecker(this).getCapabilities() }
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     override fun onCreate() {
@@ -98,13 +100,13 @@ class MainApplication : Application() {
         gitCredentialManager = GitCredentialManager(this)
         connectors = ConnectorManager(this, gitCredentialManager::getGitHubToken)
         val web = Web()
+        modelSpeed = ModelSpeed(this)
         modelManager = ModelManager(
             this,
             ModelFinder(web, File(applicationInfo.nativeLibraryDir, "libllama.so")),
             ModelFactFinder(web),
-            DeviceCompatChecker(this).getCapabilities().totalRamMb,
+            ::chip,
         )
-        modelSpeed = ModelSpeed(this)
 
         val git = GitService(gitCredentialManager::getGitHubToken)
         shell = SimpleShell(filesDir, cacheDir, packages = BusyBoxManager(this))
@@ -214,9 +216,11 @@ class MainApplication : Application() {
     }
 
     suspend fun measureChip() {
-        if (modelSpeed.profile.value.memoryGbPerSecond > 0) return
-        modelSpeed.setMemorySpeed(engine.measureMemorySpeed())
+        if (device.isSnapdragon && modelSpeed.profile.value.npu == null) engine.findNpu()?.let(modelSpeed::setNpu)
+        if (modelSpeed.profile.value.memoryGbPerSecond <= 0) modelSpeed.setMemorySpeed(engine.measureMemorySpeed())
     }
+
+    fun chip(): Chip = modelSpeed.profile.value.let { Chip(device.totalRamMb, npu = it.npu == true && settings.value.allowNpu, speeds = it) }
 
     private fun start() {
         scope.launch { modelManager.scanForModels(force = false) }

@@ -27,7 +27,7 @@ class ModelManager(
     private val context: Context,
     private val finder: ModelFinder,
     private val factFinder: ModelFactFinder,
-    private val ramMb: Int,
+    private val chip: () -> Chip,
 ) {
     val modelsDir: File = File(context.filesDir, "models").apply {
         mkdirs()
@@ -70,7 +70,7 @@ class ModelManager(
         return all.firstOrNull { it.id == id } ?: all.firstOrNull { isModelDownloaded(it.fileName) } ?: recommended()
     }
 
-    fun recommended(): CatalogModel = ModelRanking.best(_catalog.value.models, ramMb)
+    fun recommended(): CatalogModel = ModelRanking.best(_catalog.value.models, chip(), _catalog.value.facts)
 
     private fun loadCatalog(): Catalog {
         val saved = runCatching { Web.json.decodeFromString<Catalog>(cacheFile.readText()) }.getOrNull() ?: Catalog()
@@ -103,7 +103,7 @@ class ModelManager(
 
     private suspend fun refreshModels() {
         try {
-            val found = finder.find(ramMb)
+            val found = finder.find(chip())
             val kept = _catalog.value.models.filter { it.id == _selectedModel.value.id || isModelDownloaded(it.fileName) }
             val next = Catalog(
                 ModelRanking.merge(ModelCatalog.models, kept + found.models), System.currentTimeMillis(), found.unsupported,

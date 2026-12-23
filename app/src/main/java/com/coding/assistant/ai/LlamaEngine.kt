@@ -3,6 +3,7 @@ package com.coding.assistant.ai
 import android.app.ActivityManager
 import android.content.Context
 import android.util.Log
+import com.coding.assistant.R
 import kotlinx.coroutines.DisposableHandle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.InternalCoroutinesApi
@@ -16,6 +17,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicLong
 
 class LlamaEngine(
@@ -104,6 +106,11 @@ class LlamaEngine(
             if (handle != 0L) {
                 _state.value = EngineState.Ready
                 return@withLock Result.success(Unit)
+            }
+            if (!CpuFeatures.supported) {
+                val reason = context.getString(R.string.cpu_unsupported)
+                _state.value = EngineState.Error(reason)
+                return@withLock Result.failure(IllegalStateException(reason))
             }
             val tryNpu = allowNpu && guard.allowed && !npuFailed
             try {
@@ -214,6 +221,21 @@ class LlamaEngine(
         try {
             nativeMemorySpeed(MEMORY_TEST_THREADS)
         } finally {
+            engineMutex.unlock()
+        }
+    }
+
+    suspend fun findNpu(): Boolean? = withContext(Dispatchers.IO) {
+        if (!CpuFeatures.supported || !guard.allowed || !engineMutex.tryLock()) return@withContext null
+        guard.enter(NpuGuard.Stage.LOAD)
+        try {
+            nativeInit(extractHexagonLibs().absolutePath, MAX_HTP_SESSIONS)
+            nativeNpuDeviceCount().also { npuDeviceCount = it } > 0
+        } catch (e: IOException) {
+            Log.w(TAG, "could not look for the NPU", e)
+            null
+        } finally {
+            guard.leave(NpuGuard.Stage.LOAD)
             engineMutex.unlock()
         }
     }

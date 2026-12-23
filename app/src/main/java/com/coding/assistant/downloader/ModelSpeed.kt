@@ -11,7 +11,7 @@ import kotlinx.serialization.encodeToString
 data class Speed(val tokensPerSecond: Double, val measured: Boolean)
 
 @Serializable
-data class SpeedProfile(val memoryGbPerSecond: Double = 0.0, val runs: Map<String, Run> = emptyMap()) {
+data class SpeedProfile(val memoryGbPerSecond: Double = 0.0, val runs: Map<String, Run> = emptyMap(), val npu: Boolean? = null) {
     @Serializable
     data class Run(val tokensPerSecond: Double, val gbPerToken: Double, val typical: Boolean)
 
@@ -59,6 +59,8 @@ class ModelSpeed(context: Context) {
     fun setMemorySpeed(gbPerSecond: Double) {
         if (gbPerSecond > 0) change { it.copy(memoryGbPerSecond = gbPerSecond) }
     }
+
+    fun setNpu(present: Boolean) = change { it.copy(npu = present) }
 
     fun record(model: CatalogModel, tokensPerSecond: Double, typical: Boolean) = change { it.with(model, tokensPerSecond, typical) }
 

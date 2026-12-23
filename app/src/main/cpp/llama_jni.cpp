@@ -300,13 +300,22 @@ std::string sample_and_stream(JNIEnv* env, Session* s, const std::string& prompt
 }
 
 std::atomic<bool> g_backend_ready{false};
+constexpr int kOldestNpuArch = 73;
+
+int npu_arch(ggml_backend_dev_t dev) {
+    int arch = 0;
+    const char* text = ggml_backend_dev_description(dev);
+    if (text) sscanf(text, "Hexagon v%d", &arch);
+    return arch;
+}
+
 std::vector<ggml_backend_dev_t> collect_htp_devices() {
     std::vector<ggml_backend_dev_t> devs;
     const size_t n = ggml_backend_dev_count();
     for (size_t i = 0; i < n; i++) {
         ggml_backend_dev_t dev = ggml_backend_dev_get(i);
         const char* name = ggml_backend_dev_name(dev);
-        if (name && strncmp(name, "HTP", 3) == 0) {
+        if (name && strncmp(name, "HTP", 3) == 0 && npu_arch(dev) >= kOldestNpuArch) {
             devs.push_back(dev);
             LOGI("Found NPU device: %s", name);
         }
@@ -326,10 +335,7 @@ void release_npu() {
 constexpr int kLargeModelSessionArch = 81;
 
 int session_count(ggml_backend_dev_t dev, int wanted) {
-    int arch = 0;
-    const char* text = ggml_backend_dev_description(dev);
-    if (text) sscanf(text, "Hexagon v%d", &arch);
-    return arch >= kLargeModelSessionArch ? 1 : wanted;
+    return npu_arch(dev) >= kLargeModelSessionArch ? 1 : wanted;
 }
 
 struct LoadOptions {

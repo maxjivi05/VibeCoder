@@ -31,9 +31,16 @@ The prebuilt engine is llama.cpp `b13623`. `libllama`, `libggml`, `libggml-base`
 `app/src/main/jniLibs/arm64-v8a/` are built from that tag with `GGML_HEXAGON=ON`, `GGML_HEXAGON_STUB=ON`
 and `GGML_OPENCL=OFF`. `libggml-hexagon` is built from the
 same tag with `app/src/main/cpp/patches/ggml-hexagon-recover.patch`, which reports NPU failures to the
-caller instead of aborting the app and falls back to the 32-bit window when an extended mapping is refused. The NPU libraries in `app/src/main/assets/hexagon.zip.xz` come from the official `llama-b13623-bin-android-arm64-snapdragon.tar.gz` release
+caller instead of aborting the app and falls back to the 32-bit window when an extended mapping is refused. It also adds `ggml_backend_hexagon_release_sessions`, which powers the NPU down when a model is unloaded. The NPU libraries in `app/src/main/assets/hexagon.zip.xz` come from the official `llama-b13623-bin-android-arm64-snapdragon.tar.gz` release
 (SHA-256 `ed99d57adc291173a8285c40d44a2d2b56a1562191f17470df8ebd4639cdfaa2`). Update all of them, the
 headers and `cpp/mtmd` together.
+
+Models are listed three ways: Best (strong and quick, about 20 tokens/s or more), Fastest, and Most capable (the strongest
+one that stays usable). All three use size, age, published benchmark results, measured or estimated speed on the chip, and
+whether the model fits in memory for the NPU.
+
+Exit (Back on the chat, or the chat menu) and swiping the app away stop tasks, downloads and shell processes, unload the
+model and end the app. Home keeps work running; a model left idle on the NPU for ten minutes in the background is unloaded.
 
 NPU generations covered: Hexagon v73, v75, v79, v81 and v85. v81 and newer run the whole model in one NPU session; older
 ones split large models across several.

@@ -52,7 +52,7 @@ class ModelFinder(private val web: Web, private val runtime: File) {
 
     private val slots = Semaphore(4)
 
-    suspend fun find(ramMb: Int): Catalog = coroutineScope {
+    suspend fun find(chip: Chip): Catalog = coroutineScope {
         val architectures = withContext(Dispatchers.IO) { runtime.inputStream().use(::namesIn) }
         val replies = PUBLISHERS.flatMap { publisher -> SORTS.map { publisher to it } }
             .map { (publisher, sort) -> async { runCatching { slots.withPermit { list(publisher, sort) } } } }
@@ -60,9 +60,9 @@ class ModelFinder(private val web: Web, private val runtime: File) {
         val repos = replies.flatMap { it.getOrDefault(emptyList()) }
         if (repos.isEmpty()) throw replies.firstNotNullOfOrNull { it.exceptionOrNull() } as? IOException ?: IOException("No reply")
 
-        val fitting = candidates(repos).filter { it.second.minRamMb <= ramMb }
+        val fitting = candidates(repos).filter { chip.canRun(it.second) }
         val (usable, unsupported) = fitting.partition { it.first in architectures }
-        val chosen = ModelRanking.sorted(usable.map { it.second }, ramMb).take(LIMIT)
+        val chosen = ModelRanking.shortlist(usable.map { it.second }, chip, PER_GOAL)
         val sized = chosen.map { model -> async { runCatching { slots.withPermit { withSizes(model) } }.getOrNull() } }
             .awaitAll().filterNotNull()
         Catalog(sized, unsupported = unsupported.size)
@@ -98,7 +98,7 @@ class ModelFinder(private val web: Web, private val runtime: File) {
     companion object {
         private const val API = "https://huggingface.co/api/models"
         private const val PAGE = 60
-        private const val LIMIT = 24
+        private const val PER_GOAL = 12
         private const val MAX_REPLY = 12 * 1024 * 1024
         private const val RAM_OVERHEAD_MB = 2200
         private const val BYTES_PER_PARAMETER = 0.6
@@ -109,7 +109,7 @@ class ModelFinder(private val web: Web, private val runtime: File) {
         private val safeFile = Regex("""[\w.+-]+\.gguf""")
         private val skippedFile = Regex("""mmproj|imatrix|-of-\d|mtp|draft|dflash|eagle""", RegexOption.IGNORE_CASE)
         private val skippedRepo = Regex(
-            """(?:^|[-_/.])(?:base|pt|mtp|draft|dflash|eagle\d*|embed\w*|rerank\w*|guard\w*|ocr|reward|testing|vision|vl|tts|asr|image|video|gui|safety|assistant|uncensored|abliterated)(?=[-_.]|$)""",
+            """(?:^|[-_/.])(?:base|pt|mtp|draft|dflash|eagle\d*|embed\w*|rerank\w*|guard\w*|ocr|reward|testing|vision|vl|tts|asr|image|video|gui|safety|assistant|uncensored|abliterated|medgemma|medical|translate\w*|decision)(?=[-_.]|$)""",
             RegexOption.IGNORE_CASE,
         )
         private val size = Regex("""(?:^|[-_])(E)?(\d+(?:\.\d+)?)([BMT])(?=[-_]|$)""", RegexOption.IGNORE_CASE)

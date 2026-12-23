@@ -163,6 +163,9 @@
     <string name="model_not_loaded">Not loaded</string>
     <string name="model_missing">Not downloaded</string>
     <string name="model_recommended">Best for this device</string>
+    <string name="model_fastest">Fastest for this device</string>
+    <string name="model_capable">Most capable for this device</string>
+    <string name="strength_npu">NPU</string>
     <string name="settings_performance">Performance</string>
     <string name="use_npu">Use the NPU</string>
     <string name="npu_unavailable">Only on supported Snapdragon chips</string>
@@ -229,6 +232,7 @@
     </plurals>
     <string name="models_best">Best</string>
     <string name="models_fastest">Fastest</string>
+    <string name="models_capable">Most capable</string>
     <string name="models_chip">%1$s, %2$.0f GB/s memory</string>
     <string name="scores_note">Scores are published for the full-size models. The compressed versions here can score lower.</string>
     <string name="scores_none">No published scores</string>
@@ -273,6 +277,7 @@
     <string name="channel_alerts">Approvals and finished tasks</string>
     <string name="approval_needed">Approval needed</string>
     <string name="task_finished">Task finished</string>
+    <string name="cpu_unsupported">this phone\'s processor is too old for on-device models</string>
     <string name="exit">Exit</string>
     <string name="exit_confirm">Exit VibeCoder?</string>
     <string name="exit_confirm_task">Exit VibeCoder? This stops the running task.</string>

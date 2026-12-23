@@ -35,9 +35,10 @@ import com.coding.assistant.ui.theme.TextSecondary
 import com.coding.assistant.ui.theme.TextTertiary
 
 @Composable
-fun ModelStats(model: CatalogModel, facts: ModelFacts?, speed: Speed?, modifier: Modifier = Modifier, limit: Int = Int.MAX_VALUE) {
+fun ModelStats(model: CatalogModel, facts: ModelFacts?, speed: Speed?, modifier: Modifier = Modifier, npu: Boolean = false, limit: Int = Int.MAX_VALUE) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         val strengths = buildList {
+            if (npu) add(R.string.strength_npu)
             if (facts?.madeForCode == true) add(R.string.strength_coding)
             if (model.mmprojFile != null) add(R.string.strength_images)
             if (model.mmprojFile != null && facts?.hearsAudio == true) add(R.string.strength_audio)

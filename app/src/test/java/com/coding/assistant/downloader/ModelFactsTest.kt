@@ -68,7 +68,7 @@ class ModelFactsTest {
     fun `live facts`() = runBlocking {
         assumeTrue(System.getProperty("liveNet") == "true")
         val library = java.io.File("src/main/jniLibs/arm64-v8a/libllama.so")
-        val models = ModelRanking.merge(ModelCatalog.models, ModelFinder(Web(), library).find(15300).models)
+        val models = ModelRanking.merge(ModelCatalog.models, ModelFinder(Web(), library).find(Chip(15300)).models)
         val facts = ModelFactFinder(Web()).find(models)
         models.forEach { println("FACT ${it.name} | ${it.hfRepo} | ${facts[it.id]}") }
         assertTrue(facts.values.any { it.scores.keys.any(Benchmark::coding) })

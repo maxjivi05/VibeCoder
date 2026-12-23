@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
@@ -35,6 +36,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.pluralStringResource
@@ -45,10 +47,10 @@ import com.coding.assistant.MainApplication
 import com.coding.assistant.ai.LlamaEngine
 import com.coding.assistant.R
 import com.coding.assistant.downloader.CatalogModel
-import com.coding.assistant.downloader.DeviceCompatChecker
 import com.coding.assistant.downloader.ModelDownloadService
 import com.coding.assistant.downloader.ModelFacts
 import com.coding.assistant.downloader.ModelRanking
+import com.coding.assistant.downloader.RankGoal
 import com.coding.assistant.downloader.Speed
 import com.coding.assistant.ui.components.AppButton
 import com.coding.assistant.ui.components.AppCard
@@ -80,7 +82,7 @@ fun ModelPickerScreen(app: MainApplication, onBack: () -> Unit, onChosen: () -> 
     val queued by ModelDownloadService.queued.collectAsStateWithLifecycle()
     val importing by manager.importState.collectAsStateWithLifecycle()
     val download by ModelDownloadService.state.collectAsStateWithLifecycle()
-    val device = remember { DeviceCompatChecker(app).getCapabilities() }
+    val device = app.device
     var query by rememberSaveable { mutableStateOf("") }
     var family by rememberSaveable { mutableStateOf<String?>(null) }
     var deleting by remember { mutableStateOf<CatalogModel?>(null) }
@@ -92,16 +94,22 @@ fun ModelPickerScreen(app: MainApplication, onBack: () -> Unit, onChosen: () -> 
 
     val catalog by manager.catalog.collectAsStateWithLifecycle()
     val scanning by manager.scanning.collectAsStateWithLifecycle()
-    val best = remember(catalog) { manager.recommended() }
     val speeds by app.modelSpeed.profile.collectAsStateWithLifecycle()
-    var fastest by rememberSaveable { mutableStateOf(false) }
+    var goal by rememberSaveable { mutableStateOf(RankGoal.BEST) }
+    val list = rememberLazyListState()
+    val chip = remember(speeds) { app.chip() }
     LaunchedEffect(Unit) { app.measureChip() }
     LaunchedEffect(Unit) { manager.scanForModels(force = false) }
 
-    val models = remember(query, family, catalog, fastest, speeds) {
-        val ranked = ModelRanking.sorted(catalog.models, device.totalRamMb)
-        val ordered = if (fastest) ranked.sortedByDescending { speeds.speedOf(it)?.tokensPerSecond ?: 0.0 } else ranked
-        ordered.filter {
+    val ranked = remember(catalog, goal, chip) {
+        Snapshot.withoutReadObservation {
+            if (list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0) list.requestScrollToItem(0)
+        }
+        ModelRanking.sorted(catalog.models, chip, goal, catalog.facts)
+    }
+    val top = ranked.firstOrNull(device::canRun)
+    val models = remember(query, family, ranked) {
+        ranked.filter {
             (family == null || it.family == family) &&
                 (query.isBlank() || it.name.contains(query.trim(), true) || it.description.contains(query.trim(), true))
         }
@@ -117,24 +125,32 @@ fun ModelPickerScreen(app: MainApplication, onBack: () -> Unit, onChosen: () -> 
             IconTile(Icons.Default.FileOpen, stringResource(R.string.model_import), { importer.launch(arrayOf("*/*")) })
         }
         OutlinedTextField(
-            value = query, onValueChange = { query = it }, singleLine = true,
+            value = query, onValueChange = { query = it; list.requestScrollToItem(0) }, singleLine = true,
             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = TextTertiary) },
             placeholder = { Text(stringResource(R.string.models_search), color = TextTertiary) },
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
         )
         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            item { FilterChip(family == null, { family = null }, { Text(stringResource(R.string.models_all)) }) }
+            item { FilterChip(family == null, { family = null; list.requestScrollToItem(0) }, { Text(stringResource(R.string.models_all)) }) }
             items(catalog.models.map { it.family }.distinct()) { name ->
-                FilterChip(family == name, { family = if (family == name) null else name }, { Text(name) })
+                FilterChip(family == name, { family = if (family == name) null else name; list.requestScrollToItem(0) }, { Text(name) })
             }
         }
         SegmentedControl(
-            listOf(false, true), fastest,
-            label = { stringResource(if (it) R.string.models_fastest else R.string.models_best) },
-            onSelect = { fastest = it }, modifier = Modifier.padding(horizontal = 16.dp),
+            RankGoal.entries, goal,
+            label = {
+                stringResource(
+                    when (it) {
+                        RankGoal.BEST -> R.string.models_best
+                        RankGoal.FASTEST -> R.string.models_fastest
+                        RankGoal.CAPABLE -> R.string.models_capable
+                    },
+                )
+            },
+            onSelect = { goal = it; list.requestScrollToItem(0) }, modifier = Modifier.padding(horizontal = 16.dp),
         )
         DownloadProgress(app, Modifier.padding(horizontal = 16.dp))
-        LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        LazyColumn(state = list, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             catalog.error?.let { item { MessageBanner(stringResource(R.string.models_scan_failed, it)) } }
             if (imported.isNotEmpty()) {
                 item { SectionLabel(stringResource(R.string.models_imported)) }
@@ -147,9 +163,15 @@ fun ModelPickerScreen(app: MainApplication, onBack: () -> Unit, onChosen: () -> 
                 ModelRow(
                     model = model,
                     facts = catalog.facts[model.id],
-                    speed = speeds.speedOf(model),
+                    speed = chip.speedOf(model),
+                    npu = chip.usesNpu(model),
                     present = present,
-                    recommended = model.id == best.id,
+                    badge = when {
+                        model.id != top?.id -> null
+                        goal == RankGoal.FASTEST -> R.string.model_fastest
+                        goal == RankGoal.CAPABLE -> R.string.model_capable
+                        else -> R.string.model_recommended
+                    },
                     inUse = open && engineState is LlamaEngine.EngineState.Ready,
                     loading = open && engineState is LlamaEngine.EngineState.Loading,
                     fits = model.imported || device.canRun(model),
@@ -211,7 +233,8 @@ private fun ModelRow(
     facts: ModelFacts?,
     speed: Speed?,
     present: Boolean,
-    recommended: Boolean,
+    npu: Boolean,
+    badge: Int?,
     inUse: Boolean,
     loading: Boolean,
     fits: Boolean,
@@ -226,9 +249,9 @@ private fun ModelRow(
 ) {
     var expanded by rememberSaveable(model.id) { mutableStateOf(false) }
     val more = (facts?.scores?.size ?: 0) > SHORT_SCORES
-    AppCard(modifier, selected = recommended, onClick = if (more) ({ expanded = !expanded }) else null) {
+    AppCard(modifier, selected = badge != null, onClick = if (more) ({ expanded = !expanded }) else null) {
         Column(Modifier.padding(16.dp).animateContentSize(Motion.standard()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (recommended) Tag(stringResource(R.string.model_recommended), Accent)
+            if (badge != null) Tag(stringResource(badge), Accent)
             Text(model.name, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
             if (model.description.isNotEmpty()) {
                 Text(model.description, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
@@ -238,7 +261,7 @@ private fun ModelRow(
                 (listOf(fileSize(model.totalBytes)) + details.filter { it.isNotEmpty() }).joinToString("  ·  "),
                 style = MaterialTheme.typography.labelSmall, color = TextTertiary,
             )
-            ModelStats(model, facts, speed.takeIf { fits }, limit = if (expanded) Int.MAX_VALUE else SHORT_SCORES)
+            ModelStats(model, facts, speed.takeIf { fits }, npu = npu && fits, limit = if (expanded) Int.MAX_VALUE else SHORT_SCORES)
             if (!fits) {
                 Text(
                     stringResource(R.string.model_too_big, fileSize(model.minRamMb * 1024L * 1024L)),
@@ -258,11 +281,11 @@ private fun ModelRow(
                             style = MaterialTheme.typography.titleSmall, color = color,
                         )
                     }
-                    present -> AppButton(stringResource(R.string.load_model), onUse, Modifier.weight(1f), primary = recommended)
+                    present -> AppButton(stringResource(R.string.load_model), onUse, Modifier.weight(1f), primary = badge != null)
                     downloading || waiting -> AppButton(stringResource(if (waiting) R.string.cancel_waiting else R.string.cancel), onCancel, Modifier.weight(1f), primary = false)
                     else -> AppButton(
                         stringResource(R.string.model_download), onDownload, Modifier.weight(1f),
-                        primary = recommended, enabled = fits, icon = Icons.Default.Download,
+                        primary = badge != null, enabled = fits, icon = Icons.Default.Download,
                     )
                 }
                 if (deletable) IconTile(Icons.Default.Delete, stringResource(R.string.delete), onDelete)

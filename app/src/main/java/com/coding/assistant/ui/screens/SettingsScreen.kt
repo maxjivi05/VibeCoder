@@ -47,7 +47,6 @@ import com.coding.assistant.ai.CrashReport
 import com.coding.assistant.ai.LlamaEngine
 import com.coding.assistant.ai.MemoryFit
 import com.coding.assistant.ai.NpuStatus
-import com.coding.assistant.downloader.DeviceCompatChecker
 import com.coding.assistant.downloader.ModelDownloadService
 import com.coding.assistant.ui.components.AppButton
 import com.coding.assistant.ui.components.DownloadProgress
@@ -132,8 +131,8 @@ private fun ModelSection(app: MainApplication, onOpenModels: () -> Unit) {
     val engineState by app.engine.state.collectAsStateWithLifecycle()
     val download by ModelDownloadService.state.collectAsStateWithLifecycle()
     val catalog by app.modelManager.catalog.collectAsStateWithLifecycle()
-    val best = remember(catalog) { app.modelManager.recommended() }
     val speeds by app.modelSpeed.profile.collectAsStateWithLifecycle()
+    val best = remember(catalog, speeds) { app.modelManager.recommended() }
     LaunchedEffect(Unit) { app.measureChip() }
     val present = remember(selected, download, engineState) { app.modelManager.isModelDownloaded(selected.fileName) }
 
@@ -188,7 +187,7 @@ private val contextChoices = listOf(0, 4096, 8192, 16384, 32768)
 private fun PerformanceSection(app: MainApplication) {
     val settings by app.settings.state.collectAsStateWithLifecycle()
     val engineState by app.engine.state.collectAsStateWithLifecycle()
-    val device = remember { DeviceCompatChecker(app).getCapabilities() }
+    val device = app.device
 
     Section(stringResource(R.string.settings_performance)) {
         SwitchRow(
