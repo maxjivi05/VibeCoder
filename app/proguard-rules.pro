@@ -6,6 +6,7 @@
 -keepclassmembers class com.coding.assistant.ai.LlamaEngine$TokenSink {
     public void onToken(byte[]);
     public void onReply(byte[], boolean);
+    public void onLimit();
 }
 
 # Kotlin serialization

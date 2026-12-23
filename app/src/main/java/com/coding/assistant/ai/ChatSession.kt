@@ -110,7 +110,7 @@ class ChatSession(
     private fun upsertSystemMessage() {
         val systemIdx = _messages.indexOfFirst { it.role == MessageRole.SYSTEM }
         val systemPrompt = SystemPrompt.build(
-            toolDescriptions.takeUnless { usesModelTools() }, workspaceContext, userInstructions, hasGitHubToken,
+            toolDescriptions.takeUnless { usesModelTools() }, workspaceContext, userInstructions, hasGitHubToken, contextWindow,
         )
         val sysMsg = ChatMessage(role = MessageRole.SYSTEM, content = systemPrompt, tokenCount = countTokens(systemPrompt))
         if (systemIdx != -1) {
@@ -258,17 +258,23 @@ class ChatSession(
     fun getContextUtilization(): Float = promptTokens().toFloat() / contextWindow
 
     @Synchronized
-    fun buildPrompt(): String {
+    fun buildPrompt(note: String = "", think: Boolean = true, replyStart: String = ""): String {
+        val prompt = promptFor(note, think)
+        return if (replyStart.isEmpty()) prompt else prompt + ChatTemplates.answerStart(engine.architecture) + replyStart
+    }
+
+    private fun promptFor(note: String, think: Boolean): String {
+        val ending = listOf(taskState(), note).filter { it.isNotBlank() }.joinToString("\n\n")
         if (usesModelTools()) {
-            engine.prepareChat(modelMessages().toString(), toolSchemas)?.let { return it }
+            engine.prepareChat(modelMessages(ending).toString(), toolSchemas, think)?.let { return it }
             unsupportedModel = engine.architecture
             toolSchemaTokens = 0
             upsertSystemMessage()
         }
-        return buildTextPrompt()
+        return buildTextPrompt(ending, think)
     }
 
-    private fun modelMessages(): JsonArray {
+    private fun modelMessages(ending: String): JsonArray {
         val currentTurn = currentTurnIndex()
         val out = mutableListOf<Turn>()
         val waiting = ArrayDeque<FunctionCall>()
@@ -304,10 +310,10 @@ class ChatSession(
                 }
             }
         }
-        taskState().takeIf { it.isNotBlank() }?.let { state ->
+        if (ending.isNotEmpty()) {
             val last = out.lastOrNull()
-            if (last == null || last.role !in listOf("user", "tool")) push("user", state)
-            else out[out.lastIndex] = last.copy(content = "${last.content}\n\n$state")
+            if (last == null || last.role !in listOf("user", "tool")) push("user", ending)
+            else out[out.lastIndex] = last.copy(content = "${last.content}\n\n$ending")
         }
         return JsonArray(out.map { it.toJson() })
     }
@@ -353,7 +359,7 @@ class ChatSession(
             text.takeIf { runCatching { Json.parseToJsonElement(it) is JsonObject }.getOrDefault(false) } ?: "{}"
     }
 
-    private fun buildTextPrompt(): String {
+    private fun buildTextPrompt(ending: String, think: Boolean): String {
         val currentTurn = currentTurnIndex()
         val roles = mutableListOf<String>()
         val contents = mutableListOf<String>()
@@ -376,11 +382,11 @@ class ChatSession(
                 MessageRole.TOOL -> push("user", "$TOOL_RESULT${msg.toolResult ?: msg.content}")
             }
         }
-        push("user", taskState())
-        return render(roles, contents)
+        push("user", ending)
+        return render(roles, contents, think)
     }
 
-    fun render(roles: List<String>, contents: List<String>, think: Boolean = true): String =
+    fun render(roles: List<String>, contents: List<String>, think: Boolean): String =
         engine.prepareChat(JsonArray(roles.zip(contents) { role, content -> Turn(role, content).toJson() }).toString(), "", think)
             ?: ChatTemplates.render(engine.architecture, roles, contents, engine::applyChatTemplate)
 

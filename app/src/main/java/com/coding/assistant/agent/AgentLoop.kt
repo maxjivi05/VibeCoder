@@ -12,6 +12,7 @@ import com.coding.assistant.ai.LlamaEngine
 import com.coding.assistant.ai.MessageRole
 import com.coding.assistant.ai.ModelOutput
 import com.coding.assistant.ai.ModelReply
+import com.coding.assistant.db.ContextSnapshotEntity
 import com.coding.assistant.db.SessionEntity
 import com.coding.assistant.db.ToolLogEntity
 import com.coding.assistant.workspace.GitService
@@ -65,7 +66,7 @@ class AgentLoop(
     private val projectName: () -> String,
     private val openProject: suspend (key: String) -> Boolean,
 ) {
-    private val compressor = ContextCompressor()
+    private val compressor = ContextCompressor(workspace::unreadBeside)
     private val interpreter = FunctionCallingInterpreter()
     private val scope = CoroutineScope(
         SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, error ->
@@ -234,10 +235,15 @@ class AgentLoop(
         var repeats = 0
         var emptyReplies = 0
         var stale = 0
-        val seen = HashSet<String>()
-        repeat(MAX_STEPS) {
+        val seen = SeenResults(workspace)
+        val pace = StepLimit(workspace)
+        val rereads = RereadGuard(workspace)
+        while (pace.next()) {
             refreshContext()
-            compressIfNeeded(force = false)
+            if (compressIfNeeded(force = false)) {
+                seen.clear()
+                rereads.afterCompression()
+            }
             session.ensureFitsContext(engine.promptBudgetTokens)
 
             val result = generate()
@@ -246,7 +252,7 @@ class AgentLoop(
             if (output.content.isBlank() && output.calls.isEmpty()) {
                 if (result.error == null && emptyReplies++ == 0) {
                     record(session.addNote("Your last reply was empty. Answer the user, or call one tool."))
-                    return@repeat
+                    continue
                 }
                 finish(context.getString(R.string.agent_empty, result.error ?: context.getString(R.string.agent_no_text)))
                 return
@@ -254,7 +260,7 @@ class AgentLoop(
             when (val parsed = interpreter.read(output)) {
                 is FunctionCallingInterpreter.ParseResult.TextOnly -> {
                     finish(output.content.trim())
-                    return
+                    record(session.addNote(pace.reasonToGoOn(output.content, result.cutOff) ?: return))
                 }
                 is FunctionCallingInterpreter.ParseResult.Malformed -> {
                     record(session.addAssistantMessage(parsed.prose))
@@ -270,20 +276,27 @@ class AgentLoop(
                     lastSignature = signature
                     record(session.addAssistantMessage(parsed.prose, parsed.calls))
                     _state.update { it.copy(streamingText = "") }
-                    if (repeats >= MAX_REPEATS) {
-                        finish(context.getString(R.string.agent_repeating))
-                        return
+                    if (repeats < MAX_REPEATS) {
+                        val fresh = parsed.calls.count { runCall(it, seen, rereads) }
+                        stale = if (fresh == 0) stale + 1 else 0
                     }
-                    val fresh = parsed.calls.count { runCall(it, seen) }
-                    stale = if (fresh == 0) stale + 1 else 0
-                    if (stale >= MAX_STALE) {
-                        finish(context.getString(R.string.agent_repeating))
-                        return
+                    if (repeats >= MAX_REPEATS || stale >= MAX_STALE) {
+                        val wayOut = pace.wayOut()
+                        if (wayOut == null) {
+                            finish(context.getString(R.string.agent_repeating))
+                            return
+                        }
+                        compressIfNeeded(force = true)
+                        seen.clear()
+                        rereads.afterCompression()
+                        record(session.addNote(wayOut))
+                        repeats = 0
+                        stale = 0
                     }
                 }
             }
         }
-        finish(context.getString(R.string.agent_step_limit, MAX_STEPS))
+        finish(context.getString(R.string.agent_step_limit, pace.taken))
     }
 
     private suspend fun generate(): LlamaEngine.GenerationResult {
@@ -326,7 +339,7 @@ class AgentLoop(
 
     private fun appendThinking(text: String) = _state.update { it.copy(thinkingText = joinThinking(it.thinkingText, text)) }
 
-    private suspend fun runCall(call: FunctionCall, seen: MutableSet<String>): Boolean {
+    private suspend fun runCall(call: FunctionCall, seen: SeenResults, rereads: RereadGuard): Boolean {
         currentCoroutineContext().ensureActive()
         val args = ToolRegistry.parseArgs(call.arguments)
         val resolved = args?.let { tools.resolve(call.name, it) }
@@ -337,14 +350,15 @@ class AgentLoop(
         val result = when {
             args == null -> ToolResult.Error("The arguments are not valid JSON")
             resolved == null -> ToolResult.Error("Unknown tool \"${call.name}\". Available: ${tools.names().joinToString()}")
-            else -> reviewAndRun(resolved)
+            else -> rereads.refusal(resolved)?.let { ToolResult.Error(it) } ?: reviewAndRun(resolved)
         }
         val text = when (result) {
             is ToolResult.Success -> result.output
             is ToolResult.Error -> "Error: ${result.message}"
         }
-        val fresh = seen.add("${call.name} ${args?.toSortedMap() ?: call.arguments} $text")
-        record(session.addToolResult(call.id, if (fresh) text else "$text\n$ALREADY_DONE"))
+        val repeat = seen.check(call.name, args?.toSortedMap()?.toString() ?: call.arguments, text)
+        val fresh = repeat == null
+        record(session.addToolResult(call.id, if (fresh) text else "$text\n$repeat"))
         store.setMemory(sessionId, workspace.memory.value)
         store.saveToolLog(
             ToolLogEntity(
@@ -398,28 +412,27 @@ class AgentLoop(
     }
 
     private suspend fun compressIfNeeded(force: Boolean): Boolean {
-        val budget = engine.promptBudgetTokens
-        val used = session.promptTokens()
-        if (!force && used < budget * COMPRESS_AT) return false
-        val keep = if (force) 0 else (budget * KEEP_SHARE).toInt()
-        val requestChars = ((budget - SUMMARY_TOKENS) * CHARS_PER_TOKEN * 3 / 4).coerceAtLeast(2_000)
-        val prep = compressor.prepareCompression(session.getHistory(), keep, requestChars)
-        if (prep.toSummarize.isEmpty()) return false
         val utilization = session.getContextUtilization()
-        _state.update { it.copy(busy = true, isCompressing = true) }
         try {
-            val prompt = session.render(listOf("system", "user"), listOf(ContextCompressor.INSTRUCTIONS, prep.request), think = false)
-            val reply = engine.generate(prompt, maxTokens = SUMMARY_TOKENS)
-            val result = compressor.applyCompression(ModelOutput.parse(reply.text).answer, prep)
-            session.replaceHistory(result.retainedMessages)
-            session.recountTokens()
-            store.saveSnapshot(
-                compressor.buildSnapshotEntity(sessionId, result, prep, session.promptTokens(), utilization),
-            )
+            val outcome = compressor.compact(
+                session, engine.promptBudgetTokens, force,
+                onSummarise = { _state.update { it.copy(busy = true, isCompressing = true) } },
+            ) { prompt, maxTokens ->
+                engine.generate(prompt, session.collectMediaPaths(), session.systemTokenCount(), maxTokens).text
+            } ?: return false
+            outcome.result?.let {
+                store.saveSnapshot(
+                    ContextSnapshotEntity(
+                        sessionId = sessionId, compressedSummary = it.savedSummary, messagesEvicted = it.evictedCount,
+                        tokensBefore = outcome.tokensBefore, tokensAfter = outcome.tokensAfter,
+                        utilizationBefore = utilization, coversUntilMs = it.coversUntil,
+                    ),
+                )
+            }
+            return true
         } finally {
             _state.update { it.copy(isCompressing = false, contextUtilization = session.getContextUtilization()) }
         }
-        return true
     }
 
     fun compressNow() {
@@ -470,7 +483,7 @@ class AgentLoop(
         workspace.memory.value = TaskMemory.decode(row.taskMemory)
         session.restore(
             loaded.messages,
-            loaded.summary?.let { compressor.summaryMessage(it, 0) },
+            loaded.summary?.let { compressor.summaryMessage(it) },
             loaded.coveredUntil,
         )
         store.setActive(row.sessionId, true)
@@ -548,15 +561,11 @@ class AgentLoop(
     private companion object {
         const val TAG = "AgentLoop"
         const val WEB = "execute_web_research"
-        const val MAX_STEPS = 40
         const val MIN_NOTICE = 12
         const val MAX_REPEATS = 2
         const val MAX_STALE = 3
         const val STREAM_INTERVAL_MS = 50L
-        const val COMPRESS_AT = 0.8f
-        const val KEEP_SHARE = 0.35f
         const val PROJECT_SHARE = 0.12f
-        const val SUMMARY_TOKENS = 700
         const val CHARS_PER_TOKEN = 3
         const val MAX_THINKING = 24_000
         const val MAX_SHOWN_RESULT = 1_200
@@ -568,8 +577,6 @@ class AgentLoop(
         const val MALFORMED =
             "Error: the tool call was cut off or is not valid JSON, so nothing was run. Send it again as one JSON object. " +
                 "Escape quotes and newlines, and split very large files into several smaller edits."
-        const val ALREADY_DONE =
-            "(You already made this exact call and got this same result. Use it, try something different, or answer the user.)"
         val urlPattern = Regex("""https?://(?!localhost|127\.|10\.|192\.168\.)[^\s<>"'`*)\]]+""")
         val readPagePattern = Regex("""###[^\n(]*\((https?://[^)\s]+)\)""")
     }

@@ -12,6 +12,12 @@ class ToolWorkspace {
 
     val checkpoints = FileCheckpoints()
     val memory = MutableStateFlow(TaskMemory())
+    @Volatile var progress: Int = 0
+        private set
+
+    fun advance() {
+        progress++
+    }
 
     fun isInsideProject(path: String): Boolean {
         val file = files.fileFor(path) ?: return files.isDocumentPath(path)
@@ -21,10 +27,23 @@ class ToolWorkspace {
 
     fun write(path: String, content: String): Result<Unit> {
         val existed = files.exists(path)
+        val changes = !existed || files.readText(path).getOrNull() != content
         checkpoints.capture(files, path).onFailure { return Result.failure(it) }
         return files.writeText(path, content).onSuccess {
+            if (changes && (project == null || isInsideProject(path))) advance()
             memory.update { it.withFile(relative(path), if (existed) "edited" else "created") }
         }
+    }
+
+    fun unreadBeside(read: List<String>): List<String> {
+        val known = (read + memory.value.files.keys).mapNotNull { files.fileFor(it) }.toSet()
+        return read.mapNotNull { files.fileFor(it) }.groupBy { it.parentFile }
+            .filterValues { it.size > 1 }
+            .flatMap { (folder, seen) ->
+                val types = seen.map { it.extension }
+                folder?.listFiles().orEmpty().filter { it.isFile && it.extension in types && it.length() > 0 && it !in known }
+            }
+            .map { relative(it.path) }.sorted().take(MAX_UNREAD)
     }
 
     fun remember(file: File) {
@@ -35,5 +54,9 @@ class ToolWorkspace {
         val root = files.rootDir ?: return path
         val file = files.fileFor(path) ?: return path
         return if (file.startsWith(root)) file.relativeTo(root).path else file.path
+    }
+
+    private companion object {
+        const val MAX_UNREAD = 20
     }
 }

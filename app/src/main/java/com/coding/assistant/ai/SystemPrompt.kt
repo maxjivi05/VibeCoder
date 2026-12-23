@@ -38,11 +38,18 @@ object SystemPrompt {
         - When the task is done, say what changed in a few lines and stop.
     """.trimIndent()
 
+    private val smallMemory = """
+        - For work with several parts, save the steps with update_plan first and mark each one when it is done.
+        - Finish one file before you open the next: read it, change it, then move on. Your memory is limited.
+        - Act instead of thinking aloud. When you know the change, make it, and explain it only at the end.
+    """.trimIndent()
+
     fun build(
         tools: String?,
         workspace: String,
         userInstructions: String,
         hasGitHubToken: Boolean,
+        contextTokens: Int,
     ): String = buildString {
         appendLine(identity)
         appendLine()
@@ -56,6 +63,7 @@ object SystemPrompt {
             appendLine()
         }
         appendLine(rules)
+        if (contextTokens <= SMALL_CONTEXT) appendLine(smallMemory)
         if (hasGitHubToken) {
             appendLine("- A GitHub token is configured, so the github tool and git push can use the user's account.")
         }
@@ -77,5 +85,6 @@ object SystemPrompt {
         }
     }
 
+    private const val SMALL_CONTEXT = 16_384
     const val NO_WORKSPACE = "No active workspace"
 }

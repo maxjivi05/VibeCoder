@@ -181,7 +181,7 @@ private fun ModelSection(app: MainApplication, onOpenModels: () -> Unit) {
     }
 }
 
-private val contextChoices = listOf(0, 4096, 8192, 16384, 32768)
+private val contextChoices = listOf(0, 4096, 8192, 16384, 32768, 65536)
 
 @Composable
 private fun PerformanceSection(app: MainApplication) {

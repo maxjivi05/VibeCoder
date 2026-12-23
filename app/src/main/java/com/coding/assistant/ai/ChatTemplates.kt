@@ -35,6 +35,8 @@ object ChatTemplates {
         append("<|im_start|>assistant\n")
     }
 
+    fun answerStart(architecture: String): String = if (architecture == "gpt-oss") "<|channel|>final<|message|>" else ""
+
     fun cutAtTurnMarker(text: String): String {
         val cut = turnMarkers.mapNotNull { m -> text.indexOf(m).takeIf { it >= 0 } }.minOrNull()
         return if (cut == null) text else text.substring(0, cut)

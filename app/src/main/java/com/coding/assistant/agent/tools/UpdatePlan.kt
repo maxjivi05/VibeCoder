@@ -38,7 +38,9 @@ class UpdatePlan(private val workspace: ToolWorkspace) : AgentTool {
         if (goal == null && steps == null && note == null) {
             return ToolResult.Error("Nothing to save. Pass goal, steps or note.")
         }
+        val done = workspace.memory.value.doneSteps
         workspace.memory.update { it.withPlan(goal, steps, note) }
+        if (workspace.memory.value.doneSteps > done) workspace.advance()
         return ToolResult.Success("Plan saved")
     }
 

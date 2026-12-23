@@ -73,13 +73,18 @@ rank lower. Models that need a newer runtime are counted but not offered.
 
 ## Memory and context
 
-- The context window is sized from free memory and the model's own dimensions. Settings can cap it.
+- The context window is sized from free memory and the model's own dimensions. Settings can cap it, or raise it to 64K where
+  the model and the free memory allow.
 - A model that does not fit comfortably is read from storage on demand and runs on the CPU, slower.
 - An app cannot create a zRAM device. While idle, the engine hands its cold memory to the one Android
   already has with `MADV_PAGEOUT`.
 - The goal, plan, notes and changed files are stored apart from the chat and sent with every request,
   so they survive compression and restarts.
-- When the context fills up, older turns are summarised. The visible chat stays complete.
+- When the context fills up, also in the middle of a task, outdated copies of files are dropped first. If that is
+  not enough, the model writes down its findings, what is done and what is left, and those notes replace the older
+  steps. Findings are then kept word for word through later rounds. The visible chat stays complete.
+- A task stops after 40 steps without progress and after 120 at most. An answer that leaves its own plan unfinished, or
+  that was cut off by the length limit, is sent back to be completed.
 
 ## Safety
 

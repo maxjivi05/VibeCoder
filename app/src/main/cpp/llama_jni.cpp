@@ -218,6 +218,7 @@ std::string sample_and_stream(JNIEnv* env, Session* s, const std::string& prompt
     jclass cbClass = env->GetObjectClass(cb);
     jmethodID onToken = env->GetMethodID(cbClass, "onToken", "([B)V");
     jmethodID onReply = env->GetMethodID(cbClass, "onReply", "([BZ)V");
+    jmethodID onLimit = env->GetMethodID(cbClass, "onLimit", "()V");
     env->DeleteLocalRef(cbClass);
     std::string out;
     std::string pending;
@@ -295,6 +296,10 @@ std::string sample_and_stream(JNIEnv* env, Session* s, const std::string& prompt
     }
     if (!pending.empty()) emit(pending);
     if (chat && !s->cancel) emit_reply(false);
+    if (generated >= maxTokens || s->n_past >= s->n_ctx - 1) {
+        env->CallVoidMethod(cb, onLimit);
+        if (env->ExceptionCheck()) env->ExceptionClear();
+    }
     if (n_generated) *n_generated = generated;
     return out;
 }

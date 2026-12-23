@@ -20,6 +20,7 @@ data class TaskMemory(
     val files: Map<String, String> = emptyMap(),
 ) {
     val isEmpty: Boolean get() = goal.isBlank() && steps.isEmpty() && notes.isEmpty() && files.isEmpty()
+    val doneSteps: Int get() = steps.count { it.status == TaskStep.DONE }
 
     fun withPlan(goal: String?, steps: List<TaskStep>?, note: String?): TaskMemory = copy(
         goal = goal?.trim()?.take(MAX_TEXT) ?: this.goal,

@@ -31,7 +31,7 @@ class LlamaEngine(
         data class Error(val message: String) : EngineState()
     }
 
-    data class GenerationResult(val text: String, val error: String? = null, val reply: ModelReply? = null)
+    data class GenerationResult(val text: String, val error: String? = null, val reply: ModelReply? = null, val cutOff: Boolean = false)
 
     private val _state = MutableStateFlow<EngineState>(EngineState.Uninitialized)
     val state: StateFlow<EngineState> = _state.asStateFlow()
@@ -188,6 +188,13 @@ class LlamaEngine(
     ) {
         var reply: ModelReply? = null
             private set
+        var cutOff = false
+            private set
+
+        @Suppress("unused")
+        fun onLimit() {
+            cutOff = true
+        }
 
         @Suppress("unused")
         fun onReply(json: ByteArray, partial: Boolean) {
@@ -350,7 +357,7 @@ class LlamaEngine(
                 }
                 currentCoroutineContext().ensureActive()
                 _perf.value = PerfStats(nativePrefillTps(h), nativeDecodeTps(h), producedTokens.get() - before)
-                GenerationResult(String(bytes, Charsets.UTF_8), err[0], sink.reply)
+                GenerationResult(String(bytes, Charsets.UTF_8), err[0], sink.reply, sink.cutOff)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Throwable) {

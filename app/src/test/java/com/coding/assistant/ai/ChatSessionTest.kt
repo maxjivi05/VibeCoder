@@ -72,6 +72,15 @@ class ChatSessionTest {
     }
 
     @Test
+    fun `advice for a small memory is only given when the memory is small`() {
+        val session = ChatSession(FakeEngine(), contextWindow = 16_384)
+        assertTrue("Your memory is limited" in systemPromptOf(session))
+        session.contextWindow = 32_768
+        session.updateTools("", "")
+        assertFalse("Your memory is limited" in systemPromptOf(session))
+    }
+
+    @Test
     fun `system prompt is never shown in the chat transcript`() {
         val session = ChatSession(FakeEngine(), contextWindow = 8192)
         session.addUserMessage("hi")
@@ -170,6 +179,22 @@ class ChatSessionTest {
         session.addUserMessage("go")
         assertTrue(session.buildPrompt().endsWith("Goal: ship it<|im_end|>\n<|im_start|>assistant\n"))
         assertFalse(session.getHistory().any { "ship it" in it.content })
+    }
+
+    @Test
+    fun `a one-off instruction joins the last message and is not kept`() {
+        var sent = ""
+        val engine = FakeEngine().apply { supportsTools = true; native = { messages, _ -> sent = messages; "P" } }
+        val session = toolSession(engine)
+        session.addUserMessage("read it")
+        session.addAssistantMessage("", listOf(FunctionCall("x", "read_file", "{}")))
+        session.addToolResult("x", "contents")
+        session.buildPrompt("Write notes.")
+        val last = Json.parseToJsonElement(sent).jsonArray.last().jsonObject
+        assertEquals("tool", last.getValue("role").jsonPrimitive.content)
+        assertEquals("contents\n\nWrite notes.", last.getValue("content").jsonPrimitive.content)
+        session.buildPrompt()
+        assertFalse("Write notes." in sent)
     }
 
     @Test

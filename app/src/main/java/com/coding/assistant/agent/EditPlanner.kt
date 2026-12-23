@@ -6,6 +6,8 @@ object EditPlanner {
     data class Edit(val content: String, val matches: Int)
 
     private const val HINT_LINES = 12
+    private const val MIN_KNOWN = 12
+    private const val ALREADY_MADE = "findText is not in the file, but replaceText already is. This change was made before; go on with the next one."
 
     fun plan(original: String, find: String, replacement: String, replaceAll: Boolean, asPattern: Boolean = false): Result<Edit> {
         if (find.isEmpty()) return fail("findText is empty. Copy the exact lines to replace from the file.")
@@ -17,7 +19,7 @@ object EditPlanner {
         val edit = literal(text, target, insert, replaceAll)
             ?: looseIndent(text, target, insert)
             ?: (if (asPattern) regex(text, target, insert, replaceAll) else null)
-            ?: return fail("findText was not found. ${nearest(text, target)}")
+            ?: return fail(if (insert.length >= MIN_KNOWN && insert in text) ALREADY_MADE else "findText was not found. ${nearest(text, target)}")
 
         return edit.mapCatching {
             require(it.content != text) { "the replacement is identical to the existing text" }
