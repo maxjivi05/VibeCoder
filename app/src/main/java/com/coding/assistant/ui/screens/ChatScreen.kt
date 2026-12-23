@@ -97,6 +97,7 @@ import com.coding.assistant.ui.components.StatusStrip
 import com.coding.assistant.ui.components.StreamingBubble
 import com.coding.assistant.ui.components.TaskPanel
 import com.coding.assistant.ui.components.ThinkingCard
+import com.coding.assistant.ui.components.fileSize
 import com.coding.assistant.ui.theme.Accent
 import com.coding.assistant.ui.theme.ControlShape
 import com.coding.assistant.ui.theme.Danger
@@ -135,8 +136,9 @@ fun ChatScreen(app: MainApplication, onOpenModels: () -> Unit, onExit: () -> Uni
     val settings by app.settings.state.collectAsStateWithLifecycle()
     val micDenied = stringResource(R.string.microphone_denied)
 
+    var wanted by rememberSaveable { mutableStateOf(ChatViewModel.Recording.DICTATION) }
     val microphone = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) model.startRecording() else model.error = micDenied
+        if (granted) model.startRecording(wanted) else model.error = micDenied
     }
 
     Column(modifier.fillMaxSize()) {
@@ -194,9 +196,10 @@ fun ChatScreen(app: MainApplication, onOpenModels: () -> Unit, onExit: () -> Uni
             busy = state.busy,
             effort = settings.effort,
             onEffort = { effort -> app.settings.update { it.copy(effort = effort) } },
-            onRecord = {
+            onRecord = { kind ->
+                wanted = kind
                 val granted = ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO)
-                if (granted == PackageManager.PERMISSION_GRANTED) model.startRecording()
+                if (granted == PackageManager.PERMISSION_GRANTED) model.startRecording(kind)
                 else microphone.launch(Manifest.permission.RECORD_AUDIO)
             },
             onStop = agent::cancelGeneration,
@@ -215,6 +218,12 @@ fun ChatScreen(app: MainApplication, onOpenModels: () -> Unit, onExit: () -> Uni
     }
     if (changes.isNotEmpty()) ChangesSheet(changes, onOpen = { path, folder -> opened = path to folder }) { changes = emptyList() }
     opened?.let { (path, folder) -> FileSheet(agent.workspace.files, path, folder) { opened = null } }
+    if (model.speechPrompt != null) {
+        ConfirmDialog(
+            stringResource(R.string.speech_prompt, fileSize(settings.speechModel.bytes)), stringResource(R.string.model_download),
+            onConfirm = { model.answerSpeechPrompt(true) }, onDismiss = { model.answerSpeechPrompt(false) }, color = Accent,
+        )
+    }
     if (askForModel) {
         ConfirmDialog(
             stringResource(R.string.load_model_first), stringResource(R.string.choose_model),

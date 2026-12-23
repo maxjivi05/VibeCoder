@@ -2,6 +2,7 @@ package com.coding.assistant
 
 import android.content.Context
 import com.coding.assistant.agent.Effort
+import com.coding.assistant.voice.SpeechModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -13,6 +14,7 @@ data class Settings(
     val allowNpu: Boolean = true,
     val contextLimit: Int = 0,
     val effort: Effort = Effort.MEDIUM,
+    val speechModel: SpeechModel = SpeechModel.FAST,
     val onboarded: Boolean = false,
 )
 
@@ -28,6 +30,7 @@ class AppSettings(context: Context) {
             allowNpu = prefs.getBoolean(NPU, true),
             contextLimit = prefs.getInt(CONTEXT, 0),
             effort = Effort.named(prefs.getString(EFFORT, null)),
+            speechModel = SpeechModel.named(prefs.getString(SPEECH, null)),
             onboarded = prefs.getBoolean(ONBOARDED, false),
         ),
     )
@@ -45,6 +48,7 @@ class AppSettings(context: Context) {
             .putBoolean(NPU, next.allowNpu)
             .putInt(CONTEXT, next.contextLimit)
             .putString(EFFORT, next.effort.name)
+            .putString(SPEECH, next.speechModel.name)
             .putBoolean(ONBOARDED, next.onboarded)
             .apply()
         _state.value = next
@@ -65,6 +69,7 @@ class AppSettings(context: Context) {
         const val NPU = "allow_npu"
         const val CONTEXT = "context_limit"
         const val EFFORT = "effort"
+        const val SPEECH = "speech_model"
         const val ONBOARDED = "onboarded"
     }
 }

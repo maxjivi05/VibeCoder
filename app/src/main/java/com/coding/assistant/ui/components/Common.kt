@@ -136,7 +136,7 @@ fun ConfirmDialog(text: String, confirm: String, onConfirm: () -> Unit, onDismis
         containerColor = CardSurface,
         text = { Text(text, style = MaterialTheme.typography.bodyMedium, color = TextPrimary) },
         confirmButton = {
-            TextButton(onClick = { onDismiss(); onConfirm() }) { Text(confirm, color = color) }
+            TextButton(onClick = { onConfirm(); onDismiss() }) { Text(confirm, color = color) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel), color = TextSecondary) } },
     )
