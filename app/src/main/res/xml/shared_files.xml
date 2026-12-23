@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path name="projects" path="projects/" />
+    <files-path name="research" path="research/" />
+    <external-files-path name="app_external" path="." />
+    <external-path name="storage" path="." />
+    <root-path name="cards" path="storage/" />
+</paths>

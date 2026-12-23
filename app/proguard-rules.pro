@@ -4,8 +4,14 @@
     native <methods>;
 }
 -keepclassmembers class com.coding.assistant.ai.LlamaEngine$TokenSink {
-    public void onToken(java.lang.String);
+    public void onToken(byte[]);
+    public void onReply(byte[], boolean);
+    public void onLimit();
 }
+
+-dontobfuscate
+-keepattributes SourceFile,LineNumberTable
+-keep class org.eclipse.jgit.** { *; }
 
 # Kotlin serialization
 -keepattributes *Annotation*, InnerClasses
@@ -26,6 +32,7 @@
 
 # Shizuku
 -keep class rikka.shizuku.** { *; }
+-keep class com.coding.assistant.permissions.GrantService { *; }
 
 # OkHttp
 -dontwarn okhttp3.internal.platform.**

@@ -1,12 +1,14 @@
 package com.coding.assistant.agent.tools
 
 import com.coding.assistant.agent.ToolResult
+import com.coding.assistant.agent.ToolWorkspace
+import com.coding.assistant.net.Web
 import kotlinx.coroutines.runBlocking
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class WebResearchLiveTest {
-    private val tool = WebResearchTool()
+    private val tool = WebResearchTool(Web(), ToolWorkspace()) { null }
 
     private fun live() = assumeTrue(System.getProperty("liveNet") == "true")
 

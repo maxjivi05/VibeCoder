@@ -31,10 +31,10 @@ class GitInfoTest {
                 	url = https://github.com/maxjivi05/VibeCoder.git
                 	fetch = +refs/heads/*:refs/remotes/origin/*
             """.trimIndent(),
-            head = "ref: refs/heads/main\n",
+            head = "ref: refs/heads/feature/login\n",
         )
         assertEquals("https://github.com/maxjivi05/VibeCoder.git", GitInfo.remoteOf(root))
-        assertEquals("main", GitInfo.branchOf(root))
+        assertEquals("feature/login", GitInfo.branchOf(root))
         assertTrue(GitInfo.isGitRepo(root))
     }
 

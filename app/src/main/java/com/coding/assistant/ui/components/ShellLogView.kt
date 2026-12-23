@@ -1,120 +1,92 @@
 package com.coding.assistant.ui.components
 
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.DeleteSweep
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.coding.assistant.R
 import com.coding.assistant.agent.tools.SimpleShell
-import com.coding.assistant.ui.theme.*
+import com.coding.assistant.ui.theme.Accent
+import com.coding.assistant.ui.theme.CodeStyle
+import com.coding.assistant.ui.theme.Danger
+import com.coding.assistant.ui.theme.TextPrimary
+import com.coding.assistant.ui.theme.TextSecondary
+import com.coding.assistant.ui.theme.TextTertiary
 
 @Composable
 fun ShellLogView(
     entries: List<SimpleShell.ShellLogEntry>,
+    runningCommand: String?,
+    liveOutput: String,
     onClear: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val listState = rememberLazyListState()
-
-    LaunchedEffect(entries.size) {
-        if (entries.isNotEmpty()) listState.scrollToItem(entries.size - 1)
-    }
-
-    Column(modifier = modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "Shell activity",
-                style = MaterialTheme.typography.labelMedium,
-                color = TextSecondary,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                text = "${entries.size}",
-                style = MaterialTheme.typography.labelSmall,
-                color = TextTertiary,
-            )
-            TextButton(onClick = onClear, enabled = entries.isNotEmpty()) {
-                Icon(Icons.Default.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Clear", style = MaterialTheme.typography.labelSmall)
-            }
+    if (entries.isEmpty() && runningCommand == null) {
+        Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text(stringResource(R.string.shell_empty), style = MaterialTheme.typography.bodyMedium, color = TextTertiary)
         }
-        HorizontalDivider(color = GridLine, thickness = 0.5.dp)
-
-        if (entries.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(
-                    text = "No shell commands yet.\nCommands the agent runs will appear here.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextTertiary,
-                )
-            }
-        } else {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 12.dp),
-                contentPadding = PaddingValues(vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(entries, key = { it.seq }) { e ->
-                    ShellEntryRow(e)
-                }
+        return
+    }
+    val state = rememberLazyListState()
+    LaunchedEffect(entries.size, runningCommand) { state.animateScrollToItem(0) }
+    LazyColumn(
+        state = state,
+        reverseLayout = true,
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Top),
+    ) {
+        if (runningCommand != null) {
+            item(key = "running") { ShellEntry(runningCommand, liveOutput, null, Modifier.animateItem()) }
+        }
+        items(entries.asReversed(), key = { it.seq }) { entry ->
+            ShellEntry(entry.command, entry.output, entry.exitCode, Modifier.animateItem())
+        }
+        item(key = "clear") {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = onClear, enabled = entries.isNotEmpty()) { Text(stringResource(R.string.clear)) }
             }
         }
     }
 }
 
 @Composable
-private fun ShellEntryRow(e: SimpleShell.ShellLogEntry) {
-    Surface(
-        color = NeuralSurface,
-        shape = RoundedCornerShape(8.dp),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(modifier = Modifier.padding(10.dp)) {
-            Row(verticalAlignment = Alignment.Top) {
-                Text(
-                    text = "$ ",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MatrixGreen,
-                    fontFamily = FontFamily.Monospace,
-                )
-                Text(
-                    text = e.command,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextPrimary,
-                    fontFamily = FontFamily.Monospace,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    text = if (e.exitCode == 0) "✓" else "exit ${e.exitCode}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (e.exitCode == 0) TextTertiary else PulsingRed,
-                )
-            }
-            if (e.output.isNotBlank()) {
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = e.output.trimEnd(),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TerminalAmber,
-                    fontFamily = FontFamily.Monospace,
-                )
+private fun ShellEntry(command: String, output: String, exitCode: Int?, modifier: Modifier) {
+    AppCard(modifier) {
+        SelectionContainer {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (exitCode == null) PulsingDot(Accent)
+                    Text(
+                        "$ $command", style = CodeStyle, color = TextPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (exitCode != null && exitCode != 0) {
+                        Text(stringResource(R.string.exit_code, exitCode), style = MaterialTheme.typography.labelSmall, color = Danger)
+                    }
+                }
+                if (output.isNotBlank()) {
+                    Text(
+                        output.trimEnd(), style = CodeStyle, color = TextSecondary,
+                    )
+                }
             }
         }
     }

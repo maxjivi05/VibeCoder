@@ -1,0 +1,88 @@
+name: Release
+
+run-name: Release ${{ inputs.version }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version, such as 1.1.0
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+
+env:
+  GRADLE_ARGS: --no-daemon --stacktrace -Dorg.gradle.jvmargs=-Xmx4g
+  SIGNING_CERTIFICATE: 3a543aae20d6cfe90bca1df50371927a94a948161a28517f06b7bf4df8c1db52
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Check the version and signing key
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          KEYSTORE: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+        run: |
+          version="${INPUT_VERSION#v}"
+          if ! [[ "$version" =~ ^(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){2}$ ]]; then
+            echo "::error::Version must look like 1.2.3"
+            exit 1
+          fi
+          previous="$(git tag --list 'v*' --sort=-v:refname | sed -n 1p)"
+          if [ -n "$previous" ] && [ "$(printf '%s\n' "$previous" "v$version" | sort -V | tail -n 1)" = "$previous" ]; then
+            echo "::error::Version must be higher than ${previous#v}"
+            exit 1
+          fi
+          if [ -z "$KEYSTORE" ]; then
+            echo "::error::The signing secrets are missing. See Releases in README.md"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "PREVIOUS=$previous" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/setup
+        with:
+          keystore: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+      - name: Test and lint
+        run: ./gradlew $GRADLE_ARGS -PappVersion="$VERSION" :app:testDebugUnitTest :app:lintDebug
+      - name: Build
+        env:
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: ./gradlew $GRADLE_ARGS -PappVersion="$VERSION" :app:assembleRelease
+      - name: Check the APK
+        run: |
+          apk=app/build/outputs/apk/release/app-release.apk
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          "$tools/apksigner" verify --print-certs "$apk" | tee certificate.txt
+          if ! grep -q "certificate SHA-256 digest: $SIGNING_CERTIFICATE" certificate.txt; then
+            echo "::error::Signed with a different key, so it would not install as an update"
+            exit 1
+          fi
+          "$tools/aapt2" dump badging "$apk" > badging.txt
+          grep -q "versionName='$VERSION'" badging.txt
+          mkdir -p out
+          cp "$apk" "out/VibeCoder-$VERSION.apk"
+          (cd out && sha256sum "VibeCoder-$VERSION.apk" > "VibeCoder-$VERSION.apk.sha256")
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git log --no-merges --pretty='- %s' "${PREVIOUS:+$PREVIOUS..}HEAD" > notes.md
+          gh release create "v$VERSION" out/* --target "$GITHUB_SHA" --title "VibeCoder $VERSION" --notes-file notes.md
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: reports
+          path: app/build/reports
+          retention-days: 7

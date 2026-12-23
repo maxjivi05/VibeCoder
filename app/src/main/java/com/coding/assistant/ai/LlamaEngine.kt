@@ -1,8 +1,15 @@
 package com.coding.assistant.ai
 
+import android.app.ActivityManager
 import android.content.Context
 import android.util.Log
+import com.coding.assistant.R
+import kotlinx.coroutines.DisposableHandle
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.InternalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -10,6 +17,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicLong
 
 class LlamaEngine(
     private val context: Context,
@@ -22,83 +31,120 @@ class LlamaEngine(
         data class Error(val message: String) : EngineState()
     }
 
-    data class GenerationResult(val text: String, val error: String? = null)
+    data class GenerationResult(val text: String, val error: String? = null, val reply: ModelReply? = null, val cutOff: Boolean = false)
 
     private val _state = MutableStateFlow<EngineState>(EngineState.Uninitialized)
     val state: StateFlow<EngineState> = _state.asStateFlow()
 
-    private val streamer = NpuStreamer()
     @Volatile private var handle: Long = 0L
     @Volatile private var activeModelPath: String = config.modelPath
     @Volatile var activeBackend: String = "CPU"
         private set
     @Volatile var multimodalReady: Boolean = false
         private set
-    @Volatile override var hasChatTemplate: Boolean = false
+    @Volatile override var supportsTools: Boolean = false
+        private set
+    @Volatile override var architecture: String = ""
+        private set
+    @Volatile var allowNpu: Boolean = config.allowNpu
+    @Volatile private var npuFailed = false
+
+    @Volatile var npuDeviceCount: Int = 0
+        private set
+    @Volatile private var loadedContext: Int = 0
+    @Volatile var contextLimit: Int = 0
+    @Volatile var lastPlan: MemoryPlan? = null
         private set
 
-    private val engineMutex = Mutex()
+    private val producedTokens = AtomicLong(0)
+    val tokensProduced: Long get() = producedTokens.get()
 
-    data class PerfStats(val prefillTps: Float = 0f, val decodeTps: Float = 0f)
+    @Volatile var projectorFor: (String) -> File? = { null }
+
+    private val engineMutex = Mutex()
+    private val guard = NpuGuard(context)
+    @Volatile private var npuProven = false
+    @Volatile var npuStatus: NpuStatus = NpuStatus.OFF
+        private set
+    @Volatile var npuError: String = ""
+        private set
+
+    fun retryNpu() {
+        npuFailed = false
+        guard.reset()
+    }
+
+    data class PerfStats(val prefillTps: Float = 0f, val decodeTps: Float = 0f, val tokens: Long = 0L)
     private val _perf = MutableStateFlow(PerfStats())
     val perf: StateFlow<PerfStats> = _perf.asStateFlow()
-
-    @Volatile private var ndev = 2
 
     private fun computeNdev(modelBytes: Long): Int {
         val mb = modelBytes / (1024L * 1024L)
         return (((mb + 1899) / 1900).toInt()).coerceIn(1, 4)
     }
 
-    fun getStreamer(): NpuStreamer = streamer
-
-    fun setTools(providers: Any?) {  }
-
     fun isInitialized(): Boolean = handle != 0L && _state.value is EngineState.Ready
-
-    fun isModelPresent(): Boolean = try { File(activeModelPath).exists() } catch (_: Exception) { false }
 
     val currentModelPath: String get() = activeModelPath
 
-    val contextTokens: Int get() = config.maxTokens
+    val contextTokens: Int get() = loadedContext.takeIf { it > 0 } ?: MemoryPlanner.MIN_CONTEXT
 
-    val genTokens: Int get() = MAX_GEN_TOKENS.coerceAtMost(contextTokens / 3).coerceAtLeast(256)
+    val genTokens: Int
+        get() = maxOf(minOf(MAX_GEN_TOKENS, contextTokens / 3), minOf(MAX_LONG_GEN_TOKENS, contextTokens / 4), 256)
 
     val promptBudgetTokens: Int get() = (contextTokens - genTokens - 64).coerceAtLeast(512)
 
     suspend fun switchModel(newModelPath: String): Result<Unit> {
-        release()
+        release(powerDown = false)
+        npuFailed = false
         activeModelPath = newModelPath
-        multimodalReady = false
-        hasChatTemplate = false
         return initialize()
     }
 
     suspend fun initialize(): Result<Unit> = withContext(Dispatchers.IO) {
         engineMutex.withLock {
+            if (handle != 0L) {
+                _state.value = EngineState.Ready
+                return@withLock Result.success(Unit)
+            }
+            if (!CpuFeatures.supported) {
+                val reason = context.getString(R.string.cpu_unsupported)
+                _state.value = EngineState.Error(reason)
+                return@withLock Result.failure(IllegalStateException(reason))
+            }
+            val tryNpu = allowNpu && guard.allowed && !npuFailed
             try {
                 val modelFile = File(activeModelPath)
                 if (!modelFile.exists()) {
+                    freeHandle()
                     _state.value = EngineState.Error("Model not found: $activeModelPath")
                     return@withLock Result.failure(IllegalStateException("Model not found"))
                 }
                 _state.value = EngineState.Loading
 
+                if (tryNpu) guard.enter(NpuGuard.Stage.LOAD)
                 val hexDir = extractHexagonLibs()
                 nativeInit(hexDir.absolutePath, MAX_HTP_SESSIONS)
-                ndev = computeNdev(modelFile.length())
-                Log.i(TAG, "using $ndev HTP session(s) for ${modelFile.name} (${modelFile.length() / (1024 * 1024)} MB)")
+                npuDeviceCount = nativeNpuDeviceCount()
+                val ndev = computeNdev(modelFile.length())
 
-                val flashAttn = true
+                val reclaimed = nativePageOut(IDLE_PAGE_OUT_BYTES)
+                val plan = planMemory(modelFile, tryNpu && npuDeviceCount > 0)
+                lastPlan = plan
+                Log.i(TAG, "memory plan $plan after paging out ${reclaimed / MB} MB")
+                if (plan.fit == MemoryFit.TOO_LARGE) error(TOO_LARGE)
+
                 val h = nativeLoadModel(
-                    activeModelPath,
-                    config.maxTokens,
-                    99,
-                    flashAttn,
+                    activeModelPath.toByteArray(),
+                    plan.contextTokens,
+                    plan.allowNpu,
+                    true,
+                    plan.fit != MemoryFit.COMFORTABLE,
                     config.temperature,
                     config.topP,
                     config.topK,
                     ndev,
+                    plan.npuLayers,
                 )
                 if (h == 0L) {
                     _state.value = EngineState.Error("Failed to load model into llama.cpp")
@@ -106,193 +152,303 @@ class LlamaEngine(
                 }
                 handle = h
                 activeBackend = runCatching { nativeBackend(h) }.getOrDefault("CPU")
-                hasChatTemplate = runCatching {
-                    nativeApplyChatTemplate(h, arrayOf("user"), arrayOf("hi"), true).isNotEmpty()
-                }.getOrDefault(false)
-                Log.i(TAG, "model chat template available: $hasChatTemplate")
-
-                runCatching {
-                    val mmproj = modelFile.parentFile?.listFiles()
-                        ?.firstOrNull { it.name.startsWith("mmproj") && it.name.endsWith(".gguf") }
-                    if (mmproj != null) {
-                        multimodalReady = nativeInitMtmd(h, mmproj.absolutePath, false)
-                        Log.i(TAG, "multimodal projector ${mmproj.name}: ready=$multimodalReady")
-                    } else {
-                        Log.i(TAG, "no mmproj projector found — image/audio disabled")
-                    }
+                npuStatus = when {
+                    activeBackend == "NPU" -> NpuStatus.IN_USE
+                    activeBackend != "CPU" -> NpuStatus.SHARED
+                    !allowNpu -> NpuStatus.OFF
+                    npuFailed -> NpuStatus.FAILED
+                    !tryNpu -> NpuStatus.CRASHED
+                    npuDeviceCount == 0 -> NpuStatus.NOT_FOUND
+                    !plan.allowNpu -> NpuStatus.NO_ROOM
+                    else -> NpuStatus.FAILED
                 }
+                npuError = String(nativeNpuError(), Charsets.UTF_8).trim()
+                architecture = nativeArchitecture(h)
+                supportsTools = nativeSupportsTools(h)
+                loadedContext = nativeContextSize(h)
 
                 _state.value = EngineState.Ready
-                Log.i(TAG, "Loaded ${modelFile.name} on $activeBackend (ndev=$ndev, mm=$multimodalReady, " +
+                Log.i(TAG, "Loaded ${modelFile.name} on $activeBackend (" +
                     "ctx=$contextTokens, gen=$genTokens, promptBudget=$promptBudgetTokens)")
                 Result.success(Unit)
             } catch (e: Throwable) {
+                freeHandle()
                 _state.value = EngineState.Error(e.message ?: "init failed")
                 Result.failure(e as? Exception ?: RuntimeException(e))
+            } finally {
+                if (tryNpu) guard.leave(NpuGuard.Stage.LOAD)
+                npuProven = false
             }
         }
     }
 
-    private inner class TokenSink {
+    private inner class TokenSink(
+        private val onText: (String) -> Unit,
+        private val onPartial: (ModelReply) -> Unit,
+    ) {
+        var reply: ModelReply? = null
+            private set
+        var cutOff = false
+            private set
+
         @Suppress("unused")
-        fun onToken(piece: String) {
-            if (piece.isNotEmpty()) streamer.onText(piece)
+        fun onLimit() {
+            cutOff = true
+        }
+
+        @Suppress("unused")
+        fun onReply(json: ByteArray, partial: Boolean) {
+            val parsed = ModelReply.parse(String(json, Charsets.UTF_8)) ?: return
+            if (partial) onPartial(parsed) else reply = parsed
+        }
+
+        @Suppress("unused")
+        fun onToken(piece: ByteArray) {
+            if (piece.isEmpty()) return
+            producedTokens.incrementAndGet()
+            onText(String(piece, Charsets.UTF_8))
         }
     }
 
-    suspend fun initMultimodal(mmprojPath: String): Boolean = withContext(Dispatchers.IO) {
+    private fun planMemory(modelFile: File, npuAllowed: Boolean): MemoryPlan {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val mem = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
+        return MemoryPlanner.plan(
+            modelBytes = modelFile.length(),
+            metadata = GgufMetadata.read(modelFile),
+            totalRam = mem.totalMem,
+            availableRam = mem.availMem,
+            npuAllowed = npuAllowed,
+            contextLimit = contextLimit,
+        )
+    }
+
+    suspend fun measureMemorySpeed(): Double = withContext(Dispatchers.IO) {
+        if (_state.value is EngineState.Loading || !engineMutex.tryLock()) return@withContext 0.0
+        try {
+            nativeMemorySpeed(MEMORY_TEST_THREADS)
+        } finally {
+            engineMutex.unlock()
+        }
+    }
+
+    suspend fun findNpu(): Boolean? = withContext(Dispatchers.IO) {
+        if (!CpuFeatures.supported || !guard.allowed || !engineMutex.tryLock()) return@withContext null
+        guard.enter(NpuGuard.Stage.LOAD)
+        try {
+            nativeInit(extractHexagonLibs().absolutePath, MAX_HTP_SESSIONS)
+            nativeNpuDeviceCount().also { npuDeviceCount = it } > 0
+        } catch (e: IOException) {
+            Log.w(TAG, "could not look for the NPU", e)
+            null
+        } finally {
+            guard.leave(NpuGuard.Stage.LOAD)
+            engineMutex.unlock()
+        }
+    }
+
+    suspend fun compactIdleMemory(): Long = withContext(Dispatchers.IO) {
+        if (handle == 0L || !engineMutex.tryLock()) return@withContext 0L
+        try {
+            nativePageOut(IDLE_PAGE_OUT_BYTES).also { Log.i(TAG, "paged out ${it / MB} MB while idle") }
+        } finally {
+            engineMutex.unlock()
+        }
+    }
+
+    private fun loadProjector(mmprojPath: String): Boolean {
         val h = handle
-        if (h == 0L) return@withContext false
+        if (h == 0L) return false
+        if (multimodalReady) return true
         if (!File(mmprojPath).exists()) {
             Log.w(TAG, "mmproj not found: $mmprojPath")
-            return@withContext false
+            return false
         }
-        val ok = runCatching { nativeInitMtmd(h, mmprojPath, false) }.getOrDefault(false)
+        val ok = runCatching { nativeInitMtmd(h, mmprojPath) }.getOrDefault(false)
         multimodalReady = ok
         Log.i(TAG, "initMultimodal($mmprojPath) -> $ok")
-        ok
+        return ok
     }
 
     override fun countTokens(text: String): Int {
         val h = handle
         if (h == 0L || text.isEmpty()) return text.length / 4
-        return runCatching { nativeCountTokens(h, text) }.getOrNull()?.takeIf { it > 0 }
+        return runCatching { nativeCountTokens(h, text.toByteArray()) }.getOrNull()?.takeIf { it > 0 }
             ?: (text.length / 4)
+    }
+
+    override fun prepareChat(messages: String, tools: String, think: Boolean): String? {
+        val h = handle
+        if (h == 0L) return null
+        return runCatching { nativePrepareChat(h, messages.toByteArray(), tools.toByteArray(), think).toString(Charsets.UTF_8) }
+            .getOrNull()?.takeIf { it.isNotEmpty() }
     }
 
     override fun applyChatTemplate(roles: List<String>, contents: List<String>): String? {
         val h = handle
-        if (h == 0L || !hasChatTemplate || roles.isEmpty()) return null
+        if (h == 0L || roles.isEmpty()) return null
         return runCatching {
-            nativeApplyChatTemplate(h, roles.toTypedArray(), contents.toTypedArray(), true)
+            nativeApplyChatTemplate(
+                h,
+                roles.map { it.toByteArray() }.toTypedArray(),
+                contents.map { it.toByteArray() }.toTypedArray(),
+                true,
+            ).toString(Charsets.UTF_8)
         }.getOrNull()?.takeIf { it.isNotEmpty() }
+    }
+
+    @OptIn(InternalCoroutinesApi::class)
+    private suspend fun cancelOnCompletion(h: Long): DisposableHandle? {
+        val job = currentCoroutineContext()[Job] ?: return null
+        return job.invokeOnCompletion(onCancelling = true, invokeImmediately = true) { cause ->
+            if (cause != null) nativeCancel(h)
+        }
     }
 
     suspend fun generate(
         prompt: String,
         mediaPaths: List<String> = emptyList(),
         keepHeadTokens: Int = 0,
-    ): GenerationResult = withContext(Dispatchers.Default) {
-        val h = handle
-        if (h == 0L) {
-            streamer.onStreamError("Engine not initialized")
-            return@withContext GenerationResult("", "Engine not initialized")
-        }
+        maxTokens: Int = genTokens,
+        onPartial: (ModelReply) -> Unit = {},
+        onText: (String) -> Unit = {},
+    ): GenerationResult {
+        val before = producedTokens.get()
+        val result = generateOnce(prompt, mediaPaths, keepHeadTokens, maxTokens, onPartial, onText)
+        if (!npuFailed || activeBackend == "CPU") return result
+        release()
+        val reloaded = initialize()
+        if (reloaded.isFailure || producedTokens.get() != before) return result
+        return generateOnce(prompt, mediaPaths, keepHeadTokens, maxTokens.coerceAtMost(genTokens), onPartial, onText)
+    }
+
+    private suspend fun generateOnce(
+        prompt: String,
+        mediaPaths: List<String>,
+        keepHeadTokens: Int,
+        maxTokens: Int,
+        onPartial: (ModelReply) -> Unit,
+        onText: (String) -> Unit,
+    ): GenerationResult = withContext(Dispatchers.IO) {
         engineMutex.withLock {
-            streamer.isGenerating = true
-            streamer.lastError = null
+            val h = handle
+            if (h == 0L) return@withLock GenerationResult("", "the model is not loaded")
+            if (mediaPaths.isNotEmpty() && !multimodalReady) {
+                projectorFor(activeModelPath)?.let { loadProjector(it.absolutePath) }
+            }
+            if (mediaPaths.isNotEmpty() && !multimodalReady) {
+                return@withLock GenerationResult("", MISSING_PROJECTOR)
+            }
+            currentCoroutineContext().ensureActive()
+            val firstNpuRun = !npuProven && activeBackend != "CPU"
+            if (firstNpuRun) guard.enter(NpuGuard.Stage.REPLY)
+            nativeArm(h)
+            val before = producedTokens.get()
+            val cancelHook = cancelOnCompletion(h)
             try {
-                if (mediaPaths.isNotEmpty() && !multimodalReady) {
-                    val msg = "⚠️ I can't actually see the attached image/audio — this model's " +
-                        "multimodal projector (mmproj) isn't loaded, so vision/audio is disabled. " +
-                        "Re-download this model (its mmproj file must sit next to the .gguf) to " +
-                        "enable image and audio analysis. I won't guess at what the file contains."
-                    streamer.onText(msg)
-                    streamer.onStreamComplete()
-                    return@withLock GenerationResult(msg)
-                }
-                val maxGen = genTokens
-                val result = if (mediaPaths.isNotEmpty()) {
-                    val err = arrayOfNulls<String>(1)
-                    val text = nativeGenerateMultimodal(
-                        h, prompt, mediaPaths.toTypedArray(), maxGen, TokenSink(), err,
+                val err = arrayOfNulls<String>(1)
+                val sink = TokenSink(onText, onPartial)
+                val bytes = if (mediaPaths.isNotEmpty()) {
+                    nativeGenerateMultimodal(
+                        h, prompt.toByteArray(), mediaPaths.toTypedArray(), maxTokens, sink, err,
                     )
-                    if (text.isEmpty() && err[0] != null) {
-                        streamer.onStreamError(err[0]!!)
-                        return@withLock GenerationResult("", err[0])
-                    }
-                    text
                 } else {
-                    nativeGenerate(h, prompt, maxGen, keepHeadTokens, TokenSink())
+                    nativeGenerate(h, prompt.toByteArray(), maxTokens, keepHeadTokens, sink)
                 }
-                Log.i(TAG, "generate returned ${result.length} chars; head='${result.take(80)}'")
-                runCatching {
-                    _perf.value = PerfStats(nativePrefillTps(h), nativeDecodeTps(h))
-                }
-                streamer.onStreamComplete()
-                GenerationResult(result)
+                currentCoroutineContext().ensureActive()
+                _perf.value = PerfStats(nativePrefillTps(h), nativeDecodeTps(h), producedTokens.get() - before)
+                GenerationResult(String(bytes, Charsets.UTF_8), err[0], sink.reply, sink.cutOff)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Throwable) {
-                val msg = e.message ?: "generation failed"
-                streamer.onStreamError(msg)
-                GenerationResult("", msg)
+                GenerationResult("", e.message ?: "generation failed")
+            } finally {
+                cancelHook?.dispose()
+                if (firstNpuRun) guard.leave(NpuGuard.Stage.REPLY)
+                if (nativeNpuFailed(h)) npuFailed = true
+                npuProven = true
             }
         }
     }
 
-    fun requestCancel() {
-        val h = handle
-        if (h != 0L) runCatching { nativeCancel(h) }
-    }
+    fun closing() = guard.abandon()
 
-    suspend fun release() {
-        requestCancel()
+    suspend fun release(powerDown: Boolean = true) {
+        val running = handle
+        if (running != 0L) runCatching { nativeCancel(running) }
         engineMutex.withLock {
-            val h = handle
-            handle = 0L
-            multimodalReady = false
-            hasChatTemplate = false
-            if (h != 0L) runCatching { nativeFree(h) }
+            freeHandle(powerDown)
             _state.value = EngineState.Uninitialized
         }
     }
 
+    private fun freeHandle(powerDown: Boolean = true) {
+        val h = handle
+        handle = 0L
+        multimodalReady = false
+        architecture = ""
+        supportsTools = false
+        loadedContext = 0
+        runCatching { nativeFree(h, powerDown) }
+    }
+
     private fun extractHexagonLibs(): File {
         val dir = File(context.filesDir, "hexagon").apply { mkdirs() }
-        val assets = context.assets
-        val names = runCatching { assets.list("hexagon")?.toList() }.getOrNull() ?: emptyList()
-        for (name in names) {
-            val out = File(dir, name)
-            runCatching {
-                val assetSize = assets.openFd("hexagon/$name").use { it.length }
-                if (!out.exists() || out.length() != assetSize) {
-                    assets.open("hexagon/$name").use { input ->
-                        out.outputStream().use { input.copyTo(it) }
-                    }
-                    Log.i(TAG, "extracted hexagon lib $name (${out.length()} bytes)")
-                }
-                out.setReadable(true, false)
-            }.onFailure {
-                runCatching {
-                    if (!out.exists()) {
-                        assets.open("hexagon/$name").use { input ->
-                            out.outputStream().use { o -> input.copyTo(o) }
-                        }
-                    }
-                    out.setReadable(true, false)
-                }
-            }
-        }
+        val stamp = File(dir, "installed")
+        val build = context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime.toString()
+        if (stamp.isFile && stamp.readText() == build) return dir
+        dir.listFiles().orEmpty().filter { it.isFile }.forEach { it.delete() }
+        HexagonArchive.unpack(context.assets.open("hexagon.zip.xz"), dir)
+        stamp.writeText(build)
         return dir
     }
 
     private external fun nativeInit(hexLibDir: String, ndev: Int)
     private external fun nativeLoadModel(
-        path: String, nCtx: Int, nGpuLayers: Int, flashAttn: Boolean,
-        temp: Float, topP: Float, topK: Int, nUseDevices: Int,
+        path: ByteArray, nCtx: Int, allowNpu: Boolean, flashAttn: Boolean, paged: Boolean,
+        temp: Float, topP: Float, topK: Int, nUseDevices: Int, npuLayers: Int,
     ): Long
+    private external fun nativePageOut(budgetBytes: Long): Long
+    private external fun nativeMemorySpeed(threads: Int): Double
+    private external fun nativeNpuError(): ByteArray
+    private external fun nativeNpuDeviceCount(): Int
+    private external fun nativeNpuFailed(handle: Long): Boolean
+    private external fun nativeContextSize(handle: Long): Int
+    private external fun nativeArchitecture(handle: Long): String
     private external fun nativeBackend(handle: Long): String
     private external fun nativeDecodeTps(handle: Long): Float
     private external fun nativePrefillTps(handle: Long): Float
-    private external fun nativeCountTokens(handle: Long, text: String): Int
+    private external fun nativeCountTokens(handle: Long, text: ByteArray): Int
+    private external fun nativeSupportsTools(handle: Long): Boolean
+    private external fun nativePrepareChat(handle: Long, messages: ByteArray, tools: ByteArray, think: Boolean): ByteArray
     private external fun nativeApplyChatTemplate(
-        handle: Long, roles: Array<String>, contents: Array<String>, addAssistant: Boolean,
-    ): String
+        handle: Long, roles: Array<ByteArray>, contents: Array<ByteArray>, addAssistant: Boolean,
+    ): ByteArray
     private external fun nativeGenerate(
-        handle: Long, prompt: String, maxTokens: Int, nKeepHead: Int, cb: Any,
-    ): String
-    private external fun nativeInitMtmd(handle: Long, mmprojPath: String, useGpu: Boolean): Boolean
-    private external fun nativeMultimodalReady(handle: Long): Boolean
+        handle: Long, prompt: ByteArray, maxTokens: Int, nKeepHead: Int, cb: Any,
+    ): ByteArray
+    private external fun nativeInitMtmd(handle: Long, mmprojPath: String): Boolean
     private external fun nativeGenerateMultimodal(
-        handle: Long, prompt: String, mediaPaths: Array<String>, maxTokens: Int, cb: Any,
+        handle: Long, prompt: ByteArray, mediaPaths: Array<String>, maxTokens: Int, cb: Any,
         err: Array<String?>,
-    ): String
+    ): ByteArray
+    private external fun nativeArm(handle: Long)
     private external fun nativeCancel(handle: Long)
-    private external fun nativeFree(handle: Long)
+    private external fun nativeFree(handle: Long, powerDown: Boolean)
 
     companion object {
         private const val TAG = "LlamaEngine"
         private const val MAX_GEN_TOKENS = 4096
+        private const val MAX_LONG_GEN_TOKENS = 8192
         private const val MAX_HTP_SESSIONS = 4
+        private const val MB = 1024L * 1024L
+        private const val IDLE_PAGE_OUT_BYTES = 2048L * MB
+        private const val TOO_LARGE =
+            "not enough free memory for this model; close other apps or choose a smaller one"
+        private const val MISSING_PROJECTOR =
+            "this model's vision/audio projector is not loaded, so attachments cannot be analysed"
+        private const val MEMORY_TEST_THREADS = 4
+
         init { System.loadLibrary("llama_jni") }
     }
 }

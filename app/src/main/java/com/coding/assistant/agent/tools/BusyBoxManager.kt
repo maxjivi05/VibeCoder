@@ -4,8 +4,10 @@ import android.content.Context
 import android.system.Os
 import java.io.File
 
-class BusyBoxManager(context: Context) {
+class BusyBoxManager(context: Context) : SimpleShell.PackageBackend {
     val termux = TermuxRepository(context)
+
+    private val appletDir: File get() = File(termux.prefix, "libexec/vibecoder-applets")
 
     val busyboxBinary: File get() = File(termux.binDir, "busybox")
 
@@ -68,43 +70,12 @@ class BusyBoxManager(context: Context) {
         "tcc" to listOf("tcc", "ndk-sysroot"),
     )
 
-    private fun canonical(name: String): String = aliases[name] ?: name
-
-    private val busyboxApplets: Set<String> = setOf(
-        "[", "[[", "acpid", "adjtimex", "ar", "arch", "arp", "arping", "ash", "awk",
-        "basename", "bc", "blkdiscard", "blkid", "blockdev", "brctl", "bunzip2", "bzcat",
-        "bzip2", "cal", "cat", "chattr", "chgrp", "chmod", "chown", "chroot", "chrt",
-        "chvt", "cksum", "clear", "cmp", "comm", "cp", "cpio", "crc32", "crond", "crontab",
-        "cut", "date", "dc", "dd", "deallocvt", "depmod", "devmem", "df", "diff", "dirname",
-        "dmesg", "dnsdomainname", "dos2unix", "dpkg", "du", "dumpkmap", "dumpleases",
-        "echo", "ed", "egrep", "eject", "env", "expand", "expr", "factor", "fallocate",
-        "false", "fatattr", "fbset", "fbsplash", "fdflush", "fdformat", "fdisk", "fgconsole",
-        "fgrep", "find", "findfs", "flock", "fold", "free", "freeramdisk", "fsck",
-        "fsfreeze", "fstrim", "fsync", "ftpget", "ftpput", "fuser", "getopt", "grep",
-        "groups", "gunzip", "gzip", "halt", "hd", "hdparm", "head", "hexdump", "hostname",
-        "httpd", "hush", "hwclock", "id", "ifconfig", "ifdown", "ifplugd", "ifup", "inetd",
-        "init", "insmod", "install", "ionice", "iostat", "ip", "kill", "killall", "klogd",
-        "last", "less", "link", "ln", "logger", "login", "logname", "losetup", "ls", "lsattr",
-        "lsmod", "lsof", "lspci", "lsusb", "lzcat", "lzma", "lzop", "makedevs", "md5sum",
-        "mdev", "mesg", "microcom", "mkdir", "mkdosfs", "mke2fs", "mkfifo", "mknod",
-        "mkpasswd", "mkswap", "mktemp", "modinfo", "modprobe", "more", "mount", "mountpoint",
-        "mpstat", "mv", "nameif", "nc", "netstat", "nice", "nl", "nmeter", "nohup",
-        "nologin", "nproc", "nsenter", "nslookup", "od", "openvt", "partprobe",
-        "passwd", "paste", "patch", "pgrep", "pidof", "ping", "pkill", "pmap",
-        "printenv", "printf", "ps", "pstree", "pwd", "rdate", "readlink", "realpath",
-        "reboot", "renice", "reset", "rev", "rm", "rmdir", "rmmod", "route", "rpm",
-        "run-parts", "sed", "seq", "setsid", "sh", "sha1sum", "sha256sum", "sha512sum",
-        "shred", "shuf", "sleep", "sort", "split", "ssl_client", "stat", "strings", "stty",
-        "su", "sum", "swapoff", "swapon", "sync", "sysctl", "syslogd", "tac", "tail",
-        "tar", "taskset", "tee", "telnet", "test", "tftp", "time", "timeout", "top",
-        "touch", "tr", "traceroute", "tree", "true", "truncate", "tty", "tune2fs",
-        "umount", "uname", "uncompress", "unexpand", "uniq", "unix2dos", "unlink", "unlzma",
-        "unlzop", "unshare", "unxz", "unzip", "uptime", "users", "usleep", "uudecode",
-        "uuencode", "vconfig", "vi", "watch", "wc", "wget", "which", "who", "whoami",
-        "xargs", "xxd", "xz", "xzcat", "yes", "zcat",
+    private val unsafeApplets = setOf(
+        "su", "login", "init", "halt", "reboot", "mount", "umount", "insmod", "modprobe", "rmmod",
+        "dpkg", "rpm", "passwd", "swapon", "swapoff", "chroot", "ping",
     )
 
-    fun getAvailablePackages(): List<String> = highlighted.keys.sorted()
+    private fun canonical(name: String): String = aliases[name] ?: name
 
     fun getInstalledPackages(): List<String> = termux.getInstalledPackages()
 
@@ -116,15 +87,16 @@ class BusyBoxManager(context: Context) {
         (highlighted.keys.filter { it.contains(query, ignoreCase = true) } + termux.search(query))
             .distinct().sorted()
 
-    suspend fun installPackage(name: String): String {
+    suspend fun installPackage(name: String): TermuxRepository.InstallResult {
         val meta = metaPackages[name.lowercase()]
-        val result = if (meta != null) {
-            buildString { for (p in meta) { appendLine(termux.install(p)) } }.trim()
-        } else {
-            termux.install(canonical(name))
-        }
+        if (!isInstalled && canonical(name) != "busybox") termux.install("busybox")
+        val results = (meta ?: listOf(canonical(name))).map { termux.install(it) }
         ensureCompilerSymlinks()
-        return result
+        ensureApplets()
+        return TermuxRepository.InstallResult(
+            ok = results.all { it.ok },
+            message = results.joinToString("\n") { it.message },
+        )
     }
 
     private fun ensureCompilerSymlinks() {
@@ -144,28 +116,72 @@ class BusyBoxManager(context: Context) {
 
     fun removePackage(name: String): String = termux.remove(canonical(name))
 
-    suspend fun ensureInstalled(): String =
-        if (isInstalled) "busybox already installed" else termux.install("busybox")
+    private fun ensureApplets() {
+        if (!isInstalled) return
+        val applets = runCatching {
+            val process = ProcessBuilder(busyboxBinary.absolutePath, "--list")
+                .also { it.environment().putAll(termux.getExecEnv()) }
+                .start()
+            process.inputStream.bufferedReader().readLines().also { process.waitFor() }
+        }.getOrDefault(emptyList())
+        if (applets.isEmpty()) return
+        appletDir.mkdirs()
+        for (applet in applets.map { it.trim() }.filter { it.isNotEmpty() && '/' !in it } - unsafeApplets) {
+            val link = File(appletDir, applet)
+            if (!link.exists()) runCatching { Os.symlink(busyboxBinary.absolutePath, link.absolutePath) }
+        }
+    }
 
-    fun isBusyboxApplet(command: String): Boolean = isInstalled && command in busyboxApplets
+    override fun environment(): Map<String, String> = termux.getExecEnv()
 
-    fun isKnownApplet(command: String): Boolean = command in busyboxApplets
+    override fun binPaths(): List<String> =
+        termux.getBinPaths() + listOf(appletDir).filter { it.isDirectory }.map { it.absolutePath }
 
-    fun getBinPaths(): List<String> = termux.getBinPaths()
+    override fun prelude(): String {
+        if (!isTccInstalled) return PACKAGE_HINT
+        val flags = tccFlags().joinToString(" ") { ShellSyntax.quote(it) }
+        return "$PACKAGE_HINT\ntcc() { command tcc $flags \"\$@\"; }"
+    }
 
-    fun ownsManagedPath(path: String): Boolean = termux.ownsPath(path)
+    override suspend fun run(words: List<String>): SimpleShell.ShellResult {
+        val args = words.drop(1).filterNot { it.startsWith("-") }
+        val names = args.drop(1)
+        fun result(ok: Boolean, text: String) = SimpleShell.ShellResult(if (ok) 0 else 1, text.trimEnd() + "\n")
+        return when (args.firstOrNull()?.lowercase()) {
+            "install", "add", "i" -> {
+                if (names.isEmpty()) return result(false, "Usage: pkg install <package>...")
+                val results = names.map { installPackage(it) }
+                result(results.all { it.ok }, results.joinToString("\n") { it.message })
+            }
+            "remove", "uninstall", "purge" -> {
+                if (names.isEmpty()) return result(false, "Usage: pkg remove <package>...")
+                result(true, names.joinToString("\n") { removePackage(it) })
+            }
+            "list", "list-installed" ->
+                result(true, getInstalledPackages().joinToString("\n").ifEmpty { "No packages installed" })
+            "search", "find" -> {
+                val query = names.firstOrNull() ?: return result(false, "Usage: pkg search <query>")
+                val found = searchPackages(query).take(60)
+                result(found.isNotEmpty(), found.joinToString("\n") { name ->
+                    describePackage(name)?.let { "$name - $it" } ?: name
+                }.ifEmpty { "No packages match '$query'" })
+            }
+            "info", "show" -> {
+                val name = names.firstOrNull() ?: return result(false, "Usage: pkg info <package>")
+                val state = if (isPackageInstalled(name)) "installed" else "not installed"
+                result(true, "$name ($state)\n${describePackage(name).orEmpty()}")
+            }
+            "upgrade", "full-upgrade", "dist-upgrade" -> termux.upgrade().let { result(it.ok, it.message) }
+            "update" -> termux.refreshIndex().let { ok ->
+                result(ok, if (ok) "Package index updated" else "Could not fetch the package index")
+            }
+            else -> result(false, "Usage: pkg install|remove|list|search|info|update|upgrade [package]")
+        }
+    }
 
-    fun getExecEnv(): Map<String, String> = termux.getExecEnv()
+    private val isTccInstalled: Boolean get() = File(termux.binDir, "tcc").exists()
 
-    suspend fun ensureRuntime(): String = termux.ensureRuntime()
-
-    fun getLdPreload(): String? = termux.getLdPreload()
-
-    fun getLauncher(): String? = termux.getLauncher()
-
-    val isTccInstalled: Boolean get() = File(termux.binDir, "tcc").exists()
-
-    fun tccFlags(): List<String> {
+    private fun tccFlags(): List<String> {
         val p = termux.prefix.absolutePath
         return listOf(
             "-B", "$p/lib/tcc", "-L", "$p/lib/tcc",
@@ -173,5 +189,10 @@ class BusyBoxManager(context: Context) {
             "-I", "$p/include/aarch64-linux-android",
             "-I", "$p/lib/tcc/include",
         )
+    }
+
+    private companion object {
+        const val PACKAGE_HINT =
+            "pkg() { echo 'Run pkg on its own line, outside if, loops and pipes' >&2; return 1; }\napt() { pkg; }"
     }
 }

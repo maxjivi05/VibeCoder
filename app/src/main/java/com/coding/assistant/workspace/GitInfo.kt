@@ -15,7 +15,7 @@ internal object GitInfo {
         val head = File(File(rootPath, ".git"), "HEAD")
         if (!head.exists()) "" else {
             val text = head.readText().trim()
-            if (text.startsWith("ref:")) text.substringAfterLast('/')
+            if (text.startsWith("ref:")) text.removePrefix("ref:").trim().removePrefix("refs/heads/")
             else "(detached ${text.take(8)})"
         }
     } catch (_: Exception) { "" }

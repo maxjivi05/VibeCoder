@@ -2,32 +2,18 @@ package com.coding.assistant.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-val NeuralBackground = Color(0xFF0A0A0F)
-val NeuralSurface = Color(0xFF12121A)
-val NeuralSurfaceVariant = Color(0xFF1A1A26)
+val AppBackground = Color(0xFF0A0B0D)
+val CardSurface = Color(0xFF121417)
+val RaisedSurface = Color(0xFF1A1D22)
+val Line = Color(0xFF262A31)
+val LineStrong = Color(0xFF343A43)
 
-val MatrixGreen = Color(0xFF00FF41)
-val MatrixGreenDim = Color(0xFF00CC34)
-val TerminalAmber = Color(0xFFFFB000)
-val TerminalAmberDim = Color(0xFFCC8C00)
-val PulsingRed = Color(0xFFFF3355)
-val PulsingRedDim = Color(0xFFCC0033)
+val TextPrimary = Color(0xFFF2F4F7)
+val TextSecondary = Color(0xFF9AA3AF)
+val TextTertiary = Color(0xFF7B8491)
 
-val ElectricBlue = Color(0xFF4488FF)
-val ElectricBlueDim = Color(0xFF2266DD)
-val CyberPurple = Color(0xFFAA55FF)
-val NeonCyan = Color(0xFF00EEFF)
-
-val TextPrimary = Color(0xFFE8E8F0)
-val TextSecondary = Color(0xFF9898A8)
-val TextTertiary = Color(0xFF686878)
-
-val GridLine = Color(0xFF1A1A2E)
-val CardBorder = Color(0xFF2A2A3E)
-
-val ContextGreen = Color(0xFF00CC44)
-val ContextAmber = Color(0xFFFFAA00)
-val ContextRed = Color(0xFFFF3355)
-
-val VoiceWaveformStart = Color(0xFF00FF41)
-val VoiceWaveformEnd = Color(0xFF4488FF)
+val Accent = Color(0xFF1A9FFF)
+val OnAccent = Color(0xFF03111F)
+val Good = Color(0xFF4CD37F)
+val Warning = Color(0xFFFFB547)
+val Danger = Color(0xFFFF8A80)

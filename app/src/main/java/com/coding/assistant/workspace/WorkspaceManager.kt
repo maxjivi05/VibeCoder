@@ -1,10 +1,16 @@
 package com.coding.assistant.workspace
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
+import com.coding.assistant.SafeDelete
+import com.coding.assistant.agent.tools.SimpleShell
+import com.coding.assistant.ai.SystemPrompt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -22,12 +28,13 @@ data class SavedWorkspace(
 
 class WorkspaceManager(
     private val context: Context,
-    private val shell: com.coding.assistant.agent.tools.SimpleShell,
+    private val shell: SimpleShell,
+    private val git: GitService,
 ) {
     data class WorkspaceState(
         val activeProject: WorkspaceProject? = null,
-        val previousProjects: List<WorkspaceProject> = emptyList(),
         val isIndexing: Boolean = false,
+        val progress: String = "",
         val lastError: String? = null,
     )
 
@@ -35,7 +42,6 @@ class WorkspaceManager(
     val state: StateFlow<WorkspaceState> = _state
 
     private val fileIndexer = FileIndexer(context)
-    private val gitAutomation = GitAutomation(shell)
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = false }
 
     private val workspacesFile: File get() = File(context.filesDir, "saved_workspaces.json")
@@ -45,9 +51,9 @@ class WorkspaceManager(
         val saved = try {
             if (baseDirFile.exists()) baseDirFile.readText().trim() else ""
         } catch (_: Exception) { "" }
-        val dir = if (saved.isNotBlank()) File(saved) else File(context.filesDir, "projects")
-        dir.mkdirs()
-        return dir
+        val chosen = saved.takeIf { it.isNotBlank() }?.let(::File)
+        if (chosen != null && (chosen.isDirectory || chosen.mkdirs())) return chosen
+        return File(context.filesDir, "projects").also { it.mkdirs() }
     }
 
     fun setBaseDir(path: String): Result<File> {
@@ -103,6 +109,9 @@ class WorkspaceManager(
         }
     }
 
+    private fun isSameFolder(path: String, folder: File): Boolean =
+        path.startsWith("/") && runCatching { File(path).canonicalFile == folder }.getOrDefault(false)
+
     suspend fun deleteRepo(dir: File): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             val base = getBaseDir()
@@ -112,12 +121,10 @@ class WorkspaceManager(
                     Exception("Refusing to delete outside the working directory: ${target.absolutePath}")
                 )
             }
-            if (target.exists() && !target.deleteRecursively()) {
-                return@withContext Result.failure(Exception("Could not fully delete ${target.name}"))
-            }
-            removeSavedWorkspace(target.absolutePath)
-            if (_state.value.activeProject?.rootPath == target.absolutePath) {
-                _state.value = WorkspaceState()
+            if (dir.exists()) SafeDelete.tree(dir, base)
+            getSavedWorkspaces().map { it.rootPath }.filter { isSameFolder(it, target) }.forEach(::removeSavedWorkspace)
+            if (_state.value.activeProject?.rootPath?.let { isSameFolder(it, target) } == true) {
+                clearWorkspace()
             }
             Result.success(Unit)
         } catch (e: Exception) {
@@ -125,213 +132,181 @@ class WorkspaceManager(
         }
     }
 
-    suspend fun addDirectory(rootDir: File): Result<WorkspaceProject> {
-        _state.value = _state.value.copy(isIndexing = true, lastError = null)
-
+    private suspend fun open(index: suspend () -> WorkspaceProject): Result<WorkspaceProject> {
+        _state.update { it.copy(isIndexing = true, lastError = null) }
         return try {
-            val result = fileIndexer.indexDirectory(rootDir)
-            val previous = _state.value.activeProject
-
-            shell.setWorkingDir(rootDir)
-            _state.value = WorkspaceState(
-                activeProject = result.project,
-                previousProjects = listOfNotNull(previous),
-                isIndexing = false,
+            val project = index()
+            val dir = File(project.rootPath).takeIf { project.rootUri == null }
+            shell.setWorkingDir(dir ?: getBaseDir())
+            saveWorkspace(
+                SavedWorkspace(
+                    name = project.rootPath.substringAfterLast('/'),
+                    rootPath = project.rootPath,
+                    rootUri = project.rootUri?.toString().orEmpty(),
+                    gitRemote = dir?.let { GitInfo.remoteOf(it.path) }.orEmpty(),
+                ),
             )
-
-            saveWorkspace(SavedWorkspace(
-                name = rootDir.name,
-                rootPath = result.project.rootPath,
-                gitRemote = getGitRemoteForWorkspace(result.project.rootPath),
-            ))
-
-            Result.success(result.project)
+            _state.value = WorkspaceState(activeProject = project)
+            Result.success(project)
+        } catch (e: CancellationException) {
+            _state.update { it.copy(isIndexing = false, progress = "") }
+            throw e
         } catch (e: Exception) {
-            _state.value = _state.value.copy(
-                isIndexing = false,
-                lastError = e.message,
-            )
+            _state.update { it.copy(isIndexing = false, progress = "", lastError = e.message) }
             Result.failure(e)
         }
     }
 
-    suspend fun addDocumentTree(uri: Uri): Result<WorkspaceProject> {
-        _state.value = _state.value.copy(isIndexing = true, lastError = null)
+    suspend fun openRepo(dir: File): Result<WorkspaceProject> = open { fileIndexer.indexDirectory(dir) }
 
-        return try {
-            val result = fileIndexer.indexDocumentTree(uri)
-            val previous = _state.value.activeProject
-
-            _state.value = WorkspaceState(
-                activeProject = result.project,
-                previousProjects = listOfNotNull(previous),
-                isIndexing = false,
-            )
-
-            saveWorkspace(SavedWorkspace(
-                name = result.project.rootPath.substringAfterLast("/"),
-                rootPath = result.project.rootPath,
-                rootUri = uri.toString(),
-            ))
-
-            Result.success(result.project)
-        } catch (e: Exception) {
-            _state.value = _state.value.copy(
-                isIndexing = false,
-                lastError = e.message,
-            )
-            Result.failure(e)
+    suspend fun createProject(name: String): Result<WorkspaceProject> {
+        val clean = name.trim().replace(Regex("[^\\w.-]+"), "-").trim('-', '.')
+        if (clean.isEmpty()) return Result.failure(IllegalArgumentException("Invalid name"))
+        val dir = File(getBaseDir(), clean)
+        if (dir.exists()) return Result.failure(IllegalArgumentException("$clean already exists"))
+        return open {
+            if (!dir.mkdirs()) throw java.io.IOException("Cannot create ${dir.path}")
+            git.init(dir)
+            fileIndexer.indexDirectory(dir)
         }
     }
 
-    suspend fun restoreLastWorkspace(): Result<WorkspaceProject>? {
-        if (_state.value.activeProject != null) return null
-        val candidate = (getSavedWorkspaces() + listRepos())
-            .distinctBy { it.rootPath }
-            .sortedByDescending { it.lastOpenedMs }
-            .firstOrNull { File(it.rootPath).isDirectory }
-            ?: return null
-        return openRepo(File(candidate.rootPath))
+    suspend fun openDocumentTree(uri: Uri): Result<WorkspaceProject> {
+        val dir = StoragePaths.fromTreeUri(uri)?.let(::File)
+        if (dir != null && dir.canRead() && dir.list() != null) return openRepo(dir)
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(
+                uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+        }
+        return open { fileIndexer.indexDocumentTree(uri) }
     }
 
-    fun getGitBranchForWorkspace(rootPath: String): String = GitInfo.branchOf(rootPath)
+    suspend fun reopen(workspace: SavedWorkspace): Result<WorkspaceProject> =
+        if (workspace.rootUri.isNotBlank()) openDocumentTree(Uri.parse(workspace.rootUri))
+        else openRepo(File(workspace.rootPath))
 
-    fun getRepoSlug(remote: String): String = GitInfo.slugOf(remote)
+    fun activeKey(): String = _state.value.activeProject?.let { it.rootUri?.toString() ?: it.rootPath }.orEmpty()
 
-    fun getProjectStructuralMap(): String {
-        val project = _state.value.activeProject ?: return "No active workspace."
+    fun activeName(): String = _state.value.activeProject?.rootPath?.trimEnd('/')?.substringAfterLast('/').orEmpty()
+
+    suspend fun openKey(key: String): Boolean = when {
+        key.isBlank() -> true.also { clearWorkspace() }
+        key.startsWith("content://") -> openDocumentTree(Uri.parse(key)).isSuccess
+        File(key).isDirectory -> openRepo(File(key)).isSuccess
+        else -> false
+    }.also { opened -> if (!opened) clearWorkspace() }
+
+    suspend fun refresh() {
+        val project = _state.value.activeProject ?: return
+        val fresh = runCatching {
+            if (project.rootUri != null) fileIndexer.indexDocumentTree(project.rootUri)
+            else fileIndexer.indexDirectory(File(project.rootPath))
+        }.getOrNull() ?: return
+        _state.update { if (it.activeProject?.rootPath == project.rootPath) it.copy(activeProject = fresh) else it }
+    }
+
+    suspend fun restoreLastWorkspace() {
+        if (_state.value.activeProject != null) return
+        val candidate = getSavedWorkspaces().firstOrNull { it.rootUri.isNotBlank() || File(it.rootPath).isDirectory }
+            ?: listRepos().maxByOrNull { it.lastOpenedMs }
+            ?: return
+        reopen(candidate)
+    }
+
+    fun describeProject(maxChars: Int): String {
+        val project = _state.value.activeProject ?: return SystemPrompt.NO_WORKSPACE
         val root = project.rootPath
-        val remote = getGitRemoteForWorkspace(root)
-        val slug = getRepoSlug(remote)
-        val branch = getGitBranchForWorkspace(root)
-
+        val remote = GitInfo.remoteOf(root)
+        val branch = GitInfo.branchOf(root)
+        val room = maxChars.coerceAtLeast(MIN_CONTEXT_CHARS)
         return buildString {
             appendLine("Project name: ${root.trimEnd('/').substringAfterLast('/')}")
-            appendLine("Absolute path: $root")
-            if (remote.isNotBlank()) {
-                appendLine("Git remote (origin): $remote")
-                if (slug.isNotBlank()) appendLine("GitHub repository: $slug")
-                if (branch.isNotBlank()) appendLine("Current branch: $branch")
-                appendLine("=> This IS the repository currently linked to this session.")
-            } else if (File(root, ".git").exists()) {
-                appendLine("Git: local repository with no 'origin' remote configured.")
-                if (branch.isNotBlank()) appendLine("Current branch: $branch")
-            } else {
-                appendLine("Git: this folder is not a git repository.")
-            }
-            appendLine("Indexed files: ${project.fileCount}")
-            if (project.languageBreakdown.isNotEmpty()) {
-                val langs = project.languageBreakdown.entries
-                    .sortedByDescending { it.value }.take(6)
-                    .joinToString(", ") { "${it.key} (${it.value})" }
-                appendLine("Languages: $langs")
-            }
-            appendLine()
-
-            val relative = project.files
-                .filterNot { it.isDirectory }
-                .map { it.path.removePrefix(root).trimStart('/') }
-                .filter { it.isNotBlank() }
-
-            val markers = setOf(
-                "readme.md", "readme", "package.json", "build.gradle", "build.gradle.kts",
-                "settings.gradle.kts", "cargo.toml", "go.mod", "pyproject.toml",
-                "requirements.txt", "dockerfile", "makefile", "cmakelists.txt",
-                "androidmanifest.xml", "pom.xml", "composer.json", "gemfile",
-            )
-            val key = relative.filter { it.substringAfterLast('/').lowercase() in markers }
-            if (key.isNotEmpty()) {
-                appendLine("Key files: ${key.take(12).joinToString(", ")}")
-                appendLine()
-            }
-
-            appendLine("File tree (${minOf(relative.size, MAX_TREE_FILES)} of ${relative.size} shown):")
-            relative.take(MAX_TREE_FILES)
-                .groupBy { it.substringBeforeLast('/', "") }
-                .toSortedMap()
-                .forEach { (dir, filesInDir) ->
-                    appendLine("  ${if (dir.isEmpty()) "." else dir}/")
-                    filesInDir.take(MAX_TREE_FILES_PER_DIR).forEach {
-                        appendLine("    ${it.substringAfterLast('/')}")
-                    }
-                    if (filesInDir.size > MAX_TREE_FILES_PER_DIR) {
-                        appendLine("    … ${filesInDir.size - MAX_TREE_FILES_PER_DIR} more")
-                    }
+            if (project.rootUri == null) appendLine("Absolute path: $root")
+            else appendLine("Opened through the system file picker: use relative paths; shell and git cannot reach it.")
+            when {
+                remote.isNotBlank() -> {
+                    appendLine("Git remote (origin): $remote")
+                    GitInfo.slugOf(remote).takeIf { it.isNotBlank() }?.let { appendLine("GitHub repository: $it") }
                 }
+                GitInfo.isGitRepo(root) -> appendLine("Git: local repository without an 'origin' remote")
+                project.rootUri == null -> appendLine("Git: this folder is not a git repository")
+            }
+            if (branch.isNotBlank()) appendLine("Current branch: $branch")
+            val languages = project.languageBreakdown.entries.sortedByDescending { it.value }.take(5)
+            if (languages.isNotEmpty()) {
+                appendLine("Languages: " + languages.joinToString { "${FileIndexer.languageName(it.key)} (${it.value})" })
+            }
+            append(instructionFiles(root, room / 2))
+            append(fileTree(project, room - length))
         }
     }
 
-    private companion object {
-        const val MAX_TREE_FILES = 200
-        const val MAX_TREE_FILES_PER_DIR = 25
+    private fun fileTree(project: WorkspaceProject, room: Int): String {
+        val relative = project.files.filterNot { it.isDirectory }
+            .map { it.path.removePrefix(project.rootPath).trimStart('/') }
+        val out = StringBuilder()
+        val key = relative.filter { it.substringAfterLast('/').lowercase() in KEY_FILES }.sortedBy { it.count { c -> c == '/' } }
+        if (key.isNotEmpty()) out.appendLine("Key files: ${key.take(10).joinToString(", ")}")
+        out.appendLine("Files (${relative.size}):")
+        val folders = relative.groupBy { it.substringBeforeLast('/', "") }.toSortedMap(compareBy({ it.count { c -> c == '/' } }, { it }))
+        for ((folder, files) in folders) {
+            val names = files.take(MAX_TREE_FILES_PER_DIR).joinToString(", ") { it.substringAfterLast('/') }
+            val more = if (files.size > MAX_TREE_FILES_PER_DIR) ", +${files.size - MAX_TREE_FILES_PER_DIR}" else ""
+            val line = "  ${folder.ifEmpty { "." }}/: $names$more"
+            if (out.length + line.length > room) {
+                out.appendLine("  ... more folders not listed; use search_workspace")
+                break
+            }
+            out.appendLine(line)
+        }
+        return out.toString()
     }
 
-    fun getGitAutomation(): GitAutomation = gitAutomation
+    private fun instructionFiles(root: String, maxChars: Int): String {
+        val file = INSTRUCTION_FILES.map { File(root, it) }.firstOrNull { it.isFile } ?: return ""
+        val text = runCatching { file.bufferedReader().use { r -> CharArray(maxChars).let { String(it, 0, maxOf(0, r.read(it))) } } }
+            .getOrDefault("")
+        return if (text.isBlank()) "" else "Project instructions from ${file.name}:\n${text.trim()}\n"
+    }
 
     fun getGitRemoteForWorkspace(rootPath: String): String = GitInfo.remoteOf(rootPath)
 
-    suspend fun cloneGitHubRepo(repoUrl: String): Result<WorkspaceProject> = withContext(Dispatchers.IO) {
-        _state.value = _state.value.copy(isIndexing = true, lastError = null)
-
-        try {
-            val repoName = repoUrl.trimEnd('/').substringAfterLast("/").removeSuffix(".git")
-                .ifBlank { "repo" }
-            val base = getBaseDir()
-            val cloneDir = File(base, repoName)
-
-            if (File(cloneDir, ".git").exists()) {
-                return@withContext openRepo(cloneDir)
-            }
-
-            val app = context as? com.coding.assistant.MainApplication
-            val token = app?.gitCredentialManager?.getGitHubToken()
-
-            val cloneResult = RepoCloner.clone(repoUrl, cloneDir, token)
-
-            if (cloneResult.isFailure) {
-                val raw = cloneResult.exceptionOrNull()?.message ?: "unknown error"
-                val safe = raw.replace(token ?: " nomatch", "***")
-                val err = "Clone failed: $safe"
-                _state.value = _state.value.copy(isIndexing = false, lastError = err)
-                return@withContext Result.failure(Exception(err))
-            }
-
-            saveWorkspace(SavedWorkspace(
-                name = repoName,
-                rootPath = cloneDir.absolutePath,
-                gitRemote = repoUrl,
-            ))
-            openRepo(cloneDir)
-        } catch (e: Exception) {
-            _state.value = _state.value.copy(isIndexing = false, lastError = e.message)
-            Result.failure(e)
+    suspend fun cloneRepository(input: String): Result<WorkspaceProject> = withContext(Dispatchers.IO) {
+        val url = GitHubAuth.normalizeRepoUrl(input)
+            ?: return@withContext Result.failure(IllegalArgumentException("Not a repository address: ${input.trim()}"))
+        val base = getBaseDir()
+        val target = File(base, GitHubAuth.repoName(url))
+        if (File(target, ".git").exists() && GitInfo.slugOf(GitInfo.remoteOf(target.path)) == GitInfo.slugOf(url)) {
+            return@withContext openRepo(target)
         }
-    }
-
-    suspend fun openRepo(dir: File): Result<WorkspaceProject> = withContext(Dispatchers.IO) {
-        _state.value = _state.value.copy(isIndexing = true, lastError = null)
+        _state.update { it.copy(isIndexing = true, lastError = null, progress = "") }
         try {
-            val result = fileIndexer.indexDirectory(dir)
-            val previous = _state.value.activeProject
-            shell.setWorkingDir(dir)
-            _state.value = WorkspaceState(
-                activeProject = result.project,
-                previousProjects = listOfNotNull(previous),
-                isIndexing = false,
-            )
-            saveWorkspace(SavedWorkspace(
-                name = dir.name,
-                rootPath = dir.absolutePath,
-                gitRemote = getGitRemoteForWorkspace(dir.absolutePath),
-            ))
-            Result.success(result.project)
+            git.clone(url, target) { step -> _state.update { it.copy(progress = step) } }.getOrThrow()
+            openRepo(target)
+        } catch (e: CancellationException) {
+            _state.update { it.copy(isIndexing = false, progress = "") }
+            throw e
         } catch (e: Exception) {
-            _state.value = _state.value.copy(isIndexing = false, lastError = e.message)
+            _state.update { it.copy(isIndexing = false, progress = "", lastError = e.message) }
             Result.failure(e)
         }
     }
 
     fun clearWorkspace() {
+        shell.setWorkingDir(getBaseDir())
         _state.value = WorkspaceState()
+    }
+
+    private companion object {
+        const val MAX_TREE_FILES_PER_DIR = 25
+        const val MIN_CONTEXT_CHARS = 1_200
+        val INSTRUCTION_FILES = listOf("AGENTS.md", "CLAUDE.md", ".cursorrules", "CONTRIBUTING.md")
+        val KEY_FILES = setOf(
+            "readme.md", "readme", "package.json", "build.gradle", "build.gradle.kts",
+            "settings.gradle.kts", "cargo.toml", "go.mod", "pyproject.toml",
+            "requirements.txt", "dockerfile", "makefile", "cmakelists.txt",
+            "androidmanifest.xml", "pom.xml", "composer.json", "gemfile",
+        )
     }
 }

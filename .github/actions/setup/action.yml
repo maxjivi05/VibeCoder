@@ -1,0 +1,28 @@
+name: Set up the Android build
+description: Installs the JDK, SDK, NDK and CMake versions the app needs and unpacks the signing key when there is one
+inputs:
+  keystore:
+    description: Signing keystore, base64 encoded
+    required: false
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-java@v6
+      with:
+        distribution: temurin
+        java-version: "21"
+    - uses: gradle/actions/setup-gradle@v6
+    - name: Install SDK packages
+      shell: bash
+      run: |
+        sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+        (yes || true) | "$sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;27.3.13750724" "cmake;3.22.1" > /dev/null
+    - name: Unpack the signing key
+      if: inputs.keystore != ''
+      shell: bash
+      env:
+        KEYSTORE: ${{ inputs.keystore }}
+      run: |
+        umask 077
+        printf '%s' "$KEYSTORE" | base64 --decode > "$RUNNER_TEMP/signing.keystore"
+        echo "SIGNING_KEYSTORE=$RUNNER_TEMP/signing.keystore" >> "$GITHUB_ENV"
