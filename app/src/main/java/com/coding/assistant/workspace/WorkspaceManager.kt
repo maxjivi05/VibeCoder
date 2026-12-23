@@ -109,6 +109,9 @@ class WorkspaceManager(
         }
     }
 
+    private fun isSameFolder(path: String, folder: File): Boolean =
+        path.startsWith("/") && runCatching { File(path).canonicalFile == folder }.getOrDefault(false)
+
     suspend fun deleteRepo(dir: File): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             val base = getBaseDir()
@@ -119,8 +122,8 @@ class WorkspaceManager(
                 )
             }
             if (dir.exists()) SafeDelete.tree(dir, base)
-            removeSavedWorkspace(target.absolutePath)
-            if (_state.value.activeProject?.rootPath == target.absolutePath) {
+            getSavedWorkspaces().map { it.rootPath }.filter { isSameFolder(it, target) }.forEach(::removeSavedWorkspace)
+            if (_state.value.activeProject?.rootPath?.let { isSameFolder(it, target) } == true) {
                 clearWorkspace()
             }
             Result.success(Unit)
@@ -182,6 +185,17 @@ class WorkspaceManager(
     suspend fun reopen(workspace: SavedWorkspace): Result<WorkspaceProject> =
         if (workspace.rootUri.isNotBlank()) openDocumentTree(Uri.parse(workspace.rootUri))
         else openRepo(File(workspace.rootPath))
+
+    fun activeKey(): String = _state.value.activeProject?.let { it.rootUri?.toString() ?: it.rootPath }.orEmpty()
+
+    fun activeName(): String = _state.value.activeProject?.rootPath?.trimEnd('/')?.substringAfterLast('/').orEmpty()
+
+    suspend fun openKey(key: String): Boolean = when {
+        key.isBlank() -> true.also { clearWorkspace() }
+        key.startsWith("content://") -> openDocumentTree(Uri.parse(key)).isSuccess
+        File(key).isDirectory -> openRepo(File(key)).isSuccess
+        else -> false
+    }.also { opened -> if (!opened) clearWorkspace() }
 
     suspend fun refresh() {
         val project = _state.value.activeProject ?: return

@@ -5,6 +5,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.eclipse.jgit.api.Git
 import org.eclipse.jgit.api.ListBranchCommand
@@ -68,7 +69,7 @@ class GitService(private val token: () -> String?) {
         val repo = git.repository
         DiffFormatter(out).use { formatter ->
             formatter.setRepository(repo)
-            if (!path.isNullOrBlank()) formatter.pathFilter = PathFilterGroup.createFromStrings(path)
+            repoPath(git, dir, path)?.let { formatter.pathFilter = PathFilterGroup.createFromStrings(it) }
             val index = DirCacheIterator(repo.readDirCache())
             if (staged) formatter.format(headTree(repo), index) else formatter.format(index, FileTreeIterator(repo))
         }
@@ -104,16 +105,31 @@ class GitService(private val token: () -> String?) {
         "On branch ${git.repository.branch}"
     }
 
+    private fun repoPath(git: Git, dir: File, path: String?): String? {
+        val root = git.repository.workTree.canonicalFile
+        val given = path?.trim().orEmpty()
+        val inProject = if (given.startsWith("/")) File(given) else File(dir, given)
+        val inRepo = File(root, given)
+        val file = (if (!inProject.exists() && inRepo.exists()) inRepo else inProject).canonicalFile
+        if (!file.startsWith(root)) throw IOException("$given is outside the repository")
+        return file.relativeTo(root).path.ifEmpty { null }
+    }
+
     suspend fun commit(dir: File, message: String, paths: List<String>): String = onRepo(dir) { git ->
-        stage(git, paths)
+        val targets = paths.ifEmpty { listOf("") }.mapNotNull { repoPath(git, dir, it) }
+        stage(git, targets)
         val status = git.status().call()
-        if ((status.added + status.changed + status.removed).isEmpty()) return@onRepo "Nothing to commit"
+        val staged = status.added + status.changed + status.removed
+        val wanted = staged.filter { file -> targets.isEmpty() || targets.any { file == it || file.startsWith("$it/") } }
+        if (wanted.isEmpty()) return@onRepo "Nothing to commit"
         val config = git.repository.config
         val ident = PersonIdent(
             config.getString("user", null, "name") ?: DEFAULT_NAME,
             config.getString("user", null, "email") ?: DEFAULT_EMAIL,
         )
-        val commit = git.commit().setMessage(message).setAuthor(ident).setCommitter(ident).setSign(false).call()
+        val commit = git.commit().setMessage(message).setAuthor(ident).setCommitter(ident).setSign(false)
+            .also { if (wanted.size < staged.size) wanted.forEach(it::setOnly) }
+            .call()
         "Committed ${commit.name.take(9)}: ${commit.shortMessage}"
     }
 
@@ -123,17 +139,32 @@ class GitService(private val token: () -> String?) {
         git.add().setUpdate(true).also { add -> targets.forEach(add::addFilepattern) }.call()
     }
 
-    suspend fun pull(dir: File): String = onRepo(dir) { git ->
-        val result = git.pull().authenticated(remoteUrl(git)).call()
+    private class StopWithJob(private val job: Job?, private val onTask: (String) -> Unit = {}) : EmptyProgressMonitor() {
+        override fun beginTask(title: String?, totalWork: Int) = onTask(title.orEmpty())
+        override fun isCancelled(): Boolean = job?.isActive == false
+    }
+
+    private suspend fun <T> onRemote(dir: File, block: (Git, StopWithJob) -> T): T {
+        val monitor = StopWithJob(currentCoroutineContext()[Job])
+        return try {
+            onRepo(dir) { git -> block(git, monitor) }
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            throw e
+        }
+    }
+
+    suspend fun pull(dir: File): String = onRemote(dir) { git, monitor ->
+        val result = git.pull().setProgressMonitor(monitor).authenticated(remoteUrl(git)).call()
         val merge = result.mergeResult?.mergeStatus?.toString() ?: result.rebaseResult?.status?.toString().orEmpty()
         if (!result.isSuccessful) throw IOException("Pull stopped: $merge")
         "Pulled ${git.repository.branch}: $merge"
     }
 
-    suspend fun push(dir: File): String = onRepo(dir) { git ->
+    suspend fun push(dir: File): String = onRemote(dir) { git, monitor ->
         val branch = git.repository.branch ?: throw IOException("No branch is checked out")
         val url = remoteUrl(git)
-        val results = git.push().setRemote("origin").add("refs/heads/$branch").authenticated(url).call()
+        val results = git.push().setRemote("origin").add("refs/heads/$branch").setProgressMonitor(monitor).authenticated(url).call()
         checkPush(results)
         "Pushed $branch to $url"
     }
@@ -174,10 +205,7 @@ class GitService(private val token: () -> String?) {
                     .setDirectory(target)
                     .setDepth(CLONE_DEPTH)
                     .authenticated(repoUrl)
-                    .setProgressMonitor(object : EmptyProgressMonitor() {
-                        override fun beginTask(title: String?, totalWork: Int) = onProgress(title.orEmpty())
-                        override fun isCancelled(): Boolean = job?.isActive == false
-                    })
+                    .setProgressMonitor(StopWithJob(job, onProgress))
                     .call().close()
                 currentCoroutineContext()[Job]?.let { if (!it.isActive) throw CancellationException() }
                 Result.success(target)

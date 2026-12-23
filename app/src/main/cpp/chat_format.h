@@ -19,9 +19,9 @@ public:
     ~ChatFormat();
 
     bool supports_tools() const;
-    std::string prepare(const std::string& messages, const std::string& tools);
+    std::string prepare(const std::string& messages, const std::string& tools, bool think = true);
     bool prepared(const std::string& prompt) const;
-    common_sampler* start(const SamplingOptions& options);
+    common_sampler* start(const SamplingOptions& options, int max_tokens = 0);
     void append(const std::string& piece, llama_token token);
     void append_text(const std::string& text);
     bool stopped() const;

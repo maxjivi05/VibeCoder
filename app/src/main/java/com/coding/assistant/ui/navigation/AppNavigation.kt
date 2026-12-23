@@ -77,6 +77,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.coding.assistant.MainApplication
 import com.coding.assistant.R
 import com.coding.assistant.ui.components.ApprovalSheet
+import com.coding.assistant.ui.components.ConfirmDialog
 import com.coding.assistant.ui.screens.ChatScreen
 import com.coding.assistant.ui.screens.ConnectorsScreen
 import com.coding.assistant.ui.screens.ModelPickerScreen
@@ -159,6 +160,13 @@ private fun MainScaffold(app: MainApplication) {
         }
     }
     ApprovalSheet(agentState.pendingApproval, app.agent::answerApproval)
+    val pending by app.taskGuard.pending.collectAsStateWithLifecycle()
+    pending?.let { action ->
+        ConfirmDialog(
+            stringResource(R.string.stop_task_confirm), stringResource(R.string.stop),
+            onConfirm = { app.taskGuard.stopThen(action) }, onDismiss = app.taskGuard::dismiss,
+        )
+    }
 }
 
 private fun DrawScope.drawGlow() {

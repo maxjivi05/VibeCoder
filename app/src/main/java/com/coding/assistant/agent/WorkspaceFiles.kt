@@ -7,6 +7,8 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InputStream
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
@@ -28,7 +30,9 @@ class WorkspaceFiles(
     private fun locate(path: String): Target {
         val clean = path.trim().removePrefix("file://")
         if (rootUri != null && !clean.startsWith("/")) {
-            val relative = clean.removePrefix(root).split('/').filter { it.isNotEmpty() && it != "." }
+            val whole = segments(clean)
+            val prefixed = root.isNotEmpty() && clean.startsWith("$root/") && ".." !in whole && find(whole) == null
+            val relative = if (prefixed) segments(clean.removePrefix("$root/")) else whole
             if (relative.isEmpty() || ".." in relative) throw IOException("Invalid path: $path")
             return Target.Document(relative)
         }
@@ -38,6 +42,8 @@ class WorkspaceFiles(
         }
         return Target.Direct(file)
     }
+
+    private fun segments(path: String): List<String> = path.split('/').filter { it.isNotEmpty() && it != "." }
 
     fun fileFor(path: String): File? = (runCatching { locate(path) }.getOrNull() as? Target.Direct)?.file
 
@@ -55,8 +61,8 @@ class WorkspaceFiles(
 
     fun readBytes(path: String, limit: Int): Pair<ByteArray, Long> = when (val t = locate(path)) {
         is Target.Direct -> {
-            if (!t.file.exists()) throw FileNotFoundException("File not found: $path")
-            if (!t.file.isFile) throw IOException("Not a file: $path")
+            if (!t.file.exists()) throw FileNotFoundException("File not found: $path${similar(t.file)}")
+            if (!t.file.isFile) throw IOException("$path is a folder. It contains: ${listing(t.file)}")
             t.file.inputStream().use { it.readUpTo(limit) } to t.file.length()
         }
         is Target.Document -> {
@@ -75,18 +81,48 @@ class WorkspaceFiles(
         ReadResult(if (truncated) text.trimEnd('�') else text, truncated, total)
     }
 
-    fun readText(path: String): Result<String> = runCatching {
-        val result = readTextLimited(path, MAX_EDITABLE_BYTES).getOrThrow()
-        if (result.truncated) throw IOException("$path is too large to edit (${result.totalBytes} bytes)")
-        result.text
+    private fun listing(dir: File): String = dir.listFiles().orEmpty()
+        .sortedWith(compareBy({ !it.isDirectory }, { it.name }))
+        .let { files ->
+            files.take(MAX_LISTED).joinToString(", ") { if (it.isDirectory) "${it.name}/" else it.name } +
+                if (files.size > MAX_LISTED) ", ... ${files.size - MAX_LISTED} more" else ""
+        }.ifEmpty { "nothing" }
+
+    private fun similar(missing: File): String {
+        val base = rootDir?.takeIf { it.isDirectory } ?: return ""
+        val matches = base.walkTopDown()
+            .onEnter { it == base || (it.name !in SKIPPED_DIRS && !it.name.startsWith(".") && !Files.isSymbolicLink(it.toPath())) }
+            .take(MAX_SEARCHED)
+            .filter { it.isFile && it.name.equals(missing.name, ignoreCase = true) }
+            .take(MAX_SIMILAR)
+            .map { it.relativeTo(base).path }
+            .toList()
+        return if (matches.isEmpty()) "" else ". Did you mean ${matches.joinToString(" or ")}?"
     }
 
-    fun writeText(path: String, content: String): Result<Unit> = runCatching {
+    fun readAll(path: String): Result<ByteArray> = runCatching {
+        val (bytes, total) = readBytes(path, MAX_EDITABLE_BYTES)
+        if (total > bytes.size) throw IOException("$path is too large to edit ($total bytes)")
+        bytes
+    }
+
+    fun readText(path: String): Result<String> = readAll(path).mapCatching { bytes ->
+        if (bytes.take(BINARY_PROBE).any { it == 0.toByte() }) throw IOException("$path is a binary file (${bytes.size} bytes)")
+        try {
+            Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
+        } catch (_: CharacterCodingException) {
+            throw IOException("$path is not UTF-8 text, so editing it would damage it")
+        }
+    }
+
+    fun writeText(path: String, content: String): Result<Unit> = writeAll(path, content.toByteArray())
+
+    fun writeAll(path: String, content: ByteArray): Result<Unit> = runCatching {
         when (val t = locate(path)) {
             is Target.Direct -> writeAtomically(t.file, content)
             is Target.Document -> {
                 val doc = find(t.relative) ?: create(t.relative)
-                resolver().openOutputStream(doc.uri, "wt")?.use { it.write(content.toByteArray()) }
+                resolver().openOutputStream(doc.uri, "wt")?.use { it.write(content) }
                     ?: throw IOException("Cannot write $path")
             }
         }
@@ -97,14 +133,14 @@ class WorkspaceFiles(
         is Target.Document -> find(t.relative)?.takeIf { it.isFile }?.delete() == true
     }
 
-    private fun writeAtomically(requested: File, content: String) {
+    private fun writeAtomically(requested: File, content: ByteArray) {
         val file = if (requested.exists()) requested.canonicalFile else requested
         if (file.isDirectory) throw IOException("${file.path} is a directory")
         val parent = file.absoluteFile.parentFile ?: throw IOException("Invalid path: ${file.path}")
         if (!parent.isDirectory && !parent.mkdirs()) throw IOException("Cannot create ${parent.path}")
         val temp = File(parent, ".${file.name}.${System.nanoTime()}.tmp")
         try {
-            temp.writeText(content)
+            temp.writeBytes(content)
             if (file.exists() && file.canExecute()) temp.setExecutable(true, false)
             Files.move(temp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
         } finally {
@@ -144,5 +180,9 @@ class WorkspaceFiles(
     companion object {
         const val MAX_EDITABLE_BYTES = 4 * 1024 * 1024
         private const val BINARY_PROBE = 4096
+        private const val MAX_LISTED = 60
+        private const val MAX_SIMILAR = 4
+        private const val MAX_SEARCHED = 5_000
+        private val SKIPPED_DIRS = setOf("node_modules", "build", "target", "dist", "__pycache__", "venv")
     }
 }

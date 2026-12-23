@@ -24,7 +24,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -41,8 +43,10 @@ import com.coding.assistant.ui.theme.TextPrimary
 import com.coding.assistant.ui.theme.TextSecondary
 import com.coding.assistant.ui.theme.TextTertiary
 
+private const val NEAR_END = 60
+
 @Composable
-fun ThinkingCard(busy: Boolean, activity: String, details: String, modifier: Modifier = Modifier) {
+fun ThinkingCard(busy: Boolean, activity: String, details: String, compact: Boolean, modifier: Modifier = Modifier) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     AnimatedVisibility(
         visible = busy,
@@ -71,9 +75,13 @@ fun ThinkingCard(busy: Boolean, activity: String, details: String, modifier: Mod
                         modifier = Modifier.size(18.dp).graphicsLayer { rotationZ = rotation },
                     )
                 }
-                AnimatedVisibility(visible = expanded && details.isNotBlank()) {
+                AnimatedVisibility(visible = expanded && !compact && details.isNotBlank()) {
                     val scroll = rememberScrollState()
-                    LaunchedEffect(scroll.maxValue) { scroll.scrollTo(scroll.maxValue) }
+                    var end by remember { mutableIntStateOf(0) }
+                    LaunchedEffect(scroll.maxValue) {
+                        if (scroll.value >= end - NEAR_END) scroll.scrollTo(scroll.maxValue)
+                        end = scroll.maxValue
+                    }
                     Text(
                         details,
                         style = CodeStyle,

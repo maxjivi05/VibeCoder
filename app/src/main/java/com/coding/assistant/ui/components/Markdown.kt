@@ -20,7 +20,7 @@ sealed interface MarkdownSpan {
 }
 
 object Markdown {
-    private val fence = Regex("""^\s*(```+|~~~+)\s*([\w+#.-]*).*$""")
+    private val fence = Regex("""^\s*(```+(?=[^`]*$)|~~~+)\s*([\w+#.-]*).*$""")
     private val heading = Regex("""^\s{0,3}(#{1,6})\s+(.+?)\s*#*$""")
     private val item = Regex("""^(\s*)([-*+]|\d{1,3}[.)])\s+(.*)$""")
     private val rule = Regex("""^\s*(?:-{3,}|\*{3,}|_{3,})\s*$""")

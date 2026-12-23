@@ -7,7 +7,7 @@ interface PromptEngine {
 
     fun countTokens(text: String): Int
 
-    fun prepareChat(messages: String, tools: String): String?
+    fun prepareChat(messages: String, tools: String, think: Boolean = true): String?
 
     fun applyChatTemplate(roles: List<String>, contents: List<String>): String?
 }

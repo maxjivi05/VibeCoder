@@ -41,7 +41,7 @@ class EditWorkspaceFile(private val workspace: ToolWorkspace) : AgentTool {
             ?: throw IOException("Missing required arg: replaceText")
         if (!workspace.files.exists(path)) throw IOException("$path does not exist. Use write_file to create it.")
         val before = workspace.files.readText(path).getOrThrow()
-        val edit = EditPlanner.plan(before, find, replacement, args.flag("replaceAll")).getOrThrow()
+        val edit = EditPlanner.plan(before, find, replacement, args.flag("replaceAll"), asPattern = "findRegex" in args).getOrThrow()
         Planned(path, before, edit.content, edit.matches)
     }
 

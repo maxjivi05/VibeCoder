@@ -1,7 +1,6 @@
 package com.coding.assistant.connectors
 
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runInterruptible
+import com.coding.assistant.net.read
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
@@ -128,7 +127,7 @@ class McpClient(
         return reply["result"] as? JsonObject ?: throw IOException("the server sent an invalid reply")
     }
 
-    private suspend fun <T> post(message: JsonObject, read: (Response) -> T): T = runInterruptible(Dispatchers.IO) {
+    private suspend fun <T> post(message: JsonObject, handle: (Response) -> T): T {
         val request = Request.Builder()
             .url(url)
             .header("Accept", "application/json, text/event-stream")
@@ -139,14 +138,14 @@ class McpClient(
             }
             .post(message.toString().toRequestBody(JSON))
             .build()
-        http.newCall(request).execute().use { response ->
+        return http.newCall(request).read { response ->
             when {
                 response.code == 404 && sessionId != null -> throw SessionExpired()
                 response.code == 401 || response.code == 403 ->
                     throw IOException("the server refused access (HTTP ${response.code}); check the token")
                 !response.isSuccessful -> throw IOException("the server answered HTTP ${response.code}")
             }
-            read(response)
+            handle(response)
         }
     }
 

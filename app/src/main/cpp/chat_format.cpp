@@ -85,13 +85,13 @@ std::unique_ptr<ChatFormat> ChatFormat::create(const llama_model* model, const s
 
 bool ChatFormat::supports_tools() const { return state_->tools; }
 
-std::string ChatFormat::prepare(const std::string& messages, const std::string& tools) {
+std::string ChatFormat::prepare(const std::string& messages, const std::string& tools, bool think) {
     state_->prompt.clear();
     common_chat_templates_inputs inputs;
     inputs.messages = common_chat_msgs_parse_oaicompat(common_json::parse(messages));
     if (!tools.empty()) inputs.tools = common_chat_tools_parse_oaicompat(common_json::parse(tools));
     inputs.reasoning_format = COMMON_REASONING_FORMAT_AUTO;
-    inputs.enable_thinking = state_->thinks;
+    inputs.enable_thinking = state_->thinks && think;
     inputs.parallel_tool_calls = false;
     state_->params = common_chat_templates_apply(state_->templates.get(), inputs);
     state_->prompt = state_->params.prompt.str();
@@ -102,7 +102,7 @@ bool ChatFormat::prepared(const std::string& prompt) const {
     return !state_->prompt.empty() && state_->prompt == prompt;
 }
 
-common_sampler* ChatFormat::start(const SamplingOptions& options) {
+common_sampler* ChatFormat::start(const SamplingOptions& options, int max_tokens) {
     const common_chat_params& params = state_->params;
     state_->output = common_chat_input();
     state_->parser = common_chat_parser_params(params);
@@ -129,6 +129,7 @@ common_sampler* ChatFormat::start(const SamplingOptions& options) {
             sampling.reasoning_budget_end.push_back(common_tokenize(state_->vocab, tag, false, true));
         }
         sampling.reasoning_budget_forced = sampling.reasoning_budget_end.front();
+        if (max_tokens > 0) sampling.reasoning_budget_tokens = max_tokens / 2;
     }
     return common_sampler_init(state_->model, sampling);
 }

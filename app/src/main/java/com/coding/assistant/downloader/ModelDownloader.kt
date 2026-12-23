@@ -3,6 +3,7 @@ package com.coding.assistant.downloader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -22,11 +23,43 @@ class ModelDownloader(
 ) {
     class NotEnoughStorage(val neededBytes: Long) : IOException("Not enough storage")
 
+    class Rejected(message: String) : IOException(message)
+
     data class Remote(val size: Long, val sha256: String?)
 
     private val headClient = client.newBuilder().followRedirects(false).build()
 
-    suspend fun download(
+    private fun refusal(code: Int): IOException {
+        val message = "The server answered HTTP $code"
+        return if (code in 400..499 && code != 408 && code != 429) Rejected(message) else IOException(message)
+    }
+
+    suspend fun downloadWithRetries(
+        url: String,
+        target: File,
+        onProgress: (bytes: Long, total: Long) -> Unit,
+        onVerify: () -> Unit,
+    ) {
+        var failures = 0
+        var reached = 0L
+        while (true) {
+            try {
+                return download(url, target, onProgress, onVerify)
+            } catch (e: NotEnoughStorage) {
+                throw e
+            } catch (e: Rejected) {
+                throw e
+            } catch (e: IOException) {
+                val saved = File(target.path + ".part").length()
+                failures = if (saved > reached) 1 else failures + 1
+                reached = maxOf(reached, saved)
+                if (failures > MAX_RETRIES) throw e
+                delay(RETRY_DELAY_MS shl failures)
+            }
+        }
+    }
+
+    private suspend fun download(
         url: String,
         target: File,
         onProgress: (bytes: Long, total: Long) -> Unit,
@@ -45,7 +78,7 @@ class ModelDownloader(
             onVerify()
             if (!sha256(part).equals(remote.sha256, ignoreCase = true)) {
                 part.delete()
-                throw IOException("The file is damaged and was removed; download it again")
+                throw Rejected("The file is damaged and was removed; download it again")
             }
         }
         if (!part.renameTo(target)) throw IOException("Could not save ${target.name}")
@@ -53,7 +86,7 @@ class ModelDownloader(
 
     private fun describe(url: String): Remote {
         headClient.newCall(Request.Builder().url(url).head().build()).execute().use { response ->
-            if (response.code >= 400) throw IOException("The server answered HTTP ${response.code}")
+            if (response.code >= 400) throw refusal(response.code)
             val size = response.header("x-linked-size")?.toLongOrNull()
                 ?: response.header("Content-Length")?.toLongOrNull()?.takeIf { response.isSuccessful } ?: 0L
             val hash = response.header("x-linked-etag")?.trim('"')?.takeIf { sha256Pattern.matches(it) }
@@ -70,7 +103,7 @@ class ModelDownloader(
         }
         try {
             call.execute().use { response ->
-                if (!response.isSuccessful) throw IOException("The server answered HTTP ${response.code}")
+                if (!response.isSuccessful) throw refusal(response.code)
                 val body = response.body ?: throw IOException("Empty reply")
                 var written = if (response.code == 206) offset else 0L
                 RandomAccessFile(part, "rw").use { file ->
@@ -111,6 +144,8 @@ class ModelDownloader(
     }
 
     private companion object {
+        const val MAX_RETRIES = 5
+        const val RETRY_DELAY_MS = 1_000L
         val sha256Pattern = Regex("[0-9a-fA-F]{64}")
     }
 }

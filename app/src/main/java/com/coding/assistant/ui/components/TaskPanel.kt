@@ -42,7 +42,7 @@ import com.coding.assistant.ui.theme.TextSecondary
 import com.coding.assistant.ui.theme.TextTertiary
 
 @Composable
-fun TaskPanel(memory: TaskMemory, modifier: Modifier = Modifier) {
+fun TaskPanel(memory: TaskMemory, compact: Boolean, modifier: Modifier = Modifier) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     AnimatedVisibility(visible = memory.steps.isNotEmpty(), modifier = modifier) {
         AppCard(onClick = { expanded = !expanded }) {
@@ -64,7 +64,7 @@ fun TaskPanel(memory: TaskMemory, modifier: Modifier = Modifier) {
                     { progress }, Modifier.fillMaxWidth().padding(top = 10.dp).height(3.dp), color = Good, trackColor = Line,
                     gapSize = 0.dp, drawStopIndicator = {},
                 )
-                AnimatedVisibility(visible = expanded) {
+                AnimatedVisibility(visible = expanded && !compact) {
                     Column(
                         Modifier.padding(top = 12.dp).heightIn(max = 240.dp).verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp),

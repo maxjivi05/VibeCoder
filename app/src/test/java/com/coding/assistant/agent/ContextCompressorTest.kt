@@ -61,4 +61,18 @@ class ContextCompressorTest {
         val prep = compressor.prepareCompression(first.retainedMessages, 100, 6000)
         assertTrue(prep.request.contains("EARLIER SUMMARY:\nUses Room."))
     }
+
+    @Test
+    fun `an empty summary falls back to what the user asked`() {
+        val compressor = ContextCompressor()
+        val messages = listOf(
+            ChatMessage(role = MessageRole.USER, content = "Build a parser", tokenCount = 10),
+            ChatMessage(role = MessageRole.ASSISTANT, content = "Done", tokenCount = 10),
+            ChatMessage(role = MessageRole.USER, content = "Now test it", tokenCount = 10),
+        )
+        val prep = compressor.prepareCompression(messages, 0, 4_000)
+        val result = compressor.applyCompression("", prep)
+        assertTrue(result.summary.content.contains("Build a parser"))
+        assertEquals("Now test it", result.retainedMessages.last().content)
+    }
 }

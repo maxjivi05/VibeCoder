@@ -29,7 +29,10 @@ class ModelManager(
     private val factFinder: ModelFactFinder,
     private val ramMb: Int,
 ) {
-    val modelsDir: File = File(context.filesDir, "models").apply { mkdirs() }
+    val modelsDir: File = File(context.filesDir, "models").apply {
+        mkdirs()
+        listFiles { file -> file.isFile && file.name.endsWith(".import") }?.forEach { it.delete() }
+    }
 
     private val _importState = MutableStateFlow(ImportState())
     val importState: StateFlow<ImportState> = _importState
@@ -118,6 +121,15 @@ class ModelManager(
         _selectedModel.value = model
     }
 
+    fun modelFor(path: String): CatalogModel? =
+        File(path).name.let { name -> (_catalog.value.models + _imported.value).firstOrNull { it.fileName == name } }
+
+    fun loadable(): CatalogModel? =
+        (listOf(_selectedModel.value) + _imported.value + _catalog.value.models).firstOrNull { isModelDownloaded(it.fileName) }
+
+    fun hasPartialFiles(model: CatalogModel): Boolean =
+        listOfNotNull(model.fileName, model.mmprojFile).any { getModelFile("$it.part").isFile }
+
     fun currentSelected(): CatalogModel = _selectedModel.value
 
     fun selectedModelPath(): String = getModelFile(currentSelected().fileName).absolutePath
@@ -154,7 +166,7 @@ class ModelManager(
         }
     }
 
-    suspend fun importModel(uri: Uri): Result<CatalogModel> = withContext(Dispatchers.IO) {
+    suspend fun importModel(uri: Uri): Result<Unit> = withContext(Dispatchers.IO) {
         var part: File? = null
         try {
             val (name, size) = describe(uri)
@@ -168,7 +180,7 @@ class ModelManager(
             if (!temp.renameTo(target)) throw IOException(context.getString(R.string.import_failed_save))
             _imported.value = scanImported()
             _importState.value = ImportState()
-            Result.success(_imported.value.first { it.fileName == name })
+            Result.success(Unit)
         } catch (e: CancellationException) {
             part?.delete()
             _importState.value = ImportState()

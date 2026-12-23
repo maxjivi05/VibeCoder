@@ -76,8 +76,9 @@ import kotlinx.coroutines.launch
 fun ModelPickerScreen(app: MainApplication, onBack: () -> Unit, onChosen: () -> Unit) {
     val engineState by app.engine.state.collectAsStateWithLifecycle()
     val manager = app.modelManager
-    val selected by manager.selectedModel.collectAsStateWithLifecycle()
     val imported by manager.imported.collectAsStateWithLifecycle()
+    val queued by ModelDownloadService.queued.collectAsStateWithLifecycle()
+    val importing by manager.importState.collectAsStateWithLifecycle()
     val download by ModelDownloadService.state.collectAsStateWithLifecycle()
     val device = remember { DeviceCompatChecker(app).getCapabilities() }
     var query by rememberSaveable { mutableStateOf("") }
@@ -139,27 +140,34 @@ fun ModelPickerScreen(app: MainApplication, onBack: () -> Unit, onChosen: () -> 
                 item { SectionLabel(stringResource(R.string.models_imported)) }
             }
             items(imported + models, key = { it.id }) { model ->
-                val present = remember(model, download, revision, imported) { manager.isModelDownloaded(model.fileName) }
+                val present = remember(model, download, revision, importing.isImporting) { manager.isModelDownloaded(model.fileName) }
+                val partial = remember(model, download, revision) { manager.hasPartialFiles(model) }
+                val downloading = download.active && download.repo == model.hfRepo && download.fileName in listOf(model.fileName, model.mmprojFile)
+                val open = app.engine.currentModelPath == manager.getModelFile(model.fileName).absolutePath
                 ModelRow(
                     model = model,
                     facts = catalog.facts[model.id],
                     speed = speeds.speedOf(model),
                     present = present,
                     recommended = model.id == best.id,
-                    inUse = selected.id == model.id && engineState is LlamaEngine.EngineState.Ready,
-                    loading = selected.id == model.id && engineState is LlamaEngine.EngineState.Loading,
+                    inUse = open && engineState is LlamaEngine.EngineState.Ready,
+                    loading = open && engineState is LlamaEngine.EngineState.Loading,
                     fits = model.imported || device.canRun(model),
-                    downloading = download.active && download.fileName in listOf(model.fileName, model.mmprojFile),
+                    downloading = downloading,
+                    waiting = !downloading && model.hfRepo in queued && !present,
+                    deletable = present || (partial && !downloading),
                     onUse = {
                         if (manager.missingFiles(model).isNotEmpty()) manager.download(model)
-                        app.useModel(model)
-                        onChosen()
+                        app.taskGuard.run {
+                            app.useModel(model)
+                            onChosen()
+                        }
                     },
                     onDownload = {
-                        manager.selectModel(model)
+                        if (!app.engine.isInitialized()) manager.selectModel(model)
                         manager.download(model)
                     },
-                    onCancel = { ModelDownloadService.cancelDownload(app) },
+                    onCancel = { ModelDownloadService.cancelDownload(app, model.hfRepo) },
                     onDelete = { deleting = model },
                     modifier = Modifier.animateItem(),
                 )
@@ -208,6 +216,8 @@ private fun ModelRow(
     loading: Boolean,
     fits: Boolean,
     downloading: Boolean,
+    waiting: Boolean,
+    deletable: Boolean,
     onUse: () -> Unit,
     onDownload: () -> Unit,
     onCancel: () -> Unit,
@@ -249,13 +259,13 @@ private fun ModelRow(
                         )
                     }
                     present -> AppButton(stringResource(R.string.load_model), onUse, Modifier.weight(1f), primary = recommended)
-                    downloading -> AppButton(stringResource(R.string.cancel), onCancel, Modifier.weight(1f), primary = false)
+                    downloading || waiting -> AppButton(stringResource(if (waiting) R.string.cancel_waiting else R.string.cancel), onCancel, Modifier.weight(1f), primary = false)
                     else -> AppButton(
                         stringResource(R.string.model_download), onDownload, Modifier.weight(1f),
                         primary = recommended, enabled = fits, icon = Icons.Default.Download,
                     )
                 }
-                if (present) IconTile(Icons.Default.Delete, stringResource(R.string.delete), onDelete)
+                if (deletable) IconTile(Icons.Default.Delete, stringResource(R.string.delete), onDelete)
             }
         }
     }

@@ -13,8 +13,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
+import java.io.File
 
-class SessionStore(private val db: AppDatabase) {
+class SessionStore(private val db: AppDatabase, private val mediaDirs: List<File> = emptyList()) {
     private val json = Json { ignoreUnknownKeys = true }
     private val callsSerializer = ListSerializer(FunctionCall.serializer())
 
@@ -51,7 +52,15 @@ class SessionStore(private val db: AppDatabase) {
         db.sessionDao().deleteById(id)
     }
 
+    private suspend fun deleteMedia(id: String) = db.chatDao().getMessagesOnce(id)
+        .flatMap { it.mediaPaths.lines() }
+        .filter { it.isNotBlank() }
+        .map(::File)
+        .filter { it.isFile && it.canonicalFile.parentFile in mediaDirs.map(File::getCanonicalFile) }
+        .forEach { it.delete() }
+
     suspend fun clear(id: String) = guarded("clear", Unit) {
+        deleteMedia(id)
         db.chatDao().deleteSession(id)
         db.toolLogDao().deleteSession(id)
         db.contextSnapshotDao().deleteSession(id)

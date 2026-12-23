@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.coding.assistant.MainApplication
 import com.coding.assistant.R
@@ -17,12 +18,18 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-class ChatViewModel(application: Application) : AndroidViewModel(application) {
+class ChatViewModel(application: Application, private val saved: SavedStateHandle) : AndroidViewModel(application) {
     private val app = application as MainApplication
     private val importer = AttachmentImporter(app)
     private val recorder = AudioRecorder(app)
 
-    var draft by mutableStateOf("")
+    private var text by mutableStateOf(saved.get<String>(DRAFT).orEmpty())
+    var draft: String
+        get() = text
+        set(value) {
+            text = value
+            saved[DRAFT] = value
+        }
     val attachments = mutableStateListOf<StagedAttachment>()
     var recording by mutableStateOf(false)
         private set
@@ -75,10 +82,19 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             if (file.textPreview != null) "\n\nAttached file ${file.path}:\n```\n${file.textPreview}\n```"
             else "\n\nAttached file: ${file.path}"
         }
-        app.agent.processUserMessage(request + notes, media)
+        app.agent.processUserMessage(request + notes, media) {
+            viewModelScope.launch {
+                if (draft.isBlank()) draft = text
+                attachments.addAll(0, staged.filter { it !in attachments })
+            }
+        }
     }
 
     override fun onCleared() {
         if (recording) recorder.stop()
+    }
+
+    private companion object {
+        const val DRAFT = "draft"
     }
 }

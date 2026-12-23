@@ -6,6 +6,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
@@ -106,7 +107,7 @@ class ToolRegistry(tools: List<AgentTool>) {
 
         fun parseArgs(json: String): ToolArgs? {
             val element = runCatching { Json.parseToJsonElement(json) as? JsonObject }.getOrNull() ?: return null
-            return element.mapValues { (_, value) ->
+            return element.filterValues { it !is JsonNull }.mapValues { (_, value) ->
                 if (value !is JsonPrimitive || value.isString) {
                     (value as? JsonPrimitive)?.content ?: value.toString()
                 } else {

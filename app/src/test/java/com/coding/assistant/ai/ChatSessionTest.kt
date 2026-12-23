@@ -15,7 +15,7 @@ private class FakeEngine(
 ) : PromptEngine {
     override var supportsTools: Boolean = false
     var native: (String, String) -> String? = { _, _ -> null }
-    override fun prepareChat(messages: String, tools: String): String? = native(messages, tools)
+    override fun prepareChat(messages: String, tools: String, think: Boolean): String? = native(messages, tools)
     var lastRoles: List<String> = emptyList()
     var lastContents: List<String> = emptyList()
     override fun countTokens(text: String): Int = text.length / 4
@@ -247,5 +247,45 @@ class ChatSessionTest {
         session.addUserMessage("continue")
         assertFalse("I kept repeating" in session.buildPrompt())
         assertEquals(3, session.messages.value.size)
+    }
+
+    @Test
+    fun `a call that never ran still gets an answer and the stop mark is not repeated to the model`() {
+        var sent = ""
+        val engine = FakeEngine().apply { supportsTools = true; native = { messages, _ -> sent = messages; "P" } }
+        val session = ChatSession(engine, contextWindow = 8192)
+        session.stoppedMark = "(stopped)"
+        session.updateTools("- t", "[{}]")
+        session.addUserMessage("go")
+        session.addAssistantMessage("", listOf(FunctionCall("1", "read_file", "{}")))
+        session.addAssistantMessage("half\n\n(stopped)")
+        session.addUserMessage("next")
+        session.buildPrompt()
+        val roles = Json.parseToJsonElement(sent).jsonArray.map { it.jsonObject["role"]!!.jsonPrimitive.content }
+        assertEquals(listOf("system", "user", "assistant", "tool", "assistant", "user"), roles)
+        assertFalse(sent.contains("(stopped)"))
+        assertTrue(sent.contains("half"))
+    }
+
+    @Test
+    fun `an app note does not hide the images of the request`() {
+        val session = ChatSession(FakeEngine(), contextWindow = 8192)
+        session.addUserMessage("what is this", listOf("/a.jpg"))
+        session.addNote("Your last reply was empty.")
+        assertEquals(listOf("/a.jpg"), session.collectMediaPaths())
+    }
+
+    @Test
+    fun `a full turn is trimmed with room to spare and keeps the latest result`() {
+        val session = ChatSession(FakeEngine(), contextWindow = 8192)
+        session.addUserMessage("go")
+        repeat(10) { i ->
+            session.addAssistantMessage("", listOf(FunctionCall("$i", "read_file", "{}")))
+            session.addToolResult("$i", "result $i " + "x".repeat(2_000))
+        }
+        val limit = session.promptTokens() - 100
+        session.ensureFitsContext(limit)
+        assertTrue(session.promptTokens() <= limit * 3 / 4)
+        assertTrue(session.getHistory().last().content.startsWith("result 9"))
     }
 }

@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import com.coding.assistant.R
 import com.coding.assistant.agent.AgentLoop
 import com.coding.assistant.db.SessionEntity
+import com.coding.assistant.ui.TaskGuard
 import com.coding.assistant.ui.theme.Accent
 import com.coding.assistant.ui.theme.CardSurface
 import com.coding.assistant.ui.theme.TextPrimary
@@ -49,7 +50,7 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SessionSheet(sessions: List<SessionEntity>, currentId: String, agent: AgentLoop, onDismiss: () -> Unit) {
+fun SessionSheet(sessions: List<SessionEntity>, currentId: String, agent: AgentLoop, guard: TaskGuard, onDismiss: () -> Unit) {
     val sheet = rememberModalBottomSheetState()
     val scope = rememberCoroutineScope()
     var renaming by remember { mutableStateOf<SessionEntity?>(null) }
@@ -65,7 +66,7 @@ fun SessionSheet(sessions: List<SessionEntity>, currentId: String, agent: AgentL
         LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item {
                 AppButton(
-                    stringResource(R.string.new_session), { leave(agent::startNewSession) },
+                    stringResource(R.string.new_session), { leave { guard.run(agent::startNewSession) } },
                     Modifier.fillMaxWidth().padding(bottom = 6.dp), icon = Icons.Default.Add,
                 )
             }
@@ -73,9 +74,11 @@ fun SessionSheet(sessions: List<SessionEntity>, currentId: String, agent: AgentL
             fun LazyListScope.rows(list: List<SessionEntity>) = items(list, key = { it.sessionId }) { row ->
                 SessionRow(
                     row, row.sessionId == currentId,
-                    onOpen = { leave { agent.switchToSession(row.sessionId) } },
+                    onOpen = { leave { if (row.sessionId != currentId) guard.run { agent.switchToSession(row.sessionId) } } },
                     onRename = { renaming = row },
-                    onArchive = if (row.status == "active") ({ agent.closeSession(row.sessionId) }) else null,
+                    onArchive = if (row.status == "active") ({
+                        if (row.sessionId == currentId) guard.run { agent.closeSession(row.sessionId) } else agent.closeSession(row.sessionId)
+                    }) else null,
                     onDelete = { deleting = row },
                     modifier = Modifier.animateItem(),
                 )

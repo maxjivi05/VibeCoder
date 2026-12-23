@@ -17,11 +17,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SheetState
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -52,17 +54,24 @@ import com.coding.assistant.ui.theme.TextTertiary
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ApprovalSheet(request: ApprovalRequest?, onAnswer: (Boolean) -> Unit) {
-    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var shown by remember { mutableStateOf<ApprovalRequest?>(null) }
-    LaunchedEffect(request) {
-        if (request != null) {
-            shown = request
-        } else if (shown != null) {
-            sheet.hide()
-            shown = null
-        }
-    }
+    LaunchedEffect(request) { if (shown == null) shown = request }
     val current = shown ?: return
+    key(current.id) {
+        val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        LaunchedEffect(request) {
+            if (request?.id != current.id) {
+                sheet.hide()
+                shown = request
+            }
+        }
+        RequestSheet(current, sheet, onAnswer)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RequestSheet(current: ApprovalRequest, sheet: SheetState, onAnswer: (Boolean) -> Unit) {
     ModalBottomSheet(onDismissRequest = { onAnswer(false) }, sheetState = sheet, containerColor = CardSurface) {
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp),
@@ -98,6 +107,20 @@ private fun title(kind: ApprovalRequest.Kind): Int = when (kind) {
     ApprovalRequest.Kind.GIT -> R.string.approve_git
     ApprovalRequest.Kind.GITHUB -> R.string.approve_github
     ApprovalRequest.Kind.CONNECTOR -> R.string.approve_connector
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ChangesSheet(changes: List<DiffHunk>, onDismiss: () -> Unit) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = CardSurface,
+    ) {
+        LazyColumn(
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            items(changes) { DiffView(it) }
+        }
+    }
 }
 
 @Composable

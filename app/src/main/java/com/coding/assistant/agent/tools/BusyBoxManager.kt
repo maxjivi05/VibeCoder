@@ -138,9 +138,9 @@ class BusyBoxManager(context: Context) : SimpleShell.PackageBackend {
         termux.getBinPaths() + listOf(appletDir).filter { it.isDirectory }.map { it.absolutePath }
 
     override fun prelude(): String {
-        if (!isTccInstalled) return ""
+        if (!isTccInstalled) return PACKAGE_HINT
         val flags = tccFlags().joinToString(" ") { ShellSyntax.quote(it) }
-        return "tcc() { command tcc $flags \"\$@\"; }"
+        return "$PACKAGE_HINT\ntcc() { command tcc $flags \"\$@\"; }"
     }
 
     override suspend fun run(words: List<String>): SimpleShell.ShellResult {
@@ -171,10 +171,11 @@ class BusyBoxManager(context: Context) : SimpleShell.PackageBackend {
                 val state = if (isPackageInstalled(name)) "installed" else "not installed"
                 result(true, "$name ($state)\n${describePackage(name).orEmpty()}")
             }
-            "update", "upgrade" -> termux.refreshIndex().let { ok ->
+            "upgrade", "full-upgrade", "dist-upgrade" -> termux.upgrade().let { result(it.ok, it.message) }
+            "update" -> termux.refreshIndex().let { ok ->
                 result(ok, if (ok) "Package index updated" else "Could not fetch the package index")
             }
-            else -> result(false, "Usage: pkg install|remove|list|search|info|update [package]")
+            else -> result(false, "Usage: pkg install|remove|list|search|info|update|upgrade [package]")
         }
     }
 
@@ -188,5 +189,10 @@ class BusyBoxManager(context: Context) : SimpleShell.PackageBackend {
             "-I", "$p/include/aarch64-linux-android",
             "-I", "$p/lib/tcc/include",
         )
+    }
+
+    private companion object {
+        const val PACKAGE_HINT =
+            "pkg() { echo 'Run pkg on its own line, outside if, loops and pipes' >&2; return 1; }\napt() { pkg; }"
     }
 }

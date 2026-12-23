@@ -233,7 +233,7 @@ std::string sample_and_stream(JNIEnv* env, Session* s, const std::string& prompt
     ChatFormat* chat = s->chat && s->chat->prepared(prompt) ? s->chat.get() : nullptr;
     if (chat) {
         try {
-            guided.reset(chat->start(s->sampling));
+            guided.reset(chat->start(s->sampling, maxTokens));
         } catch (const std::exception& e) {
             LOGW("tool format unavailable: %s", e.what());
         }
@@ -600,12 +600,12 @@ Java_com_coding_assistant_ai_LlamaEngine_nativeSupportsTools(JNIEnv*, jobject, j
 
 JNIEXPORT jbyteArray JNICALL
 Java_com_coding_assistant_ai_LlamaEngine_nativePrepareChat(
-        JNIEnv* env, jobject, jlong h, jbyteArray jMessages, jbyteArray jTools) {
+        JNIEnv* env, jobject, jlong h, jbyteArray jMessages, jbyteArray jTools, jboolean think) {
     auto s = acquire(h);
     if (!s || !s->chat) return to_bytes(env, "");
     std::lock_guard<std::mutex> gen_lock(s->gen_mtx);
     try {
-        return to_bytes(env, s->chat->prepare(to_string(env, jMessages), to_string(env, jTools)));
+        return to_bytes(env, s->chat->prepare(to_string(env, jMessages), to_string(env, jTools), think));
     } catch (const std::exception& e) {
         LOGW("chat template failed: %s", e.what());
         return to_bytes(env, "");

@@ -1,8 +1,6 @@
 package com.coding.assistant.net
 
 import com.coding.assistant.workspace.GitHubAuth
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runInterruptible
 import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -27,7 +25,7 @@ class Web(
         bearer: String? = null,
         jsonBody: String? = null,
         maxBytes: Int = MAX_BYTES,
-    ): Page = runInterruptible(Dispatchers.IO) {
+    ): Page {
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", agent)
@@ -38,7 +36,7 @@ class Web(
                 jsonBody?.let { post(it.toRequestBody(JSON)) }
             }
             .build()
-        client.newCall(request).execute().use { response ->
+        return client.newCall(request).read { response ->
             val body = response.body ?: throw IOException("Empty reply from $url")
             val type = body.contentType()?.toString().orEmpty()
             val source = body.source()

@@ -2,6 +2,7 @@ package com.coding.assistant.agent.tools
 
 import android.content.Context
 import android.system.Os
+import com.coding.assistant.net.read
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -91,7 +92,12 @@ class TermuxRepository(private val context: Context) {
                 prepareDirs()
                 val idx = loadIndex()
                     ?: return@withLock InstallResult(false, "Could not fetch the Termux package index (no network?)")
-                installGraph(name, idx)
+                try {
+                    installGraph(name, idx)
+                } catch (e: StalePackage) {
+                    index = null
+                    installGraph(name, loadIndex(maxAgeMs = 0) ?: throw e)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -107,22 +113,45 @@ class TermuxRepository(private val context: Context) {
         }
     }
 
-    private suspend fun installGraph(name: String, idx: Map<String, PkgEntry>): InstallResult {
-        val root = idx[name] ?: run {
-            val near = idx.keys.filter { it.contains(name) }.sorted().take(8)
-            val hint = if (near.isEmpty()) "" else " Did you mean: ${near.joinToString(", ")}?"
-            return InstallResult(false, "Package '$name' was not found.$hint")
+    suspend fun upgrade(): InstallResult = withContext(Dispatchers.IO) {
+        installMutex.withLock {
+            index = null
+            val idx = loadIndex(maxAgeMs = 0) ?: return@withLock InstallResult(false, "Could not fetch the package index")
+            try {
+                val outdated = installed.mapNotNull { idx[it] }.filter { versionOf(it.name) != it.version }
+                fetchAll(outdated)
+                InstallResult(true, if (outdated.isEmpty()) "Everything is up to date" else "Updated ${outdated.joinToString { it.name }}")
+            } catch (e: IOException) {
+                InstallResult(false, "Upgrade failed: ${e.message}")
+            }
         }
-        val pending = resolveDependencies(root, idx).filter { it.name !in installed }
-        if (pending.isEmpty()) return InstallResult(true, "$name is already installed.")
+    }
 
-        for (entry in pending) {
+    private fun versionFile(name: String) = File(manifestDir, "$name.version")
+
+    private fun versionOf(name: String): String? = versionFile(name).takeIf { it.isFile }?.readText()
+
+    private suspend fun fetchAll(entries: List<PkgEntry>) {
+        for (entry in entries) {
             currentCoroutineContext().ensureActive()
             installOne(entry)
             installed.add(entry.name)
             persistState()
         }
         rewriteShebangs()
+    }
+
+    private suspend fun installGraph(name: String, idx: Map<String, PkgEntry>): InstallResult {
+        val root = idx[name] ?: run {
+            val near = idx.keys.filter { it.contains(name) }.sorted().take(8)
+            val hint = if (near.isEmpty()) "" else " Did you mean: ${near.joinToString(", ")}?"
+            return InstallResult(false, "Package '$name' was not found.$hint")
+        }
+        val pending = resolveDependencies(root, idx)
+            .filter { entry -> entry.name !in installed || versionOf(entry.name).let { it != null && it != entry.version } }
+        if (pending.isEmpty()) return InstallResult(true, "$name is already installed.")
+
+        fetchAll(pending)
         val extra = if (pending.size > 1) " with ${pending.size - 1} dependencies" else ""
         return InstallResult(true, "Installed $name ${root.version}$extra.")
     }
@@ -138,6 +167,7 @@ class TermuxRepository(private val context: Context) {
             .filter { it !in kept }
             .forEach { File(prefix, it).delete() }
         manifest.delete()
+        versionFile(name).delete()
         return "Removed $name."
     }
 
@@ -164,7 +194,7 @@ class TermuxRepository(private val context: Context) {
         return ordered.values.toList()
     }
 
-    private fun loadIndex(maxAgeMs: Long = INDEX_MAX_AGE_MS): Map<String, PkgEntry>? {
+    private suspend fun loadIndex(maxAgeMs: Long = INDEX_MAX_AGE_MS): Map<String, PkgEntry>? {
         index?.let { return it }
         val fresh = indexFile.exists() && System.currentTimeMillis() - indexFile.lastModified() < maxAgeMs
         if (!fresh && !downloadIndex() && !indexFile.exists()) return null
@@ -177,15 +207,17 @@ class TermuxRepository(private val context: Context) {
         }
     }
 
-    private fun downloadIndex(): Boolean = try {
+    private suspend fun downloadIndex(): Boolean = try {
         val url = "$repoBase/dists/stable/main/binary-$arch/Packages.gz"
         val part = File(indexFile.path + ".part")
-        http.newCall(Request.Builder().url(url).build()).execute().use { resp ->
+        http.newCall(Request.Builder().url(url).build()).read { resp ->
             resp.isSuccessful && run {
                 part.outputStream().use { out -> resp.body!!.byteStream().copyTo(out) }
                 part.renameTo(indexFile)
             }
         }
+    } catch (e: CancellationException) {
+        throw e
     } catch (_: Exception) {
         false
     }
@@ -228,11 +260,12 @@ class TermuxRepository(private val context: Context) {
             nameOnly.ifBlank { null }
         }
 
-    private fun installOne(entry: PkgEntry) {
+    private suspend fun installOne(entry: PkgEntry) {
         val deb = File(tmpDir, entry.name.replace('/', '_') + ".deb")
         try {
             val digest = MessageDigest.getInstance("SHA-256")
-            http.newCall(Request.Builder().url("$repoBase/${entry.filename}").build()).execute().use { resp ->
+            http.newCall(Request.Builder().url("$repoBase/${entry.filename}").build()).read { resp ->
+                if (resp.code == 404) throw StalePackage("${entry.name}: this version is no longer offered")
                 if (!resp.isSuccessful) throw IOException("${entry.name}: download failed (HTTP ${resp.code})")
                 DigestInputStream(resp.body!!.byteStream(), digest).use { input ->
                     deb.outputStream().use { out -> input.copyTo(out) }
@@ -247,6 +280,7 @@ class TermuxRepository(private val context: Context) {
                 val files = untarIntoPrefix(data)
                 manifestDir.mkdirs()
                 File(manifestDir, "${entry.name}.list").writeText(files.joinToString("\n"))
+                versionFile(entry.name).writeText(entry.version)
             }
         } finally {
             deb.delete()
@@ -418,6 +452,8 @@ class TermuxRepository(private val context: Context) {
     private fun persistState() {
         try { prefix.mkdirs(); stateFile.writeText(installed.joinToString("\n")) } catch (_: Exception) {}
     }
+
+    private class StalePackage(message: String) : IOException(message)
 
     private class LimitedInputStream(private val src: InputStream, private var limit: Long) : InputStream() {
         override fun read(): Int {

@@ -100,12 +100,14 @@ private fun CodeBlock(block: MarkdownBlock.Code) {
     }
 }
 
-private fun styled(text: String): AnnotatedString = buildAnnotatedString {
+private fun styled(text: String): AnnotatedString = buildAnnotatedString { appendStyled(text) }
+
+private fun AnnotatedString.Builder.appendStyled(text: String) {
     Markdown.spans(text).forEach { span ->
         when (span) {
             is MarkdownSpan.Plain -> append(span.text)
-            is MarkdownSpan.Bold -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(span.text) }
-            is MarkdownSpan.Italic -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append(span.text) }
+            is MarkdownSpan.Bold -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { appendStyled(span.text) }
+            is MarkdownSpan.Italic -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { appendStyled(span.text) }
             is MarkdownSpan.Code -> withStyle(
                 SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 0.9.em, background = RaisedSurface),
             ) { append(span.text) }

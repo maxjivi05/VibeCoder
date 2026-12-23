@@ -21,10 +21,14 @@ class ToolWorkspace {
 
     fun write(path: String, content: String): Result<Unit> {
         val existed = files.exists(path)
-        checkpoints.capture(files, path)
+        checkpoints.capture(files, path).onFailure { return Result.failure(it) }
         return files.writeText(path, content).onSuccess {
             memory.update { it.withFile(relative(path), if (existed) "edited" else "created") }
         }
+    }
+
+    fun remember(file: File) {
+        if (project != null && !file.isDirectory && isInsideProject(file.path)) checkpoints.capture(files, relative(file.path))
     }
 
     private fun relative(path: String): String {

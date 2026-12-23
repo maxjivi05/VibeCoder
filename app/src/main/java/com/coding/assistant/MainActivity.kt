@@ -1,7 +1,9 @@
 package com.coding.assistant
 
+import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import com.coding.assistant.ui.navigation.AppNavigation
@@ -10,7 +12,8 @@ import com.coding.assistant.ui.theme.CodingAssistantTheme
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        val bars = SystemBarStyle.dark(Color.TRANSPARENT)
+        enableEdgeToEdge(bars, bars)
         val app = application as MainApplication
         setContent {
             CodingAssistantTheme { AppNavigation(app) }

@@ -96,7 +96,7 @@ class ConnectorManager(context: Context, private val githubToken: () -> String?)
         return result
     }
 
-    private fun forget(id: String) {
+    fun forget(id: String) {
         clients.remove(id)
         tools.remove(id)
     }

@@ -20,8 +20,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -54,10 +56,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -71,12 +75,15 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.coding.assistant.MainApplication
 import com.coding.assistant.R
 import com.coding.assistant.agent.AgentState
+import com.coding.assistant.agent.DiffHunk
 import com.coding.assistant.ai.ChatMessage
 import com.coding.assistant.ai.LlamaEngine
+import com.coding.assistant.downloader.ModelDownloadService
 import com.coding.assistant.monitor.ResourceMonitor
 import com.coding.assistant.ui.ChatViewModel
 import com.coding.assistant.ui.components.AppButton
 import com.coding.assistant.ui.components.AppCard
+import com.coding.assistant.ui.components.ChangesSheet
 import com.coding.assistant.ui.components.ConfirmDialog
 import com.coding.assistant.ui.components.IconTile
 import com.coding.assistant.ui.components.MessageBanner
@@ -119,8 +126,14 @@ fun ChatScreen(app: MainApplication, onOpenModels: () -> Unit, modifier: Modifie
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
 
+    val ime = WindowInsets.ime
+    val density = LocalDensity.current
+    val typing by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
+    var changes by remember { mutableStateOf<List<DiffHunk>>(emptyList()) }
+    val micDenied = stringResource(R.string.microphone_denied)
+
     val microphone = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) model.startRecording()
+        if (granted) model.startRecording() else model.error = micDenied
     }
 
     Column(modifier.fillMaxSize()) {
@@ -129,9 +142,10 @@ fun ChatScreen(app: MainApplication, onOpenModels: () -> Unit, modifier: Modifie
             busy = state.busy,
             activity = stringResource(activityOf(state.currentTool)),
             details = state.thinkingText,
+            compact = typing,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp),
         )
-        TaskPanel(memory, Modifier.padding(horizontal = 16.dp, vertical = 5.dp))
+        TaskPanel(memory, typing, Modifier.padding(horizontal = 16.dp, vertical = 5.dp))
         AnimatedContent(
             showShell, Modifier.weight(1f), label = "view",
             transitionSpec = {
@@ -166,6 +180,7 @@ fun ChatScreen(app: MainApplication, onOpenModels: () -> Unit, modifier: Modifie
                     pluralStringResource(R.plurals.files_changed, changed.size, changed.size),
                     style = MaterialTheme.typography.bodySmall, color = TextSecondary, modifier = Modifier.weight(1f),
                 )
+                TextButton(onClick = { scope.launch { changes = agent.changes() } }) { Text(stringResource(R.string.view)) }
                 TextButton(onClick = agent::undoLastTurn) { Text(stringResource(R.string.undo)) }
             }
         }
@@ -193,6 +208,7 @@ fun ChatScreen(app: MainApplication, onOpenModels: () -> Unit, modifier: Modifie
             },
         )
     }
+    if (changes.isNotEmpty()) ChangesSheet(changes) { changes = emptyList() }
     if (askForModel) {
         ConfirmDialog(
             stringResource(R.string.load_model_first), stringResource(R.string.choose_model),
@@ -200,6 +216,8 @@ fun ChatScreen(app: MainApplication, onOpenModels: () -> Unit, modifier: Modifie
         )
     }
 }
+
+private const val STREAMING = "streaming"
 
 @Composable
 private fun MessageList(
@@ -213,10 +231,18 @@ private fun MessageList(
         return
     }
     val scope = rememberCoroutineScope()
-    val following by remember { derivedStateOf { list.firstVisibleItemIndex <= 1 } }
+    val near = with(LocalDensity.current) { 72.dp.roundToPx() }
+    val following by remember(near) { derivedStateOf { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset <= near } }
     val streaming = state.streamingText.isNotBlank()
     LaunchedEffect(messages.lastOrNull()?.id, streaming) {
-        if (list.firstVisibleItemIndex <= 2) list.animateScrollToItem(0)
+        if (list.firstVisibleItemIndex <= 1 && list.firstVisibleItemScrollOffset <= near) list.animateScrollToItem(0)
+    }
+    LaunchedEffect(streaming) {
+        var height = 0
+        snapshotFlow { list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == STREAMING }?.size ?: 0 }.collect { size ->
+            if (height in 1 until size && !following) list.dispatchRawDelta((size - height).toFloat())
+            height = size
+        }
     }
     Box(Modifier.fillMaxSize()) {
         LazyColumn(
@@ -226,7 +252,7 @@ private fun MessageList(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Top),
         ) {
-            if (streaming) item(key = "streaming") { StreamingBubble(state.streamingText) }
+            if (streaming) item(key = STREAMING) { StreamingBubble(state.streamingText) }
             items(messages.asReversed(), key = { it.id }) { MessageBubble(it, Modifier.animateItem()) }
         }
         AnimatedVisibility(
@@ -260,7 +286,10 @@ private fun activityOf(tool: String?): Int = when (tool) {
 private fun EmptyChat(app: MainApplication, engineState: LlamaEngine.EngineState, onOpenModels: () -> Unit, onStarter: (String) -> Unit) {
     val workspace by app.workspaceManager.state.collectAsStateWithLifecycle()
     val selected by app.modelManager.selectedModel.collectAsStateWithLifecycle()
-    val present = app.engine.isModelPresent()
+    val download by ModelDownloadService.state.collectAsStateWithLifecycle()
+    val ready = remember(selected, download.active, engineState) { app.modelManager.loadable() }
+    val present = ready != null
+    val load = { if (ready != null) app.useModel(ready) }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -285,11 +314,11 @@ private fun EmptyChat(app: MainApplication, engineState: LlamaEngine.EngineState
         when {
             !present -> AppButton(stringResource(R.string.get_model), onOpenModels, action, icon = Icons.Default.Download)
             failed -> {
-                AppButton(stringResource(R.string.retry), app::loadModel, action)
+                AppButton(stringResource(R.string.retry), load, action)
                 AppButton(stringResource(R.string.browse_models), onOpenModels, action, primary = false)
             }
             engineState is LlamaEngine.EngineState.Uninitialized -> {
-                AppButton(stringResource(R.string.load_named, selected.name), app::loadModel, action)
+                AppButton(stringResource(R.string.load_named, ready?.name.orEmpty()), load, action)
                 AppButton(stringResource(R.string.choose_model), onOpenModels, action, primary = false)
             }
             else -> {
@@ -340,7 +369,8 @@ private fun ChatHeader(app: MainApplication, state: AgentState, showShell: Boole
                         Text(
                             listOf(
                                 state.linkedWorkspace,
-                                if (engineState is LlamaEngine.EngineState.Uninitialized) stringResource(R.string.chat_not_loaded) else selected.name,
+                                if (engineState is LlamaEngine.EngineState.Uninitialized) stringResource(R.string.chat_not_loaded)
+                                else (app.modelManager.modelFor(app.engine.currentModelPath) ?: selected).name,
                             ).filter { it.isNotBlank() }.joinToString("  ·  "),
                             style = MaterialTheme.typography.labelSmall, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
@@ -360,7 +390,7 @@ private fun ChatHeader(app: MainApplication, state: AgentState, showShell: Boole
                 ) {
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.new_session)) },
-                        onClick = { showMenu = false; app.agent.startNewSession() },
+                        onClick = { showMenu = false; app.taskGuard.run(app.agent::startNewSession) },
                     )
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.compress_context)) },
@@ -380,7 +410,7 @@ private fun ChatHeader(app: MainApplication, state: AgentState, showShell: Boole
         )
     }
 
-    if (showSessions) SessionSheet(sessions, state.sessionId, app.agent, onDismiss = { showSessions = false })
+    if (showSessions) SessionSheet(sessions, state.sessionId, app.agent, app.taskGuard, onDismiss = { showSessions = false })
     if (confirmClear) {
         ConfirmDialog(
             stringResource(R.string.clear_chat_confirm), stringResource(R.string.clear),

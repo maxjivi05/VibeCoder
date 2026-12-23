@@ -270,4 +270,12 @@
     <string name="onboarding_auto">Grant with Shizuku or root</string>
     <string name="onboarding_app">App folder only</string>
     <string name="onboarding_app_help">Clone or create projects inside VibeCoder</string>
+    <string name="channel_alerts">Approvals and finished tasks</string>
+    <string name="approval_needed">Approval needed</string>
+    <string name="task_finished">Task finished</string>
+    <string name="stop_task_confirm">This stops the running task.</string>
+    <string name="project_missing">The project \"%1$s\" could not be opened</string>
+    <string name="microphone_denied">Microphone access is off. Turn it on in Android settings.</string>
+    <string name="cancel_waiting">Waiting · Cancel</string>
+    <string name="view">View</string>
 </resources>

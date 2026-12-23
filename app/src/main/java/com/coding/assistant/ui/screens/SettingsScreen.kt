@@ -195,10 +195,12 @@ private fun PerformanceSection(app: MainApplication) {
             stringResource(R.string.use_npu), checked = settings.allowNpu && device.isSnapdragon, enabled = device.isSnapdragon,
             help = if (device.isSnapdragon) null else stringResource(R.string.npu_unavailable),
             onChange = { on ->
-                app.settings.update { it.copy(allowNpu = on) }
-                app.engine.allowNpu = on
-                if (on) app.engine.retryNpu()
-                app.reloadModel()
+                app.taskGuard.run {
+                    app.settings.update { it.copy(allowNpu = on) }
+                    app.engine.allowNpu = on
+                    if (on) app.engine.retryNpu()
+                    app.reloadModel()
+                }
             },
         )
         RowDivider()
@@ -208,9 +210,11 @@ private fun PerformanceSection(app: MainApplication) {
                 contextChoices, settings.contextLimit,
                 label = { if (it == 0) stringResource(R.string.context_auto) else shortTokens(it) },
                 onSelect = { size ->
-                    app.settings.update { it.copy(contextLimit = size) }
-                    app.engine.contextLimit = size
-                    app.reloadModel()
+                    app.taskGuard.run {
+                        app.settings.update { it.copy(contextLimit = size) }
+                        app.engine.contextLimit = size
+                        app.reloadModel()
+                    }
                 },
             )
         }

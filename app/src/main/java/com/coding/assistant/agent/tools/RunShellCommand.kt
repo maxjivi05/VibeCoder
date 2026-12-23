@@ -11,6 +11,8 @@ import com.coding.assistant.agent.ToolWorkspace
 import com.coding.assistant.agent.flag
 import com.coding.assistant.agent.int
 import com.coding.assistant.agent.word
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 class RunShellCommand(
     private val shell: SimpleShell,
@@ -41,14 +43,20 @@ class RunShellCommand(
 
     override suspend fun review(args: ToolArgs): ApprovalRequest? {
         val command = args.word("command") ?: return null
-        val risky = workspace.sandboxed || args.flag("useRoot") || RiskPolicy.needsApproval(command)
+        val risky = workspace.sandboxed || args.flag("useRoot") || RiskPolicy.needsApproval(command) ||
+            shell.writesOf(command).any { !workspace.isInsideProject(it.path) }
         return if (risky) ApprovalRequest(ApprovalRequest.Kind.COMMAND, command) else null
     }
 
     override suspend fun execute(args: ToolArgs): ToolResult {
         val command = args.word("command") ?: return ToolResult.Error("Missing required arg: command")
+        withContext(Dispatchers.IO) { shell.writesOf(command).forEach(workspace::remember) }
         val result = shell.execute(command, seconds(args), args.flag("useRoot"))
-        val output = result.output.trimEnd()
+        val output = listOfNotNull(
+            result.output.trimEnd().ifEmpty { null },
+            shell.movedTo?.let { "(now in ${it.path})" },
+            "Pass a larger timeoutSeconds if it needs longer.".takeIf { result.exitCode == SimpleShell.EXIT_TIMEOUT },
+        ).joinToString("\n")
         return if (result.exitCode == 0) ToolResult.Success(output.ifEmpty { "(finished with no output)" })
         else ToolResult.Error("exit code ${result.exitCode}\n$output".trimEnd())
     }

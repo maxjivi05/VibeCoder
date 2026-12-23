@@ -10,8 +10,10 @@ import androidx.core.app.NotificationCompat
 object Notifications {
     const val DOWNLOADS = "model_download"
     const val AGENT = "agent_work"
+    const val ALERTS = "agent_alerts"
     const val DOWNLOAD_ID = 2001
     const val AGENT_ID = 2002
+    const val ALERT_ID = 2003
 
     fun createChannels(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java)
@@ -20,6 +22,9 @@ object Notifications {
         )
         manager.createNotificationChannel(
             NotificationChannel(AGENT, context.getString(R.string.channel_agent), NotificationManager.IMPORTANCE_LOW),
+        )
+        manager.createNotificationChannel(
+            NotificationChannel(ALERTS, context.getString(R.string.channel_alerts), NotificationManager.IMPORTANCE_DEFAULT),
         )
     }
 

@@ -1,6 +1,7 @@
 package com.coding.assistant.agent
 
 import kotlinx.serialization.Serializable
+import java.util.concurrent.atomic.AtomicLong
 
 sealed class ToolResult {
     data class Success(val output: String) : ToolResult()
@@ -26,7 +27,12 @@ data class ApprovalRequest(
     val detail: String,
     val diff: DiffHunk? = null,
     val mandatory: Boolean = kind != Kind.EDIT,
+    val id: Long = ids.incrementAndGet(),
 ) {
+    private companion object {
+        val ids = AtomicLong()
+    }
+
     enum class Kind { EDIT, COMMAND, GIT, GITHUB, CONNECTOR }
 }
 

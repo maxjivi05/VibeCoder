@@ -34,6 +34,42 @@ class GitServiceTest {
     }
 
     @Test
+    fun `paths and commits stay inside a project that is part of a larger repository`() = runBlocking {
+        val root = tmp.newFolder("repo")
+        git.init(root)
+        val project = File(root, "app").apply { mkdirs() }
+        val inside = File(project, "a.txt").apply { writeText("one\n") }
+        val outside = File(root, "b.txt").apply { writeText("one\n") }
+        git.commit(root, "First", emptyList())
+        inside.writeText("two\n")
+        outside.writeText("two\n")
+        for (path in listOf("a.txt", "./a.txt", inside.path, "app/a.txt")) {
+            assertTrue(path, git.diff(project, path, false).contains("+two"))
+        }
+        assertFalse(git.diff(project, null, false).contains("b.txt"))
+        assertTrue(git.commit(project, "Second", emptyList()).startsWith("Committed"))
+        assertTrue(git.status(root).contains("b.txt"))
+        assertFalse(git.status(root).contains("a.txt"))
+        assertTrue(runCatching { git.diff(project, "../../x", false) }.isFailure)
+    }
+
+    @Test
+    fun `a commit of one path leaves other staged files alone`() = runBlocking {
+        val dir = tmp.newFolder("p")
+        git.init(dir)
+        listOf("a.txt", "b.txt", "c.txt").forEach { File(dir, it).writeText("one\n") }
+        git.commit(dir, "First", emptyList())
+        File(dir, "a.txt").writeText("two\n")
+        File(dir, "b.txt").writeText("two\n")
+        org.eclipse.jgit.api.Git.open(dir).use { it.add().addFilepattern("b.txt").call() }
+        assertTrue(git.commit(dir, "Only a", listOf("a.txt")).startsWith("Committed"))
+        assertTrue(git.status(dir).contains("Staged (1)"))
+        File(dir, "c.txt").delete()
+        assertTrue(git.commit(dir, "Drop c", listOf("c.txt")).startsWith("Committed"))
+        assertTrue(git.status(dir).contains("Staged (1)"))
+    }
+
+    @Test
     fun `tokens only go to github over https`() {
         assertTrue(GitHubAuth.isGitHub("https://github.com/a/b"))
         for (url in listOf("http://github.com/a/b", "https://github.com.evil.io/a", "https://x@github.com/a", "https://evil.io/github.com")) {

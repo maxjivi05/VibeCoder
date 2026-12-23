@@ -102,7 +102,7 @@ fun WorkspaceScreen(app: MainApplication, onOpened: () -> Unit) {
         ScreenHeader(project?.rootPath?.substringAfterLast('/') ?: stringResource(R.string.tab_workspace)) {
             if (project != null) {
                 IconTile(Icons.Default.Refresh, stringResource(R.string.refresh), { app.scope.launch { manager.refresh() } })
-                IconTile(Icons.Default.Close, stringResource(R.string.close_project), manager::clearWorkspace)
+                IconTile(Icons.Default.Close, stringResource(R.string.close_project), { app.taskGuard.run(manager::clearWorkspace) })
             }
         }
         AnimatedVisibility(visible = state.isIndexing) {
@@ -144,7 +144,9 @@ private fun ProjectList(app: MainApplication, busy: Boolean, onOpened: () -> Uni
 
     fun open(action: suspend () -> Result<*>) {
         error = null
-        app.scope.launch { if (action().isSuccess) withContext(Dispatchers.Main) { onOpened() } }
+        app.taskGuard.run {
+            app.scope.launch { if (action().isSuccess) withContext(Dispatchers.Main) { onOpened() } }
+        }
     }
 
     val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->

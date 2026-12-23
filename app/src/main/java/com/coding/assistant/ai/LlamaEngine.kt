@@ -83,13 +83,12 @@ class LlamaEngine(
 
     fun isInitialized(): Boolean = handle != 0L && _state.value is EngineState.Ready
 
-    fun isModelPresent(): Boolean = try { File(activeModelPath).exists() } catch (_: Exception) { false }
-
     val currentModelPath: String get() = activeModelPath
 
     val contextTokens: Int get() = loadedContext.takeIf { it > 0 } ?: MemoryPlanner.MIN_CONTEXT
 
-    val genTokens: Int get() = MAX_GEN_TOKENS.coerceAtMost(contextTokens / 3).coerceAtLeast(256)
+    val genTokens: Int
+        get() = maxOf(minOf(MAX_GEN_TOKENS, contextTokens / 3), minOf(MAX_LONG_GEN_TOKENS, contextTokens / 4), 256)
 
     val promptBudgetTokens: Int get() = (contextTokens - genTokens - 64).coerceAtLeast(512)
 
@@ -248,10 +247,10 @@ class LlamaEngine(
             ?: (text.length / 4)
     }
 
-    override fun prepareChat(messages: String, tools: String): String? {
+    override fun prepareChat(messages: String, tools: String, think: Boolean): String? {
         val h = handle
         if (h == 0L) return null
-        return runCatching { nativePrepareChat(h, messages.toByteArray(), tools.toByteArray()).toString(Charsets.UTF_8) }
+        return runCatching { nativePrepareChat(h, messages.toByteArray(), tools.toByteArray(), think).toString(Charsets.UTF_8) }
             .getOrNull()?.takeIf { it.isNotEmpty() }
     }
 
@@ -389,7 +388,7 @@ class LlamaEngine(
     private external fun nativePrefillTps(handle: Long): Float
     private external fun nativeCountTokens(handle: Long, text: ByteArray): Int
     private external fun nativeSupportsTools(handle: Long): Boolean
-    private external fun nativePrepareChat(handle: Long, messages: ByteArray, tools: ByteArray): ByteArray
+    private external fun nativePrepareChat(handle: Long, messages: ByteArray, tools: ByteArray, think: Boolean): ByteArray
     private external fun nativeApplyChatTemplate(
         handle: Long, roles: Array<ByteArray>, contents: Array<ByteArray>, addAssistant: Boolean,
     ): ByteArray
@@ -408,6 +407,7 @@ class LlamaEngine(
     companion object {
         private const val TAG = "LlamaEngine"
         private const val MAX_GEN_TOKENS = 4096
+        private const val MAX_LONG_GEN_TOKENS = 8192
         private const val MAX_HTP_SESSIONS = 4
         private const val MB = 1024L * 1024L
         private const val IDLE_PAGE_OUT_BYTES = 2048L * MB

@@ -6,6 +6,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.content.ContextCompat
 import com.coding.assistant.Notifications
 import com.coding.assistant.R
@@ -15,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -26,6 +28,7 @@ data class DownloadState(
     val bytes: Long = 0,
     val total: Long = 0,
     val error: String? = null,
+    val repo: String = "",
 ) {
     enum class Phase { IDLE, DOWNLOADING, VERIFYING }
 
@@ -40,48 +43,78 @@ class ModelDownloadService : Service() {
     private val downloader = ModelDownloader()
     private val queue = ArrayDeque<Item>()
     private var worker: Job? = null
+    private var restarting: Job? = null
+    private var current: Item? = null
+    private var wakeLock: PowerManager.WakeLock? = null
     private var lastNotified = 0L
+    private var latestStart = 0
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        latestStart = startId
         startForeground(Notifications.DOWNLOAD_ID, notification(_state.value))
         if (intent?.action == ACTION_CANCEL) {
-            finish(DownloadState())
+            cancelRepo(intent.getStringExtra(EXTRA_REPO) ?: current?.repo)
             return START_NOT_STICKY
+        }
+        if (wakeLock == null) {
+            wakeLock = getSystemService(PowerManager::class.java)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "VibeCoder:download").apply { acquire(MAX_WAKE_MS) }
         }
         val repo = intent?.getStringExtra(EXTRA_REPO)
         val sources = intent?.getStringArrayExtra(EXTRA_SOURCES).orEmpty()
         intent?.getStringArrayExtra(EXTRA_FILES).orEmpty().zip(sources).forEach { (name, source) ->
             if (repo != null) Item(repo, source, name).let { if (it !in queue && it.fileName != _state.value.fileName) queue += it }
         }
-        if (worker?.isActive != true) worker = scope.launch { drain() }
+        publishQueue()
+        if (worker?.isActive != true && restarting?.isActive != true) worker = scope.launch { drain() }
         return START_NOT_STICKY
+    }
+
+    private fun publishQueue() {
+        _queued.value = queue.map { it.repo }.toSet()
+    }
+
+    private fun cancelRepo(repo: String?) {
+        queue.removeAll { it.repo == repo }
+        publishQueue()
+        if (current != null && current?.repo != repo) return
+        val previous = restarting
+        restarting = scope.launch {
+            previous?.join()
+            worker?.cancelAndJoin()
+            current = null
+            worker = launch { drain() }
+        }
     }
 
     private suspend fun drain() {
         val dir = File(filesDir, "models").apply { mkdirs() }
+        var failure: String? = null
         while (true) {
             val item = queue.removeFirstOrNull() ?: break
+            current = item
+            publishQueue()
             val target = File(dir, item.fileName)
             if (target.exists()) continue
-            show(DownloadState(DownloadState.Phase.DOWNLOADING, item.fileName))
+            show(DownloadState(DownloadState.Phase.DOWNLOADING, item.fileName, repo = item.repo))
             try {
-                downloader.download(
+                downloader.downloadWithRetries(
                     url = "https://huggingface.co/${item.repo}/resolve/main/${item.source}",
                     target = target,
-                    onProgress = { bytes, total -> show(DownloadState(DownloadState.Phase.DOWNLOADING, item.fileName, bytes, total)) },
+                    onProgress = { bytes, total -> show(DownloadState(DownloadState.Phase.DOWNLOADING, item.fileName, bytes, total, repo = item.repo)) },
                     onVerify = { show(_state.value.copy(phase = DownloadState.Phase.VERIFYING)) },
                 )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: ModelDownloader.NotEnoughStorage) {
-                finish(DownloadState(error = getString(R.string.not_enough_storage)))
-                return
+                queue.clear()
+                failure = getString(R.string.not_enough_storage)
             } catch (e: Exception) {
-                finish(DownloadState(error = getString(R.string.download_failed, item.fileName, e.message.orEmpty())))
-                return
+                queue.removeAll { it.repo == item.repo }
+                failure = getString(R.string.download_failed, item.fileName, e.message.orEmpty())
             }
         }
-        finish(DownloadState())
+        finish(DownloadState(error = failure))
     }
 
     private fun show(state: DownloadState) {
@@ -94,10 +127,11 @@ class ModelDownloadService : Service() {
     }
 
     private fun finish(state: DownloadState) {
-        queue.clear()
+        current = null
+        publishQueue()
         _state.value = state
         stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        stopSelf(latestStart)
     }
 
     private fun notification(state: DownloadState): Notification {
@@ -116,6 +150,9 @@ class ModelDownloadService : Service() {
 
     override fun onDestroy() {
         scope.cancel()
+        wakeLock?.let { if (it.isHeld) it.release() }
+        wakeLock = null
+        _queued.value = emptySet()
         if (_state.value.active) _state.value = DownloadState()
         super.onDestroy()
     }
@@ -125,10 +162,14 @@ class ModelDownloadService : Service() {
         private const val EXTRA_REPO = "repo"
         private const val EXTRA_FILES = "files"
         private const val EXTRA_SOURCES = "sources"
+        private const val MAX_WAKE_MS = 6L * 60L * 60L * 1000L
         private const val UPDATE_INTERVAL_MS = 400L
 
         private val _state = MutableStateFlow(DownloadState())
         val state: StateFlow<DownloadState> = _state
+
+        private val _queued = MutableStateFlow<Set<String>>(emptySet())
+        val queued: StateFlow<Set<String>> = _queued
 
         fun startDownload(context: Context, repo: String, sourceByFile: Map<String, String>) {
             val intent = Intent(context, ModelDownloadService::class.java)
@@ -141,8 +182,9 @@ class ModelDownloadService : Service() {
         private fun cancelIntent(context: Context) =
             Intent(context, ModelDownloadService::class.java).setAction(ACTION_CANCEL)
 
-        fun cancelDownload(context: Context) {
-            if (_state.value.active) ContextCompat.startForegroundService(context, cancelIntent(context))
+        fun cancelDownload(context: Context, repo: String? = null) {
+            if (!_state.value.active || (repo != null && repo !in _queued.value && repo != _state.value.repo)) return
+            ContextCompat.startForegroundService(context, cancelIntent(context).apply { repo?.let { putExtra(EXTRA_REPO, it) } })
         }
 
         fun dismissError() {

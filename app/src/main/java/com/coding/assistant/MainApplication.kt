@@ -1,6 +1,7 @@
 package com.coding.assistant
 
 import android.app.Application
+import com.coding.assistant.agent.AgentAlerts
 import com.coding.assistant.agent.AgentLoop
 import com.coding.assistant.agent.AgentService
 import com.coding.assistant.agent.SessionStore
@@ -24,6 +25,7 @@ import com.coding.assistant.ai.ChatSession
 import com.coding.assistant.ai.LlamaEngine
 import com.coding.assistant.ai.LlamaEngineConfig
 import com.coding.assistant.ai.MemoryFit
+import com.coding.assistant.connectors.ConnectorCatalog
 import com.coding.assistant.connectors.ConnectorManager
 import com.coding.assistant.db.AppDatabase
 import com.coding.assistant.downloader.CatalogModel
@@ -36,6 +38,7 @@ import com.coding.assistant.downloader.ModelSpeed
 import com.coding.assistant.monitor.ResourceMonitor
 import com.coding.assistant.net.Web
 import com.coding.assistant.permissions.PermissionManager
+import com.coding.assistant.ui.TaskGuard
 import com.coding.assistant.workspace.GitCredentialManager
 import com.coding.assistant.workspace.GitService
 import com.coding.assistant.workspace.WorkspaceManager
@@ -49,7 +52,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -76,6 +78,9 @@ class MainApplication : Application() {
     lateinit var engine: LlamaEngine
         private set
     lateinit var agent: AgentLoop
+        private set
+
+    lateinit var taskGuard: TaskGuard
         private set
 
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -108,6 +113,7 @@ class MainApplication : Application() {
             it.projectorFor = modelManager::projectorFor
         }
         agent = buildAgent(git, web)
+        taskGuard = TaskGuard(agent, scope)
         observe()
         agent.session.setGitHubContext(gitCredentialManager.hasGitHubToken())
         start()
@@ -137,12 +143,14 @@ class MainApplication : Application() {
             engine = engine,
             workspace = workspace,
             tools = tools,
-            store = SessionStore(AppDatabase.getInstance(this)),
+            store = SessionStore(AppDatabase.getInstance(this), listOf("attachments", "recordings").map { File(filesDir, it) }),
             settings = settings,
             shell = shell,
             git = git,
             projectContext = workspaceManager::describeProject,
-            openProject = { path -> if (File(path).isDirectory) workspaceManager.openRepo(File(path)) },
+            projectKey = workspaceManager::activeKey,
+            projectName = workspaceManager::activeName,
+            openProject = workspaceManager::openKey,
         )
     }
 
@@ -161,6 +169,8 @@ class MainApplication : Application() {
     }
 
     private fun observe() {
+        val alerts = AgentAlerts(this).also(::registerActivityLifecycleCallbacks)
+        scope.launch { alerts.watch(agent) }
         scope.launch {
             combine(workspaceManager.state.map { it.activeProject }, settings.state.map { it.sandbox }) { project, sandbox ->
                 project to sandbox
@@ -177,8 +187,8 @@ class MainApplication : Application() {
             }
         }
         scope.launch {
-            agent.state.map { it.busy }.distinctUntilChanged().drop(1).collect { busy ->
-                runCatching { AgentService.setRunning(this@MainApplication, busy) }
+            agent.state.map { it.busy }.distinctUntilChanged().filter { it }.collect {
+                runCatching { AgentService.start(this@MainApplication) }
             }
         }
         scope.launch {
@@ -190,8 +200,7 @@ class MainApplication : Application() {
     }
 
     private fun recordSpeed(perf: LlamaEngine.PerfStats) {
-        val file = File(engine.currentModelPath).name
-        val model = (modelManager.catalog.value.models + modelManager.imported.value).firstOrNull { it.fileName == file } ?: return
+        val model = modelManager.modelFor(engine.currentModelPath) ?: return
         modelSpeed.record(model, perf.decodeTps.toDouble(), typical = engine.lastPlan?.fit != MemoryFit.PAGED)
     }
 
@@ -235,9 +244,7 @@ class MainApplication : Application() {
 
     fun deleteModel(model: CatalogModel): Job {
         val path = modelManager.getModelFile(model.fileName).absolutePath
-        if (ModelDownloadService.state.value.fileName in listOf(model.fileName, model.mmprojFile)) {
-            ModelDownloadService.cancelDownload(this)
-        }
+        ModelDownloadService.cancelDownload(this, model.hfRepo)
         return scope.launch {
             if (engine.currentModelPath == path) {
                 agent.cancelGeneration()
@@ -253,6 +260,7 @@ class MainApplication : Application() {
 
     fun setGitHubToken(token: String) {
         gitCredentialManager.setGitHubToken(token)
+        connectors.forget(ConnectorCatalog.GITHUB)
         agent.session.setGitHubContext(gitCredentialManager.hasGitHubToken())
         refreshGitEnv()
     }

@@ -9,17 +9,25 @@ import androidx.core.content.ContextCompat
 import com.coding.assistant.MainApplication
 import com.coding.assistant.Notifications
 import com.coding.assistant.R
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 class AgentService : Service() {
+    private val scope = MainScope()
+    private var watcher: Job? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForeground(Notifications.AGENT_ID, notification())
         val agent = (application as MainApplication).agent
         if (intent?.action == ACTION_STOP) agent.cancelGeneration()
-        if (!agent.state.value.busy) {
-            stopSelf()
-            return START_NOT_STICKY
+        watcher?.cancel()
+        watcher = scope.launch {
+            agent.state.first { !it.busy }
+            stopSelf(startId)
         }
         if (wakeLock == null) {
             wakeLock = getSystemService(PowerManager::class.java)
@@ -40,6 +48,7 @@ class AgentService : Service() {
     override fun onDestroy() {
         wakeLock?.let { if (it.isHeld) it.release() }
         wakeLock = null
+        scope.cancel()
         super.onDestroy()
     }
 
@@ -49,9 +58,7 @@ class AgentService : Service() {
         private const val ACTION_STOP = "stop"
         private const val MAX_WAKE_MS = 60L * 60L * 1000L
 
-        fun setRunning(context: Context, running: Boolean) {
-            val intent = Intent(context, AgentService::class.java)
-            if (running) ContextCompat.startForegroundService(context, intent) else context.stopService(intent)
-        }
+        fun start(context: Context) =
+            ContextCompat.startForegroundService(context, Intent(context, AgentService::class.java))
     }
 }

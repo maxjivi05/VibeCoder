@@ -7,7 +7,7 @@ object EditPlanner {
 
     private const val HINT_LINES = 12
 
-    fun plan(original: String, find: String, replacement: String, replaceAll: Boolean): Result<Edit> {
+    fun plan(original: String, find: String, replacement: String, replaceAll: Boolean, asPattern: Boolean = false): Result<Edit> {
         if (find.isEmpty()) return fail("findText is empty. Copy the exact lines to replace from the file.")
         val crlf = original.contains("\r\n")
         val text = if (crlf) original.replace("\r\n", "\n") else original
@@ -16,7 +16,7 @@ object EditPlanner {
 
         val edit = literal(text, target, insert, replaceAll)
             ?: looseIndent(text, target, insert)
-            ?: regex(text, target, insert, replaceAll)
+            ?: (if (asPattern) regex(text, target, insert, replaceAll) else null)
             ?: return fail("findText was not found. ${nearest(text, target)}")
 
         return edit.mapCatching {
@@ -38,7 +38,7 @@ object EditPlanner {
 
     private fun looseIndent(text: String, find: String, insert: String): Result<Edit>? {
         val wanted = find.trim('\n').lines()
-        if (wanted.size < 2) return null
+        if (wanted.all { it.isBlank() }) return null
         val lines = text.lines()
         val starts = (0..lines.size - wanted.size).filter { at ->
             wanted.indices.all { lines[at + it].trim() == wanted[it].trim() }
@@ -46,16 +46,25 @@ object EditPlanner {
         if (starts.size != 1) return null
         val at = starts.single()
         val pivot = wanted.indexOfFirst { it.isNotBlank() }.coerceAtLeast(0)
-        val shift = indentOf(lines[at + pivot]).removePrefix(indentOf(wanted[pivot]))
-        val body = insert.trim('\n').lines().map { if (it.isBlank()) it else shift + it }
+        val given = indentOf(wanted[pivot])
+        val actual = indentOf(lines[at + pivot])
+        val body = insert.trim('\n').lines().map { line ->
+            when {
+                line.isBlank() -> line
+                line.startsWith(given) -> actual + line.removePrefix(given)
+                else -> actual + line.trimStart()
+            }
+        }
         val result = lines.take(at) + body + lines.drop(at + wanted.size)
         return Result.success(Edit(result.joinToString("\n"), 1))
     }
 
     private fun regex(text: String, find: String, insert: String, all: Boolean): Result<Edit>? {
         val pattern = runCatching { Regex(find, RegexOption.MULTILINE) }.getOrNull() ?: return null
-        val matches = runCatching { pattern.findAll(text).filter { it.value.isNotEmpty() }.count() }.getOrDefault(0)
-        if (matches == 0) return null
+        val found = runCatching { pattern.findAll(text).map { it.value.isEmpty() }.toList() }.getOrDefault(emptyList())
+        if (found.isEmpty()) return null
+        if (found.any { it }) return fail("the pattern can match empty text. Make it more specific.")
+        val matches = found.size
         if (matches > 1 && !all) {
             return fail("findText matches $matches places as a pattern. Make it unique or set replaceAll to true.")
         }

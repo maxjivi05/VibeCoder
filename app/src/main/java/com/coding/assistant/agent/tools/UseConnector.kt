@@ -41,16 +41,14 @@ class UseConnector(private val connectors: ConnectorManager) : AgentTool {
         return connectors.active().firstOrNull { it.id.equals(id, true) || it.name.equals(id, true) }
     }
 
-    private suspend fun tool(connector: Connector, args: ToolArgs): McpTool? =
-        connectors.toolsOf(connector.id).getOrNull()?.firstOrNull { it.name == args.word("tool") }
-
     override suspend fun review(args: ToolArgs): ApprovalRequest? {
         val connector = connector(args) ?: return null
-        val tool = tool(connector, args) ?: return null
-        val arguments = args.text("arguments") ?: return null
+        val name = args.word("tool") ?: return null
+        val tool = connectors.toolsOf(connector.id).getOrThrow().firstOrNull { it.name == name } ?: return null
+        val arguments = args.text("arguments") ?: if (required(tool).isEmpty()) "" else return null
         val canChangeThings = !tool.readOnly && (connector.custom || connectors.hasToken(connector.id))
         return if (!canChangeThings) null
-        else ApprovalRequest(ApprovalRequest.Kind.CONNECTOR, "${connector.name}: ${tool.name}\n$arguments")
+        else ApprovalRequest(ApprovalRequest.Kind.CONNECTOR, "${connector.name}: ${tool.name}\n$arguments".trimEnd())
     }
 
     override suspend fun execute(args: ToolArgs): ToolResult {
@@ -82,7 +80,8 @@ class UseConnector(private val connectors: ConnectorManager) : AgentTool {
 
     private fun list(connector: Connector, tools: List<McpTool>): String = buildString {
         appendLine("Tools of ${connector.id}:")
-        tools.forEach { appendLine("- ${it.name}: ${it.description.lineSequence().firstOrNull().orEmpty().take(120)}") }
+        if (tools.size > MAX_DESCRIBED) append(tools.joinToString(", ") { it.name })
+        else tools.forEach { appendLine("- ${it.name}: ${it.description.lineSequence().firstOrNull().orEmpty().take(120)}") }
     }.trimEnd()
 
     private fun describe(tool: McpTool): String = buildString {
@@ -97,4 +96,8 @@ class UseConnector(private val connectors: ConnectorManager) : AgentTool {
             appendLine("- $key ($type${if (key in needed) ", required" else ""})$options $about".trimEnd())
         }
     }.trimEnd()
+
+    private companion object {
+        const val MAX_DESCRIBED = 40
+    }
 }

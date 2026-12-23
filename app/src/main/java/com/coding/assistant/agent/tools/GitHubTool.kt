@@ -66,8 +66,8 @@ class GitHubTool(
     }
 
     private fun repoOf(args: ToolArgs): String? {
-        val given = args.word("repo")?.let { GitHubAuth.normalizeRepoUrl(it) }
-        val remote = given ?: workspace.project?.let { GitInfo.remoteOf(it.path) }?.let(GitHubAuth::normalizeRepoUrl)
+        val source = args.word("repo") ?: workspace.project?.let { GitInfo.remoteOf(it.path) }
+        val remote = source?.let(GitHubAuth::normalizeRepoUrl)
         return remote?.takeIf(GitHubAuth::isGitHub)?.let(GitInfo::slugOf)?.takeIf { it.isNotBlank() }
     }
 
@@ -96,7 +96,10 @@ class GitHubTool(
                 return list(get(url("user", "repos", query = mapOf("sort" to "pushed"))), line = ::repoLine)
             }
         }
-        val repo = repoOf(args) ?: throw IOException("Pass repo as owner/name; the open project has no GitHub remote")
+        val repo = repoOf(args) ?: throw IOException(
+            args.word("repo")?.let { "\"$it\" is not a repository. Pass repo as owner/name" }
+                ?: "Pass repo as owner/name; the open project has no GitHub remote",
+        )
         val (owner, repoName) = repo.split('/', limit = 2)
         fun repoUrl(vararg parts: String, query: Map<String, String> = emptyMap()) =
             url("repos", owner, repoName, *parts, query = query)
@@ -111,12 +114,16 @@ class GitHubTool(
                 if (path.isEmpty()) need("path")
                 raw(repoUrl("contents", *path, query = ref), "application/vnd.github.raw+json")
             }
-            "issues" -> list(get(repoUrl("issues", query = mapOf("state" to "open"))), keep = { "pull_request" !in it }, line = ::issueLine)
+            "issues" -> list(get(repoUrl("issues", query = mapOf("state" to "open", "per_page" to "100"))), keep = { "pull_request" !in it }, line = ::issueLine)
             "pulls" -> list(get(repoUrl("pulls", query = mapOf("state" to "open"))), line = ::issueLine)
-            "issue", "pull" -> thread(
-                get(repoUrl(if (action == "pull") "pulls" else "issues", number().toString())) as JsonObject,
-                get(repoUrl("issues", number().toString(), "comments")),
-            )
+            "issue", "pull" -> {
+                val item = get(repoUrl(if (action == "pull") "pulls" else "issues", number().toString())) as JsonObject
+                val pages = ((item.str("comments").toIntOrNull() ?: 0) + PAGE - 1) / PAGE
+                val recent = (maxOf(1, pages - 1)..maxOf(1, pages)).flatMap { page ->
+                    get(repoUrl("issues", number().toString(), "comments", query = mapOf("page" to page.toString()))) as JsonArray
+                }
+                thread(item, JsonArray(recent))
+            }
             "pull_diff" -> raw(repoUrl("pulls", number().toString()), "application/vnd.github.diff")
             "create_issue" -> created(post(repoUrl("issues"), buildJsonObject {
                 put("title", need("title"))

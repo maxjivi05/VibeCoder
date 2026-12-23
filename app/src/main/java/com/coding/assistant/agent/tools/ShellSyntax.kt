@@ -5,6 +5,8 @@ object ShellSyntax {
 
     private val compound = Regex("""(?:^|[;&|\n]\s*)(?:if|for|while|until|case|function|\{|\()""")
 
+    private val redirect = Regex("""(?:\d|&)?(?:>>?|<)\s*(?:&\d|\S+)""")
+
     fun isCompound(command: String): Boolean = compound.containsMatchIn(command.trim()) || "<<" in command
 
     fun split(command: String): List<Segment> {
@@ -34,6 +36,9 @@ object ShellSyntax {
                     if (c == quote) quote = null
                 }
                 c == '\'' || c == '"' || c == '`' -> { quote = c; current.append(c) }
+                c == '#' && (current.isEmpty() || current.last().isWhitespace()) -> {
+                    while (i + 1 < command.length && command[i + 1] != '\n') i++
+                }
                 c == '(' -> { depth++; current.append(c) }
                 c == ')' -> { depth--; current.append(c) }
                 depth > 0 -> current.append(c)
@@ -47,6 +52,8 @@ object ShellSyntax {
         push("")
         return out
     }
+
+    fun withoutRedirects(segment: String): String = segment.substringBefore('|').replace(redirect, " ")
 
     fun words(segment: String): List<String> {
         val out = mutableListOf<String>()

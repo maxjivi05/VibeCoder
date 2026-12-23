@@ -74,6 +74,38 @@ class ShellTest {
     }
 
     @Test
+    fun `a new turn starts in the project folder again`() {
+        File(home, "sub").mkdirs()
+        run("cd sub")
+        assertEquals("sub", shell.movedTo?.name)
+        shell.returnToBase()
+        assertEquals(null, shell.movedTo)
+    }
+
+    @Test
+    fun `package commands ignore redirects pipes and comments`() {
+        assertEquals("pkg install -y python", ShellSyntax.withoutRedirects("pkg install -y python 2>&1 | tail -3").trim())
+        assertEquals("pkg install a", ShellSyntax.withoutRedirects("pkg install a > /dev/null").trim())
+        assertEquals(listOf("pkg install a"), ShellSyntax.split("# don't stop\npkg install a").map { it.text })
+    }
+
+    @Test
+    fun `written files are recognised`() {
+        val dir = File("/work/p")
+        val home = File("/home/me")
+        fun targets(command: String) = ShellWrites.targets(command, dir, home).map { it.path }
+        assertEquals(listOf("/sdcard/a.txt"), targets("echo x > /sdcard/a.txt"))
+        assertEquals(listOf("/work/p/log"), targets("npm test 2>&1 >> log"))
+        assertEquals(listOf("/sdcard/b"), targets("cd /sdcard && echo 'a > c' | tee b"))
+        assertEquals(listOf("/home/me/x"), targets("cp a.txt ~/x"))
+        assertEquals(listOf("/work/p/src/a.kt"), targets("sed -i 's/a/b/' src/a.kt"))
+        assertEquals(listOf("/work/x"), targets("mkdir ../x"))
+        assertEquals(listOf("/tmp/y"), targets("curl -fsSLo /tmp/y https://a.b"))
+        assertEquals(listOf("/work/p/page.html"), targets("cat > page.html <<'EOF'\n<b>/etc/x</b> > /etc/y\nEOF\nls"))
+        assertEquals(emptyList<String>(), targets("grep -rn 'x => /y' src 2>/dev/null | head; node -e \"a => 1\""))
+    }
+
+    @Test
     fun `long output keeps its start and end`() {
         val buffer = OutputBuffer(10, 10)
         buffer.append("START" + "x".repeat(100) + "END")

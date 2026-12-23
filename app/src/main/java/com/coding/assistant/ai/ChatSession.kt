@@ -54,6 +54,7 @@ class ChatSession(
     private var lastTimestamp = 0L
     @Volatile var taskState: () -> String = { "" }
     @Volatile var notices: List<String> = emptyList()
+    @Volatile var stoppedMark: String = ""
     private val _messagesState = MutableStateFlow<List<ChatMessage>>(emptyList())
     val messages: StateFlow<List<ChatMessage>> = _messagesState
 
@@ -152,9 +153,10 @@ class ChatSession(
 
     @Synchronized
     fun collectMediaPaths(): List<String> =
-        _messages.lastOrNull { it.role == MessageRole.USER }?.mediaPaths.orEmpty()
+        _messages.getOrNull(currentTurnIndex())?.mediaPaths.orEmpty()
 
-    private fun currentTurnIndex(): Int = _messages.indexOfLast { it.role == MessageRole.USER }
+    private fun currentTurnIndex(): Int = _messages.indexOfLast { it.role == MessageRole.USER && it.uiVisible }
+        .takeIf { it >= 0 } ?: _messages.indexOfLast { it.role == MessageRole.USER }
 
     @Synchronized
     fun addAssistantMessage(
@@ -191,6 +193,7 @@ class ChatSession(
 
     @Synchronized
     fun restore(messages: List<ChatMessage>, summary: ChatMessage? = null, coveredUntil: Long = 0L) {
+        unsupportedModel = null
         _messages.clear()
         transcript.clear()
         summary?.let { _messages.add(it.copy(tokenCount = tokensOf(it))) }
@@ -230,9 +233,11 @@ class ChatSession(
     }
 
     private fun shrinkCurrentTurn(maxPromptTokens: Int): Boolean {
+        if (promptTokens() <= maxPromptTokens) return false
+        val target = maxPromptTokens * TRIM_TO_PERCENT / 100
         var changed = false
         for (idx in _messages.indices.drop(currentTurnIndex() + 1).dropLast(2)) {
-            if (promptTokens() <= maxPromptTokens) break
+            if (promptTokens() <= target) break
             val msg = _messages[idx]
             val shrunk = when {
                 msg.role == MessageRole.TOOL && msg.content != TRIMMED_RESULT ->
@@ -276,13 +281,16 @@ class ChatSession(
         }
 
         for ((i, msg) in _messages.withIndex()) {
-            if (msg.role != MessageRole.TOOL) waiting.clear()
+            if (msg.role != MessageRole.TOOL) {
+                waiting.forEach { out += Turn("tool", NOT_RUN, answers = it) }
+                waiting.clear()
+            }
             when (msg.role) {
                 MessageRole.SYSTEM -> push("system", msg.content)
                 MessageRole.USER -> push("user", userContent(msg, i == currentTurn))
                 MessageRole.ASSISTANT -> when {
                     isNotice(msg) -> Unit
-                    msg.toolCalls.isEmpty() -> push("assistant", msg.content)
+                    msg.toolCalls.isEmpty() -> push("assistant", withoutMark(msg.content))
                     else -> {
                         val calls = msg.toolCalls.mapIndexed { n, call -> call.copy(id = callId(i, n)) }
                         waiting += calls
@@ -308,6 +316,9 @@ class ChatSession(
 
     private fun isNotice(msg: ChatMessage): Boolean =
         msg.role == MessageRole.ASSISTANT && notices.any { msg.content.startsWith(it) }
+
+    private fun withoutMark(text: String): String =
+        if (stoppedMark.isEmpty()) text else text.removeSuffix(stoppedMark).trimEnd()
 
     private data class Turn(
         val role: String,
@@ -361,7 +372,7 @@ class ChatSession(
             when (msg.role) {
                 MessageRole.SYSTEM -> push("system", msg.content)
                 MessageRole.USER -> push("user", userContent(msg, i == currentTurn))
-                MessageRole.ASSISTANT -> if (!isNotice(msg)) push("assistant", assistantContent(msg))
+                MessageRole.ASSISTANT -> if (!isNotice(msg)) push("assistant", withoutMark(assistantContent(msg)))
                 MessageRole.TOOL -> push("user", "$TOOL_RESULT${msg.toolResult ?: msg.content}")
             }
         }
@@ -369,8 +380,8 @@ class ChatSession(
         return render(roles, contents)
     }
 
-    fun render(roles: List<String>, contents: List<String>): String =
-        engine.prepareChat(JsonArray(roles.zip(contents) { role, content -> Turn(role, content).toJson() }).toString(), "")
+    fun render(roles: List<String>, contents: List<String>, think: Boolean = true): String =
+        engine.prepareChat(JsonArray(roles.zip(contents) { role, content -> Turn(role, content).toJson() }).toString(), "", think)
             ?: ChatTemplates.render(engine.architecture, roles, contents, engine::applyChatTemplate)
 
     private fun userContent(msg: ChatMessage, isCurrentTurn: Boolean): String {
@@ -392,6 +403,7 @@ class ChatSession(
 
     @Synchronized
     fun reset() {
+        unsupportedModel = null
         _messages.clear()
         transcript.clear()
         upsertSystemMessage()
@@ -408,6 +420,8 @@ class ChatSession(
         const val TURN_OVERHEAD = 6
         const val TOOL_RESULT = "TOOL RESULT:\n"
         const val MEDIA_TOKENS = 300
+        const val TRIM_TO_PERCENT = 75
+        const val NOT_RUN = "(stopped before this ran)"
         const val TRIMMED_RESULT = "(older tool output removed to free context; call the tool again if needed)"
         const val TRIMMED_ARGS = "{\"note\": \"arguments removed to free context\"}"
         const val TRIMMED_ARGS_AT = 400

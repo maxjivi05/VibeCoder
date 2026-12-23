@@ -35,7 +35,7 @@ class ContextCompressor {
     }
 
     private fun splitIndex(chat: List<ChatMessage>, keepTokens: Int): Int {
-        val turns = chat.indices.filter { chat[it].role == MessageRole.USER }
+        val turns = chat.indices.filter { chat[it].role == MessageRole.USER && chat[it].uiVisible }
         var split = turns.lastOrNull() ?: return 0
         for (start in turns.asReversed().drop(1)) {
             if (chat.subList(start, chat.size).sumOf { it.tokenCount } > keepTokens) break
@@ -58,12 +58,20 @@ class ContextCompressor {
 
     fun applyCompression(summary: String, prep: CompressionPrep): CompressionResult {
         val message = summaryMessage(summary, prep.toSummarize.size)
+            .let { if (summary.isBlank()) it.copy(content = "${it.content}\n${outline(prep)}".trimEnd()) else it }
         return CompressionResult(
             summary = message.copy(tokenCount = message.content.length / 4),
             retainedMessages = prep.systemMessages + message.copy(tokenCount = message.content.length / 4) + prep.toKeep,
             evictedCount = prep.toSummarize.size,
             coversUntil = prep.toSummarize.filterNot(::isSummary).maxOfOrNull { it.timestamp } ?: 0L,
         )
+    }
+
+    private fun outline(prep: CompressionPrep): String {
+        val previous = prep.toSummarize.firstOrNull(::isSummary)?.content?.substringAfter('\n', "").orEmpty()
+        val asked = prep.toSummarize.filter { it.role == MessageRole.USER && it.uiVisible && !isSummary(it) }
+            .takeLast(MAX_OUTLINE).joinToString("\n") { "- User asked: ${clip(it.content, 200)}" }
+        return listOf(clip(previous, 1500), asked).filter { it.isNotBlank() }.joinToString("\n")
     }
 
     private fun buildRequest(old: List<ChatMessage>, maxChars: Int): String {
@@ -116,6 +124,7 @@ class ContextCompressor {
     )
 
     companion object {
+        private const val MAX_OUTLINE = 12
         const val SUMMARY_PREFIX = "[Context summary of earlier conversation]"
         const val INSTRUCTIONS =
             "You compress a coding conversation so work can continue without it. Write at most 300 words of plain " +

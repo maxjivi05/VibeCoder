@@ -46,6 +46,9 @@ class SimpleShell(
     private var currentDir: File = homeDir
 
     @Volatile
+    private var baseDir: File = homeDir
+
+    @Volatile
     private var envOverrides: Map<String, String> = emptyMap()
 
     @Volatile
@@ -82,8 +85,18 @@ class SimpleShell(
     }
 
     fun setWorkingDir(dir: File) {
-        if (dir.isDirectory) currentDir = dir
+        if (!dir.isDirectory) return
+        baseDir = dir
+        currentDir = dir
     }
+
+    fun returnToBase() {
+        currentDir = baseDir
+    }
+
+    val movedTo: File? get() = currentDir.takeIf { it.canonicalPath != baseDir.canonicalPath }
+
+    fun writesOf(command: String): List<File> = ShellWrites.targets(command, currentDir, homeDir)
 
     fun killRunning() {
         val target = running ?: return
@@ -133,7 +146,7 @@ class SimpleShell(
         for (segment in segments) {
             val skip = (segment.connector == "&&" && exit != 0) || (segment.connector == "||" && exit == 0)
             if (skip) continue
-            val result = if (isPackageCommand(segment.text)) backend.run(ShellSyntax.words(segment.text))
+            val result = if (isPackageCommand(segment.text)) backend.run(ShellSyntax.words(ShellSyntax.withoutRedirects(segment.text)))
             else runScript(segment.text, timeoutSeconds)
             output.append(result.output)
             if (result.output.isNotEmpty() && !result.output.endsWith("\n")) output.append('\n')
