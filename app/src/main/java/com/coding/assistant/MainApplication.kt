@@ -19,6 +19,9 @@ import com.coding.assistant.agent.tools.SearchWorkspace
 import com.coding.assistant.agent.tools.SimpleShell
 import com.coding.assistant.agent.tools.UpdatePlan
 import com.coding.assistant.agent.tools.UseConnector
+import com.coding.assistant.agent.tools.UseSkill
+import com.coding.assistant.schedule.Scheduler
+import com.coding.assistant.skills.SkillStore
 import com.coding.assistant.agent.tools.WebResearchTool
 import com.coding.assistant.agent.tools.WriteFile
 import com.coding.assistant.ai.ChatSession
@@ -83,11 +86,18 @@ class MainApplication : Application() {
 
     lateinit var taskGuard: TaskGuard
         private set
-    private lateinit var alerts: AgentAlerts
+    lateinit var alerts: AgentAlerts
+        private set
+    lateinit var scheduler: Scheduler
+        private set
+    lateinit var skills: SkillStore
+        private set
     lateinit var exit: AppExit
         private set
 
     val device by lazy { DeviceCompatChecker(this).getCapabilities() }
+    lateinit var startup: Job
+        private set
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     override fun onCreate() {
@@ -100,6 +110,7 @@ class MainApplication : Application() {
         gitCredentialManager = GitCredentialManager(this)
         connectors = ConnectorManager(this, gitCredentialManager::getGitHubToken)
         val web = Web()
+        skills = SkillStore(this, web)
         modelSpeed = ModelSpeed(this)
         modelManager = ModelManager(
             this,
@@ -121,6 +132,7 @@ class MainApplication : Application() {
         taskGuard = TaskGuard(agent, scope)
         alerts = AgentAlerts(this).also(::registerActivityLifecycleCallbacks)
         exit = AppExit(this)
+        scheduler = Scheduler(this)
         observe()
         agent.session.setGitHubContext(gitCredentialManager.hasGitHubToken())
         start()
@@ -142,6 +154,7 @@ class MainApplication : Application() {
                 CloneRepository { url -> workspaceManager.cloneRepository(url).map { it.rootPath }.onSuccess { applyProject() } },
                 WebResearchTool(web, workspace, token),
                 UseConnector(connectors),
+                UseSkill({ skills.enabled }) { agent.chooser.load(it) },
             ),
         )
         return AgentLoop(
@@ -158,6 +171,9 @@ class MainApplication : Application() {
             projectKey = workspaceManager::activeKey,
             projectName = workspaceManager::activeName,
             openProject = workspaceManager::openKey,
+            researchDir = File(filesDir, RESEARCH),
+            skills = skills,
+            isPrivate = connectors::isPrivate,
         )
     }
 
@@ -172,6 +188,7 @@ class MainApplication : Application() {
             rootUri = project?.rootUri,
             root = project?.rootPath ?: base.path,
             sandbox = if (sandboxed) dir ?: base else null,
+            readOnly = File(filesDir, RESEARCH),
         )
     }
 
@@ -224,16 +241,17 @@ class MainApplication : Application() {
 
     private fun start() {
         scope.launch { modelManager.scanForModels(force = false) }
-        scope.launch {
+        scope.launch { scheduler.armAll() }
+        startup = scope.launch {
             workspaceManager.restoreLastWorkspace()
             agent.resumeLatest()
         }
     }
 
-    fun useModel(model: CatalogModel) {
+    fun useModel(model: CatalogModel): Job {
         modelManager.selectModel(model)
         val path = modelManager.getModelFile(model.fileName).absolutePath
-        scope.launch {
+        return scope.launch {
             if (engine.isInitialized() && engine.currentModelPath == path) return@launch
             engine.switchModel(path)
             agent.refreshContext()
@@ -304,6 +322,7 @@ class MainApplication : Application() {
 
     private companion object {
         private const val MIN_TIMED_TOKENS = 32L
+        const val RESEARCH = "research"
         const val MAX_CRASH_LOG = 512 * 1024L
     }
 }

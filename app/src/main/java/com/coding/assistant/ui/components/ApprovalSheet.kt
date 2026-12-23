@@ -14,6 +14,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -106,25 +109,26 @@ private fun title(kind: ApprovalRequest.Kind): Int = when (kind) {
     ApprovalRequest.Kind.COMMAND -> R.string.approve_command
     ApprovalRequest.Kind.GIT -> R.string.approve_git
     ApprovalRequest.Kind.GITHUB -> R.string.approve_github
+    ApprovalRequest.Kind.ONLINE -> R.string.approve_online
     ApprovalRequest.Kind.CONNECTOR -> R.string.approve_connector
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ChangesSheet(changes: List<DiffHunk>, onDismiss: () -> Unit) {
+fun ChangesSheet(changes: List<DiffHunk>, onOpen: (path: String, folder: Boolean) -> Unit, onDismiss: () -> Unit) {
     ModalBottomSheet(
         onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = CardSurface,
     ) {
         LazyColumn(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-            items(changes) { DiffView(it) }
+            items(changes) { DiffView(it, onOpen = onOpen) }
         }
     }
 }
 
 @Composable
-private fun DiffView(diff: DiffHunk, modifier: Modifier = Modifier) {
+private fun DiffView(diff: DiffHunk, modifier: Modifier = Modifier, onOpen: ((path: String, folder: Boolean) -> Unit)? = null) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -135,6 +139,18 @@ private fun DiffView(diff: DiffHunk, modifier: Modifier = Modifier) {
                 stringResource(R.string.diff_stats, diff.added, diff.removed),
                 style = MaterialTheme.typography.labelSmall, color = TextSecondary,
             )
+        }
+        if (onOpen != null) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                AppButton(
+                    stringResource(R.string.open), { onOpen(diff.filePath, false) }, Modifier.weight(1f),
+                    icon = Icons.AutoMirrored.Filled.InsertDriveFile,
+                )
+                AppButton(
+                    stringResource(R.string.folder), { onOpen(diff.filePath, true) }, Modifier.weight(1f),
+                    primary = false, icon = Icons.Default.Folder,
+                )
+            }
         }
         LazyColumn(
             Modifier.fillMaxWidth().heightIn(max = 460.dp).clip(ControlShape).border(1.dp, Line, ControlShape).background(AppBackground),

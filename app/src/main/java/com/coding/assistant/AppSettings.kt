@@ -1,6 +1,7 @@
 package com.coding.assistant
 
 import android.content.Context
+import com.coding.assistant.agent.Effort
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -11,6 +12,7 @@ data class Settings(
     val sandbox: Boolean = false,
     val allowNpu: Boolean = true,
     val contextLimit: Int = 0,
+    val effort: Effort = Effort.MEDIUM,
     val onboarded: Boolean = false,
 )
 
@@ -25,6 +27,7 @@ class AppSettings(context: Context) {
             sandbox = prefs.getBoolean(SANDBOX, false),
             allowNpu = prefs.getBoolean(NPU, true),
             contextLimit = prefs.getInt(CONTEXT, 0),
+            effort = Effort.named(prefs.getString(EFFORT, null)),
             onboarded = prefs.getBoolean(ONBOARDED, false),
         ),
     )
@@ -41,6 +44,7 @@ class AppSettings(context: Context) {
             .putBoolean(SANDBOX, next.sandbox)
             .putBoolean(NPU, next.allowNpu)
             .putInt(CONTEXT, next.contextLimit)
+            .putString(EFFORT, next.effort.name)
             .putBoolean(ONBOARDED, next.onboarded)
             .apply()
         _state.value = next
@@ -60,6 +64,7 @@ class AppSettings(context: Context) {
         const val SANDBOX = "sandbox"
         const val NPU = "allow_npu"
         const val CONTEXT = "context_limit"
+        const val EFFORT = "effort"
         const val ONBOARDED = "onboarded"
     }
 }

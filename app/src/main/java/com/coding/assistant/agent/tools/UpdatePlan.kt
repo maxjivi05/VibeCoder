@@ -38,10 +38,14 @@ class UpdatePlan(private val workspace: ToolWorkspace) : AgentTool {
         if (goal == null && steps == null && note == null) {
             return ToolResult.Error("Nothing to save. Pass goal, steps or note.")
         }
-        val done = workspace.memory.value.doneSteps
+        val before = workspace.memory.value
+        val done = before.doneSteps
+        val now = before.withPlan(goal, steps, note)
+        val next = now.steps.firstOrNull { it.status != TaskStep.DONE }?.let { "Now do this step with another tool: ${it.text}" }.orEmpty()
+        if (now == before) return ToolResult.Error("The plan already says exactly this, so nothing changed. Do not send it again. $next".trim())
         workspace.memory.update { it.withPlan(goal, steps, note) }
         if (workspace.memory.value.doneSteps > done) workspace.advance()
-        return ToolResult.Success("Plan saved")
+        return ToolResult.Success("Plan saved. $next".trim())
     }
 
     companion object {

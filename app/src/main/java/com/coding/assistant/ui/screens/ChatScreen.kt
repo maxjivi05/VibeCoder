@@ -85,6 +85,7 @@ import com.coding.assistant.ui.components.AppButton
 import com.coding.assistant.ui.components.AppCard
 import com.coding.assistant.ui.components.ChangesSheet
 import com.coding.assistant.ui.components.ConfirmDialog
+import com.coding.assistant.ui.components.FileSheet
 import com.coding.assistant.ui.components.IconTile
 import com.coding.assistant.ui.components.MessageBanner
 import com.coding.assistant.ui.components.MessageBubble
@@ -130,6 +131,8 @@ fun ChatScreen(app: MainApplication, onOpenModels: () -> Unit, onExit: () -> Uni
     val density = LocalDensity.current
     val typing by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
     var changes by remember { mutableStateOf<List<DiffHunk>>(emptyList()) }
+    var opened by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    val settings by app.settings.state.collectAsStateWithLifecycle()
     val micDenied = stringResource(R.string.microphone_denied)
 
     val microphone = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -189,6 +192,8 @@ fun ChatScreen(app: MainApplication, onOpenModels: () -> Unit, onExit: () -> Uni
             model = model,
             hint = stringResource(if (state.busy) R.string.chat_hint_busy else R.string.chat_hint),
             busy = state.busy,
+            effort = settings.effort,
+            onEffort = { effort -> app.settings.update { it.copy(effort = effort) } },
             onRecord = {
                 val granted = ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO)
                 if (granted == PackageManager.PERMISSION_GRANTED) model.startRecording()
@@ -208,7 +213,8 @@ fun ChatScreen(app: MainApplication, onOpenModels: () -> Unit, onExit: () -> Uni
             },
         )
     }
-    if (changes.isNotEmpty()) ChangesSheet(changes) { changes = emptyList() }
+    if (changes.isNotEmpty()) ChangesSheet(changes, onOpen = { path, folder -> opened = path to folder }) { changes = emptyList() }
+    opened?.let { (path, folder) -> FileSheet(agent.workspace.files, path, folder) { opened = null } }
     if (askForModel) {
         ConfirmDialog(
             stringResource(R.string.load_model_first), stringResource(R.string.choose_model),
@@ -277,6 +283,8 @@ private fun activityOf(tool: String?): Int = when (tool) {
     "git" -> R.string.tool_git
     "github" -> R.string.tool_github
     "clone_github_repository" -> R.string.tool_clone
+    "use_skill" -> R.string.tool_skill
+    "quality_check" -> R.string.tool_check
     "execute_web_research" -> R.string.tool_web
     "use_connector" -> R.string.tool_connector
     else -> R.string.thinking

@@ -56,6 +56,7 @@ import com.coding.assistant.ui.components.AppButton
 import com.coding.assistant.ui.components.AppCard
 import com.coding.assistant.ui.components.ConfirmDialog
 import com.coding.assistant.ui.components.DownloadProgress
+import com.coding.assistant.ui.components.EffortControl
 import com.coding.assistant.ui.components.IconTile
 import com.coding.assistant.ui.components.MessageBanner
 import com.coding.assistant.ui.components.ModelStats
@@ -82,6 +83,7 @@ fun ModelPickerScreen(app: MainApplication, onBack: () -> Unit, onChosen: () -> 
     val queued by ModelDownloadService.queued.collectAsStateWithLifecycle()
     val importing by manager.importState.collectAsStateWithLifecycle()
     val download by ModelDownloadService.state.collectAsStateWithLifecycle()
+    val settings by app.settings.state.collectAsStateWithLifecycle()
     val device = app.device
     var query by rememberSaveable { mutableStateOf("") }
     var family by rememberSaveable { mutableStateOf<String?>(null) }
@@ -151,6 +153,13 @@ fun ModelPickerScreen(app: MainApplication, onBack: () -> Unit, onChosen: () -> 
         )
         DownloadProgress(app, Modifier.padding(horizontal = 16.dp))
         LazyColumn(state = list, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SectionLabel(stringResource(R.string.effort))
+                    EffortControl(settings.effort, { effort -> app.settings.update { it.copy(effort = effort) } })
+                    SectionLabel(stringResource(R.string.models_title), Modifier.padding(top = 6.dp))
+                }
+            }
             catalog.error?.let { item { MessageBanner(stringResource(R.string.models_scan_failed, it)) } }
             if (imported.isNotEmpty()) {
                 item { SectionLabel(stringResource(R.string.models_imported)) }

@@ -3,6 +3,7 @@ package com.coding.assistant.agent
 import android.content.Context
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
+import com.coding.assistant.workspace.FileEntry
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -17,6 +18,7 @@ class WorkspaceFiles(
     private val rootUri: Uri?,
     private val root: String,
     private val sandbox: File? = null,
+    private val readOnly: File? = null,
 ) {
     data class ReadResult(val text: String, val truncated: Boolean, val totalBytes: Long)
 
@@ -37,11 +39,13 @@ class WorkspaceFiles(
             return Target.Document(relative)
         }
         val file = if (clean.startsWith("/")) File(clean) else File(root, clean)
-        if (sandbox != null && !file.canonicalFile.startsWith(sandbox.canonicalFile)) {
+        if (sandbox != null && !isReadOnly(file) && !file.canonicalFile.startsWith(sandbox.canonicalFile)) {
             throw IOException("Sandbox mode is on: $path is outside ${sandbox.path}")
         }
         return Target.Direct(file)
     }
+
+    private fun isReadOnly(file: File): Boolean = readOnly != null && file.canonicalFile.startsWith(readOnly.canonicalFile)
 
     private fun segments(path: String): List<String> = path.split('/').filter { it.isNotEmpty() && it != "." }
 
@@ -81,6 +85,25 @@ class WorkspaceFiles(
         ReadResult(if (truncated) text.trimEnd('�') else text, truncated, total)
     }
 
+    fun list(path: String): Result<List<FileEntry>> = runCatching {
+        fun child(name: String) = if (path.isEmpty()) name else "${path.trimEnd('/')}/$name"
+        val target = if (isRoot(path)) null else locate(path)
+        val entries = if (rootUri != null && target !is Target.Direct) {
+            val folder = if (target is Target.Document) find(target.relative) else tree()
+            folder?.listFiles().orEmpty().mapNotNull { doc ->
+                doc.name?.let { FileEntry(it, child(it), doc.isDirectory, doc.length()) }
+            }
+        } else {
+            val folder = (target as? Target.Direct)?.file ?: rootDir
+            folder?.listFiles().orEmpty().map { FileEntry(it.name, child(it.name), it.isDirectory, it.length()) }
+        }
+        entries.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
+    }
+
+    fun isRoot(path: String): Boolean = path.trimEnd('/').let { it.isEmpty() || it == root.trimEnd('/') }
+
+    fun documentUri(path: String): Uri? = (locate(path) as? Target.Document)?.let { find(it.relative)?.uri }
+
     private fun listing(dir: File): String = dir.listFiles().orEmpty()
         .sortedWith(compareBy({ !it.isDirectory }, { it.name }))
         .let { files ->
@@ -119,7 +142,10 @@ class WorkspaceFiles(
 
     fun writeAll(path: String, content: ByteArray): Result<Unit> = runCatching {
         when (val t = locate(path)) {
-            is Target.Direct -> writeAtomically(t.file, content)
+            is Target.Direct -> {
+                if (isReadOnly(t.file)) throw IOException("$path is read-only")
+                writeAtomically(t.file, content)
+            }
             is Target.Document -> {
                 val doc = find(t.relative) ?: create(t.relative)
                 resolver().openOutputStream(doc.uri, "wt")?.use { it.write(content) }
@@ -129,7 +155,7 @@ class WorkspaceFiles(
     }
 
     fun delete(path: String): Boolean = when (val t = locate(path)) {
-        is Target.Direct -> t.file.isFile && t.file.delete()
+        is Target.Direct -> !isReadOnly(t.file) && t.file.isFile && t.file.delete()
         is Target.Document -> find(t.relative)?.takeIf { it.isFile }?.delete() == true
     }
 

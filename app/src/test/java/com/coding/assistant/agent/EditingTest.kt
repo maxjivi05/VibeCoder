@@ -152,4 +152,31 @@ class EditingTest {
         assertTrue(memory.render().contains("[>] 2. fix bug"))
         assertTrue(memory.render().contains("a.kt (created)"))
     }
+
+    @Test
+    fun `a long file is written in parts`() = kotlinx.coroutines.runBlocking {
+        val root = tmp.newFolder("parts")
+        val tool = com.coding.assistant.agent.tools.WriteFile(workspace(root))
+        val first = tool.execute(mapOf("filePath" to "a.txt", "content" to "1\n2\n", "cutOff" to true)) as ToolResult.Success
+        assertTrue("first 2 lines" in first.output && "append true" in first.output)
+        assertEquals("Wrote a.txt (3 lines)", (tool.execute(mapOf("filePath" to "a.txt", "content" to "3", "append" to true)) as ToolResult.Success).output)
+        tool.execute(mapOf("filePath" to "a.txt", "content" to "4\n", "append" to true))
+        assertEquals("1\n2\n3\n4\n", File(root, "a.txt").readText())
+        tool.execute(mapOf("filePath" to "a.txt", "content" to "new\n"))
+        assertEquals("new\n", File(root, "a.txt").readText())
+        tool.execute(mapOf("filePath" to "b.txt", "content" to "<html>\n1\n", "cutOff" to true))
+        tool.execute(mapOf("filePath" to "b.txt", "content" to "2\n", "cutOff" to true))
+        assertEquals("the append flag is lost when a later part is cut off as well", "<html>\n1\n2\n", File(root, "b.txt").readText())
+        tool.execute(mapOf("filePath" to "b.txt", "content" to "<html>\nshorter\n"))
+        assertEquals("starting over from the first line replaces it", "<html>\nshorter\n", File(root, "b.txt").readText())
+    }
+
+    @Test
+    fun `sending the same plan again is refused and points at the next step`() = kotlinx.coroutines.runBlocking {
+        val tool = UpdatePlan(ToolWorkspace())
+        val plan = mapOf("goal" to "Ship", "steps" to "[x] read\n[ ] fix the bug")
+        assertEquals("Plan saved. Now do this step with another tool: fix the bug", (tool.execute(plan) as ToolResult.Success).output)
+        assertTrue("fix the bug" in (tool.execute(plan) as ToolResult.Error).message)
+        assertEquals("Plan saved.", (tool.execute(mapOf("steps" to "[x] read\n[x] fix the bug")) as ToolResult.Success).output)
+    }
 }

@@ -20,8 +20,8 @@ class UseConnector(private val connectors: ConnectorManager) : AgentTool {
     override val name = "use_connector"
     override val available: Boolean get() = connectors.active().isNotEmpty()
     override val description: String
-        get() = "Use a connected service. Pass only connector to list its tools, connector and tool to see " +
-            "that tool's arguments, and all three to call it. Connected: " +
+        get() = "Use a connected service or account. First pass only connector to list its tools, then pass connector, tool and " +
+            "arguments to call one. Connected: " +
             connectors.active().joinToString("; ") { "${it.id} (${it.summary.ifBlank { it.name }})" } + "."
     override val schema: ToolSchema
         get() = ToolSchema(
@@ -37,7 +37,7 @@ class UseConnector(private val connectors: ConnectorManager) : AgentTool {
     override val timeoutSeconds = 120L
 
     private fun connector(args: ToolArgs): Connector? {
-        val id = args.word("connector") ?: return null
+        val id = args.word("connector") ?: return connectors.active().singleOrNull()
         return connectors.active().firstOrNull { it.id.equals(id, true) || it.name.equals(id, true) }
     }
 
@@ -46,7 +46,7 @@ class UseConnector(private val connectors: ConnectorManager) : AgentTool {
         val name = args.word("tool") ?: return null
         val tool = connectors.toolsOf(connector.id).getOrThrow().firstOrNull { it.name == name } ?: return null
         val arguments = args.text("arguments") ?: if (required(tool).isEmpty()) "" else return null
-        val canChangeThings = !tool.readOnly && (connector.custom || connectors.hasToken(connector.id))
+        val canChangeThings = !tool.readOnly && (connector.custom || connectors.hasToken(connector.id) || connectors.signedIn(connector.id))
         return if (!canChangeThings) null
         else ApprovalRequest(ApprovalRequest.Kind.CONNECTOR, "${connector.name}: ${tool.name}\n$arguments".trimEnd())
     }
@@ -79,10 +79,16 @@ class UseConnector(private val connectors: ConnectorManager) : AgentTool {
         (tool.inputSchema["required"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content }.toSet()
 
     private fun list(connector: Connector, tools: List<McpTool>): String = buildString {
-        appendLine("Tools of ${connector.id}:")
+        appendLine("Tools of ${connector.id}, with their arguments (* is required):")
         if (tools.size > MAX_DESCRIBED) append(tools.joinToString(", ") { it.name })
-        else tools.forEach { appendLine("- ${it.name}: ${it.description.lineSequence().firstOrNull().orEmpty().take(120)}") }
+        else tools.forEach { appendLine("- ${it.name}(${inputs(it)}): ${it.description.trim().lineSequence().firstOrNull().orEmpty().take(120)}") }
     }.trimEnd()
+
+    private fun inputs(tool: McpTool): String {
+        val needed = required(tool)
+        return (tool.inputSchema["properties"] as? JsonObject).orEmpty().keys.sortedByDescending { it in needed }.take(MAX_INPUTS)
+            .joinToString { if (it in needed) "$it*" else it }
+    }
 
     private fun describe(tool: McpTool): String = buildString {
         appendLine("${tool.name}: ${tool.description.take(600)}")
@@ -99,5 +105,6 @@ class UseConnector(private val connectors: ConnectorManager) : AgentTool {
 
     private companion object {
         const val MAX_DESCRIBED = 40
+        const val MAX_INPUTS = 8
     }
 }

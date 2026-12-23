@@ -15,6 +15,9 @@ class ToolWorkspace {
     @Volatile var progress: Int = 0
         private set
 
+    @Volatile var changes: Int = 0
+        private set
+
     fun advance() {
         progress++
     }
@@ -27,10 +30,13 @@ class ToolWorkspace {
 
     fun write(path: String, content: String): Result<Unit> {
         val existed = files.exists(path)
-        val changes = !existed || files.readText(path).getOrNull() != content
+        val differs = !existed || files.readText(path).getOrNull() != content
         checkpoints.capture(files, path).onFailure { return Result.failure(it) }
         return files.writeText(path, content).onSuccess {
-            if (changes && (project == null || isInsideProject(path))) advance()
+            if (differs && (project == null || isInsideProject(path))) {
+                changes++
+                advance()
+            }
             memory.update { it.withFile(relative(path), if (existed) "edited" else "created") }
         }
     }

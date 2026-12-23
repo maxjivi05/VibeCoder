@@ -7,6 +7,8 @@ class StepLimit(private val workspace: ToolWorkspace) {
     private var reminded = false
     private var cutReplies = 0
     private var timesStuck = 0
+    private var progressSeen = workspace.progress
+    private var lastProgress = 0
 
     var taken = 0
         private set
@@ -19,6 +21,15 @@ class StepLimit(private val workspace: ToolWorkspace) {
         }
         taken++
         return true
+    }
+
+    fun enoughGathered(): String? {
+        if (workspace.progress != progressSeen) {
+            progressSeen = workspace.progress
+            lastProgress = taken
+        }
+        val gathered = taken - lastProgress
+        return if (gathered > 0 && gathered % GATHER == 0) GATHERED else null
     }
 
     fun wayOut(): String? = STUCK.takeIf { timesStuck++ < MAX_STUCK }
@@ -42,6 +53,10 @@ class StepLimit(private val workspace: ToolWorkspace) {
         const val FIRST = 40
         const val MORE = 20
         const val MOST = 120
+        const val GATHER = 15
+        const val GATHERED =
+            "You have read and looked up enough. If a file should be made or changed, write or edit it with your next call. " +
+                "If the user asked a question, answer it now."
         const val MAX_STUCK = 2
         const val STUCK =
             "You were repeating yourself without getting anywhere. Do not make the last call again. Take the next open step: " +

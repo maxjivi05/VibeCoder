@@ -12,6 +12,7 @@ import com.coding.assistant.R
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -22,11 +23,14 @@ class AgentService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForeground(Notifications.AGENT_ID, notification())
-        val agent = (application as MainApplication).agent
+        val app = application as MainApplication
+        val agent = app.agent
         if (intent?.action == ACTION_STOP) agent.cancelGeneration()
         watcher?.cancel()
         watcher = scope.launch {
-            agent.state.first { !it.busy }
+            combine(agent.state, app.scheduler.running, app.connectors.signingIn) { state, scheduled, signingIn ->
+                state.busy || scheduled.isNotEmpty() || signingIn
+            }.first { !it }
             stopSelf(startId)
         }
         if (wakeLock == null) {

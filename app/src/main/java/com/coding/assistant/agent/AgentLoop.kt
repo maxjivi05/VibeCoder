@@ -15,7 +15,10 @@ import com.coding.assistant.ai.ModelReply
 import com.coding.assistant.db.ContextSnapshotEntity
 import com.coding.assistant.db.SessionEntity
 import com.coding.assistant.db.ToolLogEntity
+import com.coding.assistant.schedule.ScheduledTask
+import com.coding.assistant.skills.SkillStore
 import com.coding.assistant.workspace.GitService
+import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -26,6 +29,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,6 +39,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class AgentState(
     val busy: Boolean = false,
@@ -65,8 +70,18 @@ class AgentLoop(
     private val projectKey: () -> String,
     private val projectName: () -> String,
     private val openProject: suspend (key: String) -> Boolean,
+    researchDir: File,
+    private val skills: SkillStore,
+    private val isPrivate: (connector: String) -> Boolean,
 ) {
-    private val compressor = ContextCompressor(workspace::unreadBeside)
+    private val compressor = ContextCompressor(CompactionTiming { engine.perf.value.prefillTps }, workspace::unreadBeside)
+    private val power = SparePower(context)
+    private val aside = Aside(session, engine::promptBudgetTokens, ::generateQuietly)
+    private val research = Research(researchDir, aside, { showSide(WEB, it) }) { query ->
+        val call = tools.resolve(WEB, mapOf("query" to query, "deep" to true)) ?: return@Research ToolResult.Error("No web access")
+        tools.execute(call).also { if (it is ToolResult.Success) collectSources(call.args, it.output) }
+    }
+    val chooser = SkillChooser(aside) { skills.enabled }
     private val interpreter = FunctionCallingInterpreter()
     private val scope = CoroutineScope(
         SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, error ->
@@ -83,12 +98,18 @@ class AgentLoop(
     val taskMemory: StateFlow<TaskMemory> = workspace.memory
     val changedFiles: StateFlow<List<String>> = workspace.checkpoints.changedFiles
 
+    @Volatile private var sawPrivateData = false
+    @Volatile private var unattended = false
+    @Volatile private var effort = Effort.MEDIUM
     @Volatile private var turnJob: Job? = null
     @Volatile private var approval: CompletableDeferred<Boolean>? = null
     private val turnSources = LinkedHashSet<String>()
+    private val longPages = ArrayList<Pair<ChatMessage, String>>()
 
     init {
-        session.taskState = { workspace.memory.value.render() }
+        session.taskState = {
+            listOf(workspace.memory.value.render(), chooser.reminder(), research.index()).filter { it.isNotEmpty() }.joinToString("\n\n")
+        }
         session.notices = listOf(
             R.string.agent_repeating, R.string.agent_step_limit, R.string.agent_failed, R.string.agent_empty,
         ).map { context.resources.getText(it).toString().substringBefore('%').trim() }.filter { it.length >= MIN_NOTICE }
@@ -100,6 +121,9 @@ class AgentLoop(
 
     private fun useSession(id: String) {
         shell.sessionTag = id
+        research.use(id)
+        chooser.reset()
+        sawPrivateData = false
         _state.update { it.copy(sessionId = id) }
     }
 
@@ -118,8 +142,19 @@ class AgentLoop(
         var started = false
         replaceTurn {
             started = true
+            unattended = false
+            effort = settings.value.effort
             runTurn(text, mediaPaths)
         }.invokeOnCompletion { if (!started) onNotSent() }
+    }
+
+    fun runScheduled(task: ScheduledTask): Job = replaceTurn {
+        if (task.project != projectKey() && task.project.isNotEmpty()) openProject(task.project)
+        resetToNew()
+        _state.update { it.copy(sessionName = task.name) }
+        unattended = true
+        effort = task.effort
+        runTurn(task.prompt, emptyList())
     }
 
     suspend fun stopAndWait() {
@@ -146,13 +181,14 @@ class AgentLoop(
         }
         _state.update { it.copy(busy = true, streamingText = "", thinkingText = "", notice = null) }
         turnSources.clear()
+        longPages.clear()
         shell.returnToBase()
         workspace.checkpoints.beginTurn()
         try {
             if (_state.value.linkedWorkspace.isBlank() && session.getHistory().size <= 1) linkCurrentProject()
             store.create(currentRow(text))
             record(session.addUserMessage(text, mediaPaths))
-            runSteps()
+            if (runSteps(text) && workspace.memory.value.let { it.doneSteps == it.steps.size }) research.delete(sessionId)
         } catch (e: CancellationException) {
             withContext(NonCancellable) { keepPartial() }
             throw e
@@ -161,6 +197,23 @@ class AgentLoop(
             finish(context.getString(R.string.agent_failed, e.message ?: e.javaClass.simpleName))
         } finally {
             withContext(NonCancellable) { endTurn(text) }
+        }
+        if (!unattended) tidyWhileIdle()
+    }
+
+    private fun tidyWhileIdle() {
+        val finished = turnJob
+        scope.launch {
+            delay(IDLE_MS)
+            if (turnJob !== finished || _state.value.busy || !engine.isInitialized() || !power.canSpare()) return@launch
+            replaceTurn {
+                try {
+                    refreshContext()
+                    compressIfNeeded(force = false, idle = true)
+                } finally {
+                    _state.update { it.copy(busy = false) }
+                }
+            }
         }
     }
 
@@ -230,7 +283,27 @@ class AgentLoop(
         _state.update { it.copy(contextUtilization = session.getContextUtilization()) }
     }
 
-    private suspend fun runSteps() {
+    private suspend fun generateQuietly(prompt: String, maxTokens: Int): String =
+        engine.generate(prompt, session.collectMediaPaths(), session.systemTokenCount(), maxTokens).text
+
+    private fun showSide(tool: String, detail: String = "") {
+        _state.update { it.copy(currentTool = tool, runningCommand = detail.ifBlank { null }) }
+        appendThinking("▸ $tool $detail".trim())
+    }
+
+    private suspend fun note(text: String) {
+        appendThinking(text.take(MAX_SHOWN_RESULT))
+        record(session.addNote(text))
+        _state.update { it.copy(currentTool = null, runningCommand = null) }
+    }
+
+    private suspend fun lookUp(problem: String): String? = if (sawPrivateData) null else research.followUp(effort, problem)
+
+    private suspend fun withResearch(problem: String): String =
+        listOfNotNull(problem, lookUp(problem)).joinToString("\n\n")
+
+    private suspend fun runSteps(request: String): Boolean {
+        val quality = QualityCheck(workspace, effort, aside, request) { showSide(CHECK) }
         var lastSignature = ""
         var repeats = 0
         var emptyReplies = 0
@@ -238,6 +311,15 @@ class AgentLoop(
         val seen = SeenResults(workspace)
         val pace = StepLimit(workspace)
         val rereads = RereadGuard(workspace)
+        refreshContext()
+        compressIfNeeded(force = false)
+        val smallTalk = aside.isSmallTalk()
+        if (!smallTalk) {
+            showSide(SKILL)
+            chooser.choose(effort.skills)?.let { note(it) }
+        }
+        val found = if (smallTalk || sawPrivateData) null else research.begin(effort, request)
+        if (found != null) note(found)
         while (pace.next()) {
             refreshContext()
             if (compressIfNeeded(force = false)) {
@@ -255,19 +337,22 @@ class AgentLoop(
                     continue
                 }
                 finish(context.getString(R.string.agent_empty, result.error ?: context.getString(R.string.agent_no_text)))
-                return
+                return false
             }
             when (val parsed = interpreter.read(output)) {
                 is FunctionCallingInterpreter.ParseResult.TextOnly -> {
                     finish(output.content.trim())
-                    record(session.addNote(pace.reasonToGoOn(output.content, result.cutOff) ?: return))
+                    val more = pace.reasonToGoOn(output.content, result.cutOff)
+                        ?: quality.beforeFinish(output.content, found != null)?.let { withResearch(it) }
+                        ?: return !output.content.trimEnd().endsWith('?')
+                    note(more)
                 }
                 is FunctionCallingInterpreter.ParseResult.Malformed -> {
                     record(session.addAssistantMessage(parsed.prose))
                     record(session.addToolResult("", MALFORMED))
                     if (++repeats >= MAX_REPEATS) {
                         finish(context.getString(R.string.agent_repeating))
-                        return
+                        return false
                     }
                 }
                 is FunctionCallingInterpreter.ParseResult.FunctionCallDetected -> {
@@ -279,17 +364,21 @@ class AgentLoop(
                     if (repeats < MAX_REPEATS) {
                         val fresh = parsed.calls.count { runCall(it, seen, rereads) }
                         stale = if (fresh == 0) stale + 1 else 0
+                        condensePages()
+                        parsed.calls.forEach { quality.afterCall(it.name) }
+                        quality.alongTheWay()?.let { note(withResearch(it)) } ?: pace.enoughGathered()?.let { note(it) }
                     }
                     if (repeats >= MAX_REPEATS || stale >= MAX_STALE) {
                         val wayOut = pace.wayOut()
                         if (wayOut == null) {
                             finish(context.getString(R.string.agent_repeating))
-                            return
+                            return false
                         }
+                        val problem = session.getHistory().lastOrNull { it.role == MessageRole.TOOL }?.content.orEmpty().take(MAX_PROBLEM)
                         compressIfNeeded(force = true)
                         seen.clear()
                         rereads.afterCompression()
-                        record(session.addNote(wayOut))
+                        note(listOfNotNull(wayOut, lookUp(problem)).joinToString("\n\n"))
                         repeats = 0
                         stale = 0
                     }
@@ -297,6 +386,19 @@ class AgentLoop(
             }
         }
         finish(context.getString(R.string.agent_step_limit, pace.taken))
+        return false
+    }
+
+    private fun overResearched(call: ToolRegistry.Call): String? =
+        if (call.tool.name == WEB) research.refusal(effort) else null
+
+    private suspend fun condensePages() {
+        val pages = longPages.toList()
+        longPages.clear()
+        for ((message, question) in pages) {
+            session.shortenResult(message, research.condense(question, message.content, inChat = true))
+        }
+        if (pages.isNotEmpty()) session.recountTokens()
     }
 
     private suspend fun generate(): LlamaEngine.GenerationResult {
@@ -350,7 +452,7 @@ class AgentLoop(
         val result = when {
             args == null -> ToolResult.Error("The arguments are not valid JSON")
             resolved == null -> ToolResult.Error("Unknown tool \"${call.name}\". Available: ${tools.names().joinToString()}")
-            else -> rereads.refusal(resolved)?.let { ToolResult.Error(it) } ?: reviewAndRun(resolved)
+            else -> (rereads.refusal(resolved) ?: overResearched(resolved))?.let { ToolResult.Error(it) } ?: reviewAndRun(resolved)
         }
         val text = when (result) {
             is ToolResult.Success -> result.output
@@ -358,7 +460,11 @@ class AgentLoop(
         }
         val repeat = seen.check(call.name, args?.toSortedMap()?.toString() ?: call.arguments, text)
         val fresh = repeat == null
-        record(session.addToolResult(call.id, if (fresh) text else "$text\n$repeat"))
+        val message = session.addToolResult(call.id, if (fresh) text else "$text\n$repeat")
+        record(message)
+        if (resolved?.tool?.name == WEB && result is ToolResult.Success && fresh && text.length > Research.WORTH_CONDENSING) {
+            longPages += message to label
+        }
         store.setMemory(sessionId, workspace.memory.value)
         store.saveToolLog(
             ToolLogEntity(
@@ -381,9 +487,14 @@ class AgentLoop(
         } catch (e: Exception) {
             return ToolResult.Error("${call.tool.name} could not be checked: ${e.message}")
         }
+        val outgoing = if (request == null && sawPrivateData && RiskPolicy.sendsOut(call.tool.name, call.args)) {
+            ApprovalRequest(ApprovalRequest.Kind.ONLINE, call.args.word("query", "command").orEmpty())
+        } else null
+        if (outgoing != null && !askUser(outgoing)) return ToolResult.Error(DECLINED)
         if (request != null && (request.mandatory || settings.value.askBeforeEdits) && !askUser(request)) {
-            return ToolResult.Error("The user declined this. Do not try it again; ask what they want instead.")
+            return ToolResult.Error(DECLINED)
         }
+        if (call.tool.name == CONNECTOR && isPrivate(call.args.word("connector").orEmpty())) sawPrivateData = true
         return tools.execute(call)
     }
 
@@ -392,7 +503,7 @@ class AgentLoop(
         approval = answer
         _state.update { it.copy(pendingApproval = request) }
         return try {
-            answer.await()
+            if (unattended) withTimeoutOrNull(UNATTENDED_WAIT_MS) { answer.await() } ?: false else answer.await()
         } finally {
             approval = null
             _state.update { it.copy(pendingApproval = null) }
@@ -411,15 +522,14 @@ class AgentLoop(
         else readPagePattern.findAll(output).forEach { turnSources += it.groupValues[1] }
     }
 
-    private suspend fun compressIfNeeded(force: Boolean): Boolean {
+    private suspend fun compressIfNeeded(force: Boolean, idle: Boolean = false): Boolean {
         val utilization = session.getContextUtilization()
         try {
             val outcome = compressor.compact(
-                session, engine.promptBudgetTokens, force,
+                session, engine.promptBudgetTokens, force, workspace.memory.value.doneSteps, idle,
                 onSummarise = { _state.update { it.copy(busy = true, isCompressing = true) } },
-            ) { prompt, maxTokens ->
-                engine.generate(prompt, session.collectMediaPaths(), session.systemTokenCount(), maxTokens).text
-            } ?: return false
+                generate = ::generateQuietly,
+            ) ?: return false
             outcome.result?.let {
                 store.saveSnapshot(
                     ContextSnapshotEntity(
@@ -429,6 +539,7 @@ class AgentLoop(
                     ),
                 )
             }
+            research.recall()?.let { record(session.addNote(it)) }
             return true
         } finally {
             _state.update { it.copy(isCompressing = false, contextUtilization = session.getContextUtilization()) }
@@ -481,6 +592,7 @@ class AgentLoop(
         useSession(row.sessionId)
         workspace.checkpoints.beginTurn()
         workspace.memory.value = TaskMemory.decode(row.taskMemory)
+        sawPrivateData = loaded.messages.any { message -> message.toolCalls.any { it.name == CONNECTOR } }
         session.restore(
             loaded.messages,
             loaded.summary?.let { compressor.summaryMessage(it) },
@@ -521,7 +633,10 @@ class AgentLoop(
 
     fun closeSession(id: String) = leave(id) { store.setActive(id, false) }
 
-    fun deleteSession(id: String) = leave(id) { store.delete(id) }
+    fun deleteSession(id: String) = leave(id) {
+        store.delete(id)
+        research.delete(id)
+    }
 
     private fun leave(id: String, action: suspend () -> Unit) {
         if (id != sessionId) {
@@ -538,6 +653,7 @@ class AgentLoop(
     fun clearContext() {
         replaceTurn {
             store.clear(sessionId)
+            research.delete(sessionId)
             session.reset()
             workspace.memory.value = TaskMemory()
             workspace.checkpoints.beginTurn()
@@ -560,7 +676,14 @@ class AgentLoop(
 
     private companion object {
         const val TAG = "AgentLoop"
+        const val IDLE_MS = 20_000L
         const val WEB = "execute_web_research"
+        const val CHECK = "quality_check"
+        const val SKILL = "use_skill"
+        const val CONNECTOR = "use_connector"
+        const val UNATTENDED_WAIT_MS = 15L * 60L * 1000L
+        const val DECLINED = "The user declined this. Do not try it again; ask what they want instead."
+        const val MAX_PROBLEM = 800
         const val MIN_NOTICE = 12
         const val MAX_REPEATS = 2
         const val MAX_STALE = 3

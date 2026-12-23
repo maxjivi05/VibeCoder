@@ -8,7 +8,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -21,11 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
@@ -34,12 +29,10 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -63,6 +56,8 @@ import com.coding.assistant.R
 import com.coding.assistant.ui.components.AppButton
 import com.coding.assistant.ui.components.AppCard
 import com.coding.assistant.ui.components.ConfirmDialog
+import com.coding.assistant.ui.components.FileRow
+import com.coding.assistant.ui.components.FileSheet
 import com.coding.assistant.ui.components.GitHubTokenDialog
 import com.coding.assistant.ui.components.IconTile
 import com.coding.assistant.ui.components.LinkRow
@@ -74,8 +69,6 @@ import com.coding.assistant.ui.components.SectionLabel
 import com.coding.assistant.ui.components.TextPrompt
 import com.coding.assistant.ui.components.fileSize
 import com.coding.assistant.ui.theme.Accent
-import com.coding.assistant.ui.theme.CardSurface
-import com.coding.assistant.ui.theme.CodeStyle
 import com.coding.assistant.ui.theme.Good
 import com.coding.assistant.ui.theme.Line
 import com.coding.assistant.ui.theme.Motion
@@ -295,7 +288,7 @@ private fun ProjectView(app: MainApplication, project: WorkspaceProject) {
         }
     }
     collect(project.rootPath, 0)
-    var viewing by remember { mutableStateOf<FileEntry?>(null) }
+    var viewing by remember { mutableStateOf<String?>(null) }
 
     Column(Modifier.fillMaxSize()) {
         val languages = project.languageBreakdown.entries.sortedByDescending { it.value }.take(3)
@@ -309,7 +302,7 @@ private fun ProjectView(app: MainApplication, project: WorkspaceProject) {
                 val open = entry.path in expanded
                 FileRow(entry, depth, open, Modifier.animateItem()) {
                     when {
-                        !entry.isDirectory -> viewing = entry
+                        !entry.isDirectory -> viewing = entry.path
                         open -> expanded.remove(entry.path)
                         else -> expanded[entry.path] = Unit
                     }
@@ -317,53 +310,5 @@ private fun ProjectView(app: MainApplication, project: WorkspaceProject) {
             }
         }
     }
-    viewing?.let { FileSheet(app, it) { viewing = null } }
+    viewing?.let { FileSheet(app.agent.workspace.files, it) { viewing = null } }
 }
-
-@Composable
-private fun FileRow(entry: FileEntry, depth: Int, open: Boolean, modifier: Modifier, onClick: () -> Unit) {
-    Row(
-        modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 44.dp)
-            .padding(start = (16 + depth.coerceAtMost(8) * 14).dp, end = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Icon(
-            when {
-                !entry.isDirectory -> Icons.AutoMirrored.Filled.InsertDriveFile
-                open -> Icons.Default.FolderOpen
-                else -> Icons.Default.Folder
-            },
-            contentDescription = null, tint = if (entry.isDirectory) Accent else TextTertiary, modifier = Modifier.size(18.dp),
-        )
-        Text(
-            entry.name, style = MaterialTheme.typography.bodyMedium, color = TextPrimary, modifier = Modifier.weight(1f),
-            maxLines = 1, overflow = TextOverflow.Ellipsis,
-        )
-        if (!entry.isDirectory) Text(fileSize(entry.sizeBytes), style = MaterialTheme.typography.labelSmall, color = TextTertiary)
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun FileSheet(app: MainApplication, entry: FileEntry, onDismiss: () -> Unit) {
-    val note = stringResource(R.string.file_truncated)
-    val text by produceState("", entry.path) {
-        value = withContext(Dispatchers.IO) {
-            app.agent.workspace.files.readTextLimited(entry.path, MAX_VIEW_BYTES).fold(
-                { if (it.truncated) "${it.text}\n\n$note" else it.text },
-                { it.message.orEmpty() },
-            )
-        }
-    }
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = CardSurface) {
-        Column(Modifier.padding(horizontal = 16.dp)) {
-            Text(entry.name, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-            SelectionContainer(Modifier.padding(vertical = 8.dp).verticalScroll(rememberScrollState())) {
-                Text(text, style = CodeStyle, color = TextPrimary)
-            }
-        }
-    }
-}
-
-private const val MAX_VIEW_BYTES = 60_000

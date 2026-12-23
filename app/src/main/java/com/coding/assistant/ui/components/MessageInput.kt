@@ -58,6 +58,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.coding.assistant.R
+import com.coding.assistant.agent.Effort
 import com.coding.assistant.ui.ChatViewModel
 import com.coding.assistant.ui.StagedAttachment
 import com.coding.assistant.ui.theme.Accent
@@ -76,6 +77,8 @@ fun MessageInput(
     model: ChatViewModel,
     hint: String,
     busy: Boolean,
+    effort: Effort,
+    onEffort: (Effort) -> Unit,
     onRecord: () -> Unit,
     onStop: () -> Unit,
     onSend: () -> Unit,
@@ -137,6 +140,7 @@ fun MessageInput(
                     }
                 }
             }
+            EffortChip(effort, onEffort, Modifier.padding(start = 14.dp))
         }
     }
 }

@@ -33,7 +33,7 @@ data class ApprovalRequest(
         val ids = AtomicLong()
     }
 
-    enum class Kind { EDIT, COMMAND, GIT, GITHUB, CONNECTOR }
+    enum class Kind { EDIT, COMMAND, GIT, GITHUB, CONNECTOR, ONLINE }
 }
 
 typealias ToolArgs = Map<String, Any>

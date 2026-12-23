@@ -42,6 +42,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -83,7 +85,9 @@ import com.coding.assistant.ui.screens.ChatScreen
 import com.coding.assistant.ui.screens.ConnectorsScreen
 import com.coding.assistant.ui.screens.ModelPickerScreen
 import com.coding.assistant.ui.screens.OnboardingScreen
+import com.coding.assistant.ui.screens.ScheduleScreen
 import com.coding.assistant.ui.screens.SettingsScreen
+import com.coding.assistant.ui.screens.SkillsScreen
 import com.coding.assistant.ui.screens.WorkspaceScreen
 import com.coding.assistant.ui.theme.Accent
 import com.coding.assistant.ui.theme.AppBackground
@@ -93,7 +97,7 @@ import com.coding.assistant.ui.theme.Motion
 import com.coding.assistant.ui.theme.TextSecondary
 
 private enum class Route {
-    CHAT, WORKSPACE, SETTINGS, MODELS, CONNECTORS;
+    CHAT, WORKSPACE, SCHEDULE, SKILLS, SETTINGS, MODELS, CONNECTORS;
 
     val tab: Route get() = if (this == MODELS || this == CONNECTORS) SETTINGS else this
 }
@@ -103,6 +107,8 @@ private data class Tab(val route: Route, val label: Int, val icon: ImageVector)
 private val tabs = listOf(
     Tab(Route.CHAT, R.string.tab_chat, Icons.AutoMirrored.Filled.Chat),
     Tab(Route.WORKSPACE, R.string.tab_workspace, Icons.Default.Folder),
+    Tab(Route.SCHEDULE, R.string.tab_schedule, Icons.Default.Schedule),
+    Tab(Route.SKILLS, R.string.tab_skills, Icons.Default.AutoAwesome),
     Tab(Route.SETTINGS, R.string.tab_settings, Icons.Default.Settings),
 )
 
@@ -209,13 +215,15 @@ private fun Screens(app: MainApplication, route: Route, modelsFrom: Route, onRou
             when (target) {
                 Route.CHAT -> ChatScreen(app, onOpenModels = { onRoute(Route.MODELS) }, onExit = onExit)
                 Route.WORKSPACE -> WorkspaceScreen(app, onOpened = { onRoute(Route.CHAT) })
+                Route.SCHEDULE -> ScheduleScreen(app, onOpenChat = { onRoute(Route.CHAT) })
+                Route.SKILLS -> SkillsScreen(app)
                 Route.SETTINGS -> SettingsScreen(
                     app, onOpenModels = { onRoute(Route.MODELS) }, onOpenConnectors = { onRoute(Route.CONNECTORS) },
                 )
                 Route.MODELS -> ModelPickerScreen(
                     app, onBack = { onRoute(modelsFrom) }, onChosen = { if (modelsFrom == Route.CHAT) onRoute(Route.CHAT) },
                 )
-                Route.CONNECTORS -> ConnectorsScreen(app.connectors, onBack = { onRoute(Route.SETTINGS) })
+                Route.CONNECTORS -> ConnectorsScreen(app, onBack = { onRoute(Route.SETTINGS) })
             }
         }
     }
@@ -226,8 +234,8 @@ private fun NavBar(route: Route, onRoute: (Route) -> Unit) {
     Column {
         HorizontalDivider(color = Line)
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).selectableGroup(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp).selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) { tabs.forEach { NavItem(it, route == it.route, Modifier.weight(1f)) { onRoute(it.route) } } }
     }
 }

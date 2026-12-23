@@ -17,7 +17,7 @@ class McpClientTest {
     private val seen = ArrayList<Request>()
 
     private fun client(reply: (method: String, id: String) -> Triple<Int, String, String>) = McpClient(
-        "https://mcp.example/mcp", "tok",
+        "https://mcp.example/mcp",
         OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request().also { seen += it }
             val body = Buffer().also { request.body!!.writeTo(it) }.readUtf8()
@@ -28,7 +28,10 @@ class McpClientTest {
                 .header("Content-Type", type).header("Mcp-Session-Id", "s1")
                 .body(text.toResponseBody(type.toMediaType())).build()
         }.build(),
-    )
+    ) { refused -> if (refused == null) token else renewed }
+
+    private var token: String? = "tok"
+    private var renewed: String? = null
 
     private fun result(id: String, body: String) = """{"jsonrpc":"2.0","id":$id,"result":$body}"""
 
@@ -53,5 +56,58 @@ class McpClientTest {
     fun `a refused token is explained`() = runBlocking {
         val error = runCatching { client { _, _ -> Triple(401, "text/plain", "") }.listTools() }.exceptionOrNull()
         assertTrue(error!!.message!!.contains("check the token"))
+    }
+
+    @Test
+    fun `an expired token is renewed once and the call repeated`() = runBlocking {
+        renewed = "new"
+        val mcp = client { method, id ->
+            when {
+                seen.last().header("Authorization") == "Bearer tok" -> Triple(401, "text/plain", "")
+                method == "tools/list" -> Triple(200, "application/json", result(id, """{"tools":[]}""")).also { token = "new" }
+                else -> Triple(200, "application/json", result(id, "{}"))
+            }
+        }
+        assertTrue(mcp.listTools().isEmpty())
+        assertEquals("Bearer new", seen.last().header("Authorization"))
+    }
+
+    @Test
+    fun `resources and prompts become tools when the server has them`() = runBlocking {
+        val mcp = client { method, id ->
+            Triple(
+                200, "application/json",
+                result(
+                    id,
+                    when (method) {
+                        "initialize" -> """{"capabilities":{"tools":{},"resources":{}}}"""
+                        "tools/list" -> """{"tools":[{"name":"send","annotations":{"readOnlyHint":false}}]}"""
+                        "resources/list" -> """{"resources":[{"uri":"doc://1","name":"Manual"}]}"""
+                        "resources/read" -> """{"contents":[{"uri":"doc://1","text":"page one"}]}"""
+                        else -> "{}"
+                    },
+                ),
+            )
+        }
+        val tools = mcp.listTools()
+        assertEquals(listOf("send", "list_resources", "read_resource"), tools.map { it.name })
+        assertEquals(listOf(false, true, true), tools.map { it.readOnly })
+        assertEquals("- doc://1: Manual", mcp.callTool("list_resources", JsonObject(emptyMap())).getOrThrow())
+        assertEquals("page one", mcp.callTool("read_resource", JsonObject(emptyMap())).getOrThrow())
+    }
+
+    @Test
+    fun `servers without a handshake are used the new way`() = runBlocking {
+        val mcp = client { method, id ->
+            when (method) {
+                "initialize" -> Triple(200, "application/json", """{"jsonrpc":"2.0","id":$id,"error":{"code":-32601,"message":"no"}}""")
+                "server/discover" -> Triple(200, "application/json", result(id, """{"capabilities":{"tools":{}}}"""))
+                else -> Triple(200, "application/json", result(id, """{"tools":[{"name":"find"}]}"""))
+            }
+        }
+        assertEquals(listOf("find"), mcp.listTools().map { it.name })
+        assertEquals("tools/list", seen.last().header("Mcp-Method"))
+        assertEquals("2026-07-28", seen.last().header("MCP-Protocol-Version"))
+        assertTrue("clientCapabilities" in Buffer().also { seen.last().body!!.writeTo(it) }.readUtf8())
     }
 }

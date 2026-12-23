@@ -17,7 +17,10 @@ class FunctionCallingInterpreter {
 
     fun read(reply: ModelReply): ParseResult {
         if (reply.calls.isEmpty()) return parse(reply.content)
-        val calls = reply.calls.mapIndexed { i, call -> FunctionCall("call_$i", call.name, call.arguments.ifBlank { "{}" }) }
+        val calls = reply.calls.mapIndexed { i, call ->
+            val whole = call.name != CutOffWrite.TOOL || objectOf(call.arguments) != null
+            FunctionCall("call_$i", call.name, (if (whole) null else CutOffWrite.repair(call.arguments)) ?: call.arguments.ifBlank { "{}" })
+        }
         return ParseResult.FunctionCallDetected(calls, clean(reply.content))
     }
 
@@ -33,7 +36,11 @@ class FunctionCallingInterpreter {
             return ParseResult.FunctionCallDetected(calls, proseWithout(text, found))
         }
         val start = callStart.find(text) ?: return ParseResult.TextOnly(text)
-        return ParseResult.Malformed(clean(text.substring(0, start.range.first)))
+        val prose = clean(text.substring(0, start.range.first))
+        val rest = text.substring(start.range.first)
+        val saved = if (pendingTool(rest) == CutOffWrite.TOOL) CutOffWrite.repair(rest) else null
+        return if (saved == null) ParseResult.Malformed(prose)
+        else ParseResult.FunctionCallDetected(listOf(FunctionCall("call_${start.range.first}", CutOffWrite.TOOL, saved)), prose)
     }
 
     fun visiblePart(partial: String): String {

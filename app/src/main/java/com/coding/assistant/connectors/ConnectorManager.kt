@@ -6,6 +6,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
@@ -18,11 +20,14 @@ data class Connector(
     val name: String,
     val url: String,
     val summary: String = "",
-    val needsToken: Boolean = false,
+    val auth: Auth = Auth.NONE,
+    val scope: String? = null,
     val custom: Boolean = false,
     val enabled: Boolean = false,
     val toolNames: List<String> = emptyList(),
 )
+
+enum class Auth { NONE, TOKEN, SIGN_IN, GOOGLE }
 
 enum class ConnectorError { INVALID_URL, DUPLICATE }
 
@@ -33,6 +38,12 @@ class ConnectorManager(context: Context, private val githubToken: () -> String?)
     private val serializer = ListSerializer(Connector.serializer())
     private val clients = ConcurrentHashMap<String, McpClient>()
     private val tools = ConcurrentHashMap<String, List<McpTool>>()
+
+    private val http = McpClient.defaultHttp
+    private val oauth = OAuth(http)
+    private val refreshing = Mutex()
+    private val _signingIn = MutableStateFlow(false)
+    val signingIn: StateFlow<Boolean> = _signingIn
 
     private val _connectors = MutableStateFlow(load())
     val connectors: StateFlow<List<Connector>> = _connectors
@@ -56,6 +67,49 @@ class ConnectorManager(context: Context, private val githubToken: () -> String?)
 
     fun hasToken(id: String): Boolean = tokenFor(id) != null
 
+    fun isPrivate(id: String): Boolean =
+        _connectors.value.any { (it.id.equals(id, true) || it.name.equals(id, true) || id.isEmpty()) && it.enabled && (it.custom || hasToken(it.id) || signedIn(it.id)) }
+
+    fun signedIn(id: String): Boolean = secrets["$id$GRANT"] != null
+
+    val googleClientId: String? get() = secrets[GOOGLE_ID]
+
+    fun setGoogleClient(id: String, secret: String) {
+        secrets[GOOGLE_ID] = id
+        secrets[GOOGLE_SECRET] = secret
+    }
+
+    suspend fun signIn(id: String, page: String, open: suspend (url: String) -> Unit): Result<List<McpTool>> {
+        val connector = _connectors.value.first { it.id == id }
+        _signingIn.value = true
+        val granted = attempt {
+            val client = if (connector.auth == Auth.GOOGLE) OAuthClient(googleClientId ?: throw SignInNeeded(), secrets[GOOGLE_SECRET]) else null
+            save(id, oauth.signIn(oauth.discover(connector.url), client, connector.scope, page, open))
+        }.also { _signingIn.value = false }
+        return granted.fold({ enable(id) }, { Result.failure(it) })
+    }
+
+    fun signOut(id: String) {
+        secrets["$id$GRANT"] = null
+        disable(id)
+    }
+
+    private fun save(id: String, grant: OAuthGrant) {
+        secrets["$id$GRANT"] = json.encodeToString(OAuthGrant.serializer(), grant)
+    }
+
+    private suspend fun access(id: String, refused: String?): String? = refreshing.withLock {
+        tokenFor(id)?.let { return@withLock it.takeIf { token -> token != refused } }
+        val grant = secrets["$id$GRANT"]?.let { runCatching { json.decodeFromString(OAuthGrant.serializer(), it) }.getOrNull() } ?: return@withLock null
+        if (!grant.expired() && grant.access != refused) return@withLock grant.access
+        try {
+            oauth.refresh(grant).also { save(id, it) }.access
+        } catch (e: SignInNeeded) {
+            secrets["$id$GRANT"] = null
+            throw e
+        }
+    }
+
     private fun tokenFor(id: String): String? =
         secrets[id] ?: if (id == ConnectorCatalog.GITHUB) githubToken() else null
 
@@ -76,6 +130,7 @@ class ConnectorManager(context: Context, private val githubToken: () -> String?)
 
     fun remove(id: String) {
         secrets[id] = null
+        secrets["$id$GRANT"] = null
         forget(id)
         change { list -> list.filterNot { it.id == id && it.custom } }
     }
@@ -87,6 +142,8 @@ class ConnectorManager(context: Context, private val githubToken: () -> String?)
 
     suspend fun enable(id: String): Result<List<McpTool>> {
         forget(id)
+        val connector = _connectors.value.first { it.id == id }
+        if (connector.auth != Auth.NONE && !hasToken(id) && !signedIn(id)) return Result.failure(SignInNeeded())
         val result = toolsOf(id)
         result.onSuccess { found ->
             change { list ->
@@ -119,10 +176,13 @@ class ConnectorManager(context: Context, private val githubToken: () -> String?)
 
     private fun client(id: String): McpClient {
         val connector = _connectors.value.firstOrNull { it.id == id } ?: error("Unknown connector: $id")
-        return clients.getOrPut(id) { McpClient(connector.url, tokenFor(id)) }
+        return clients.getOrPut(id) { McpClient(connector.url, http) { refused -> access(id, refused) } }
     }
 
     private companion object {
         const val KEY = "connectors"
+        const val GRANT = ".grant"
+        const val GOOGLE_ID = "${ConnectorCatalog.GOOGLE}.id"
+        const val GOOGLE_SECRET = "${ConnectorCatalog.GOOGLE}.secret"
     }
 }

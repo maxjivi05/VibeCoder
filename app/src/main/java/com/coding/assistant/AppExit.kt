@@ -28,7 +28,7 @@ class AppExit(private val app: MainApplication) {
 
     val closed: Boolean get() = activities.appTasks.isEmpty()
 
-    fun run() {
+    fun run(keepAlerts: Boolean = false) {
         if (!running.compareAndSet(false, true)) return
         app.engine.closing()
         unloadWhenIdle(false)
@@ -39,7 +39,7 @@ class AppExit(private val app: MainApplication) {
             withTimeoutOrNull(TEARDOWN_MS) { teardown.joinAll() }
             app.stopService(Intent(app, AgentService::class.java))
             killChildren()
-            (app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancelAll()
+            if (!keepAlerts) (app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancelAll()
             if (closed) Process.killProcess(Process.myPid())
             running.set(false)
         }
@@ -66,6 +66,7 @@ class AppExit(private val app: MainApplication) {
 class IdleReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val app = context.applicationContext as MainApplication
+        if (app.scheduler.running.value.isNotEmpty()) return
         if (app.exit.closed) return app.exit.run()
         val result = goAsync()
         app.scope.launch {

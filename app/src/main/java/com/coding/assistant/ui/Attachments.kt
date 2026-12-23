@@ -99,6 +99,8 @@ class AttachmentImporter(private val context: Context) {
         private const val MAX_TEXT_BYTES = 500_000L
         private const val MAX_PREVIEW = 8_000
 
+        fun isImage(path: String): Boolean = path.substringAfterLast('.').lowercase() in IMAGES
+
         fun sampleSize(width: Int, height: Int, maxSide: Int): Int {
             var sample = 1
             while (maxOf(width, height) / (sample * 2) >= maxSide) sample *= 2

@@ -25,5 +25,13 @@ object RiskPolicy {
         Regex("""\b(?:GH_TOKEN|GITHUB_TOKEN)\b"""),
     )
 
+    private val online = Regex("""https?://|\b(?:curl|wget|nc|ncat|telnet|ssh|scp|ftp|ping|nslookup|dig)\b|\b(?:requests|urllib|http\.client|socket|fetch)\b""")
+
+    fun sendsOut(tool: String, args: ToolArgs): Boolean = when (tool) {
+        "execute_web_research" -> true
+        "run_shell_command" -> online.containsMatchIn(args.word("command").orEmpty())
+        else -> false
+    }
+
     fun needsApproval(command: String): Boolean = risky.any { it.containsMatchIn(command) }
 }

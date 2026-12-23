@@ -3,11 +3,11 @@ package com.coding.assistant.agent
 import com.coding.assistant.ai.ChatMessage
 import com.coding.assistant.ai.ChatSession
 import com.coding.assistant.ai.MessageRole
-import com.coding.assistant.ai.ModelOutput
 
-class ContextCompressor(private val unread: (read: List<String>) -> List<String> = { emptyList() }) {
-    private val interpreter = FunctionCallingInterpreter()
-
+class ContextCompressor(
+    private val timing: CompactionTiming = CompactionTiming(),
+    private val unread: (read: List<String>) -> List<String> = { emptyList() },
+) {
     data class Plan(
         val system: List<ChatMessage>,
         val evicted: List<ChatMessage>,
@@ -28,28 +28,36 @@ class ContextCompressor(private val unread: (read: List<String>) -> List<String>
         session: ChatSession,
         budget: Int,
         force: Boolean = false,
+        doneSteps: Int = 0,
+        idle: Boolean = false,
         onSummarise: () -> Unit = {},
         generate: suspend (prompt: String, maxTokens: Int) -> String,
     ): Outcome? {
         val before = session.promptTokens()
-        if (!force && before < budget * COMPRESS_AT) return null
+        val due = timing.due(before, budget, doneSteps)
+        if (!force && !(if (idle) timing.worthItWhileIdle(before, budget) else due)) return null
         val history = session.getHistory()
         val current = dropStale(history)
         if (current != history) {
             session.replaceHistory(current)
             session.recountTokens()
-            if (!force && session.promptTokens() < budget * ENOUGH_AFTER_STALE) return Outcome(null, before, session.promptTokens())
+            if (!force && session.promptTokens() < budget * ENOUGH_AFTER_STALE) {
+                timing.compacted(session.promptTokens())
+                return Outcome(null, before, session.promptTokens())
+            }
         }
-        val plan = plan(session.getHistory(), if (force) 0 else (budget * KEEP_SHARE).toInt()) ?: return null
+        val notesRoom = (budget / 6).coerceIn(MIN_SUMMARY, MAX_SUMMARY)
+        val fixed = session.systemTokenCount() + session.countTokens(findingsIn(session.getHistory())) + notesRoom
+        val plan = plan(session.getHistory(), if (force) 0 else timing.keep(budget, fixed)) ?: return null
         onSummarise()
         val earlier = findingsIn(plan.evicted)
         val full = session.countTokens(earlier) > budget * FINDINGS_SHARE
         val ask = if (earlier.isEmpty() || full) INSTRUCTIONS else "$INSTRUCTIONS\n$ONLY_NEW"
-        val prompt = session.buildPrompt(ask, think = false, replyStart = NOTES_START)
-        val reply = generate(prompt, (budget / 6).coerceIn(MIN_SUMMARY, MAX_SUMMARY))
-        val result = apply(interpreter.visiblePart(ModelOutput.parse(reply).answer), plan, keepEarlier = !full)
+        val notes = Aside(session, { budget }, generate).ask(ask, NOTES_START, notesRoom)
+        val result = apply(notes, plan, keepEarlier = !full)
         session.replaceHistory(result.messages)
         session.recountTokens()
+        timing.compacted(session.promptTokens())
         return Outcome(result, before, session.promptTokens())
     }
 
@@ -147,7 +155,7 @@ class ContextCompressor(private val unread: (read: List<String>) -> List<String>
                 val call = message.toolCalls[n]
                 val args = ToolRegistry.parseArgs(call.arguments) ?: continue
                 val path = args.word("filePath")?.removePrefix("./") ?: continue
-                if (call.name == WRITE) newer += path
+                if (call.name == WRITE && !args.flag("append")) newer += path
                 if (call.name != READ) continue
                 val part = "$path\n${args.int("startLine") ?: 1}"
                 val lines = "$part\n${args.int("lineCount") ?: "all"}"
@@ -163,9 +171,7 @@ class ContextCompressor(private val unread: (read: List<String>) -> List<String>
     companion object {
         private const val READ = "read_file"
         private const val WRITE = "write_file"
-        private const val COMPRESS_AT = 0.9f
         private const val ENOUGH_AFTER_STALE = 0.6f
-        private const val KEEP_SHARE = 0.35f
         private const val FINDINGS_SHARE = 0.25f
         private const val MIN_SUMMARY = 500
         private const val MAX_SUMMARY = 1000

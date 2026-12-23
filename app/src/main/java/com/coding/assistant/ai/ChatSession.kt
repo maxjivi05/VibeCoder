@@ -185,6 +185,14 @@ class ChatSession(
     }
 
     @Synchronized
+    fun shortenResult(message: ChatMessage, text: String) {
+        val at = _messages.indexOfLast { it.id == message.id }
+        if (at == -1) return
+        val shorter = message.copy(content = text, toolResult = text)
+        _messages[at] = shorter.copy(tokenCount = tokensOf(shorter))
+    }
+
+    @Synchronized
     fun replaceHistory(messages: List<ChatMessage>) {
         _messages.clear()
         _messages.addAll(messages)

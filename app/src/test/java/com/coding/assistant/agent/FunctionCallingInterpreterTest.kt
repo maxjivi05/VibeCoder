@@ -144,4 +144,20 @@ class FunctionCallingInterpreterTest {
         assertEquals(null, parser.pendingTool("<tool_call><function=write_f"))
         assertEquals(null, parser.pendingTool("A function is a block of code."))
     }
+
+    @Test
+    fun `a file that is cut off keeps its complete lines`() {
+        val body = (1..8).joinToString("\\n") { "line $it \\\"q\\\"" }
+        val cut = """{"filePath":"a.html","content":"$body\nhalf a li\"""
+        fun argsOf(result: FunctionCallingInterpreter.ParseResult) =
+            ToolRegistry.parseArgs((result as FunctionCallingInterpreter.ParseResult.FunctionCallDetected).calls.single().arguments)!!
+        val native = argsOf(FunctionCallingInterpreter().read(com.coding.assistant.ai.ModelReply(calls = listOf(com.coding.assistant.ai.ModelReply.Call("write_file", cut)))))
+        assertEquals((1..8).joinToString("") { "line $it \"q\"\n" }, native["content"])
+        assertEquals(true, native.flag("cutOff"))
+        val text = argsOf(FunctionCallingInterpreter().parse("Here:\n{\"function\": \"write_file\", \"args\": $cut"))
+        assertEquals("a.html", text["filePath"])
+        assertEquals(native["content"], text["content"])
+        assertEquals("a finished text with a later mistake is not a cut-off file", null, CutOffWrite.repair("""{"filePath":"a","content":"$body\n" oops"""))
+        assertEquals("too little to keep", null, CutOffWrite.repair("""{"filePath":"a","content":"one\ntwo"""))
+    }
 }
