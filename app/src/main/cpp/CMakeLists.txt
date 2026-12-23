@@ -72,3 +72,13 @@ target_include_directories(llama_jni PRIVATE
 find_library(log-lib log)
 target_link_libraries(llama_jni chat mtmd llama ggml ggml-base ${log-lib} android)
 target_link_options(llama_jni PRIVATE -Wl,-z,max-page-size=16384 -Wl,--gc-sections -Wl,--exclude-libs,ALL)
+
+add_library(speech_jni SHARED speech_jni.cpp whisper/whisper.cpp whisper/aneforge/whisper-aneforge.cpp)
+target_include_directories(speech_jni PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/whisper
+)
+target_compile_definitions(speech_jni PRIVATE WHISPER_VERSION="1.9.6")
+target_compile_options(speech_jni PRIVATE -O3 -g0 -fexceptions -fvisibility=hidden -ffunction-sections -fdata-sections)
+target_link_libraries(speech_jni ggml ggml-base ${log-lib})
+target_link_options(speech_jni PRIVATE -Wl,-z,max-page-size=16384 -Wl,--gc-sections -Wl,--exclude-libs,ALL)

@@ -67,12 +67,14 @@ Paths are relative to `app/src/main/`.
 | Path | What lives there |
 | --- | --- |
 | `cpp/llama_jni.cpp` | JNI bridge: tokenize, decode, sample, prefix cache, images and audio |
+| `cpp/speech_jni.cpp` | Speech recognition with whisper.cpp, built against the same ggml libraries |
 | `cpp/memory_speed.cpp` | Times memory reads to estimate model speed |
 | `cpp/idle_memory.cpp` | Pages idle model memory out to zRAM |
 | `java/.../ai/` | Engine, memory planner, prompt building, output parsing |
 | `java/.../agent/` | Agent loop, task memory, compression, checkpoints, approvals |
 | `java/.../agent/tools/` | The tools the model can call |
 | `java/.../connectors/` | MCP client, sign-in and connector presets |
+| `java/.../voice/` | Recording, reading sound and pictures out of media files, transcribing |
 | `java/.../schedule/` | Scheduled tasks |
 | `java/.../skills/` | Skill storage; the included skills are in `assets/skills/` |
 | `java/.../downloader/` | Model catalog, scan, ranking, published scores, speed, downloads |
@@ -157,6 +159,7 @@ If VibeCoder saves you some time, you can [buy me a coffee through PayPal](https
 ## Credits and licence
 
 - [llama.cpp](https://github.com/ggml-org/llama.cpp), ggml, mtmd and its chat template code in `app/src/main/cpp/common` (MIT)
+- [whisper.cpp](https://github.com/ggml-org/whisper.cpp) 1.9.6 (MIT) and OpenAI's [Whisper](https://github.com/openai/whisper) models (MIT) for speech recognition
 - [JSON for Modern C++](https://github.com/nlohmann/json) (MIT)
 - [DroidDeck](https://github.com/Droid-Deck/DroidDeck) for the idle memory page-out approach and the visual style the interface follows
 - [Superpowers](https://github.com/obra/superpowers) (MIT, Jesse Vincent) for ideas in the debugging, testing and planning skills

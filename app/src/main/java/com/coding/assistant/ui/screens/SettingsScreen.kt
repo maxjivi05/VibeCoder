@@ -24,6 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -76,6 +77,7 @@ import com.coding.assistant.ui.theme.TextPrimary
 import com.coding.assistant.ui.theme.TextSecondary
 import com.coding.assistant.ui.theme.TextTertiary
 import com.coding.assistant.ui.theme.Warning
+import com.coding.assistant.voice.SpeechModel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
@@ -90,6 +92,7 @@ fun SettingsScreen(app: MainApplication, onOpenModels: () -> Unit, onOpenConnect
         ) {
             ModelSection(app, onOpenModels)
             PerformanceSection(app)
+            SpeechSection(app)
             AgentSection(app)
             InstructionsSection(app)
             ConnectionsSection(app, onOpenConnectors)
@@ -258,6 +261,34 @@ private fun PerformanceSection(app: MainApplication) {
                 ),
                 if (paged) Warning else TextSecondary,
             )
+        }
+    }
+}
+
+@Composable
+private fun SpeechSection(app: MainApplication) {
+    val settings by app.settings.state.collectAsStateWithLifecycle()
+    val download by ModelDownloadService.state.collectAsStateWithLifecycle()
+    val chosen = settings.speechModel
+    var deleted by remember { mutableIntStateOf(0) }
+    val present = remember(chosen, download.active, deleted) { app.transcriber.installed(chosen) }
+    Section(stringResource(R.string.settings_speech)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            SegmentedControl(
+                SpeechModel.entries, chosen, label = { stringResource(it.label) },
+                onSelect = { choice -> app.settings.update { it.copy(speechModel = choice) } },
+            )
+            if (download.fileName == chosen.fileName) DownloadProgress(app)
+            when {
+                present -> AppButton(
+                    stringResource(R.string.speech_delete, fileSize(chosen.bytes)), { app.transcriber.delete(chosen); deleted++ },
+                    Modifier.fillMaxWidth(), primary = false,
+                )
+                !download.active -> AppButton(
+                    stringResource(R.string.speech_download, fileSize(chosen.bytes)), { app.transcriber.startDownload(chosen) },
+                    Modifier.fillMaxWidth(), icon = Icons.Default.Download,
+                )
+            }
         }
     }
 }

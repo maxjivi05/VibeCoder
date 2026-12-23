@@ -43,6 +43,7 @@ import com.coding.assistant.monitor.ResourceMonitor
 import com.coding.assistant.net.Web
 import com.coding.assistant.permissions.PermissionManager
 import com.coding.assistant.ui.TaskGuard
+import com.coding.assistant.voice.Transcriber
 import com.coding.assistant.workspace.GitCredentialManager
 import com.coding.assistant.workspace.GitService
 import com.coding.assistant.workspace.WorkspaceManager
@@ -100,6 +101,9 @@ class MainApplication : Application() {
         private set
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
+    lateinit var transcriber: Transcriber
+        private set
+
     override fun onCreate() {
         super.onCreate()
         installCrashLogger()
@@ -118,6 +122,8 @@ class MainApplication : Application() {
             ModelFactFinder(web),
             ::chip,
         )
+
+        transcriber = Transcriber(this, settings, modelManager.modelsDir)
 
         val git = GitService(gitCredentialManager::getGitHubToken)
         shell = SimpleShell(filesDir, cacheDir, packages = BusyBoxManager(this))

@@ -141,6 +141,9 @@ class ModelManager(
         return _catalog.value.models.firstOrNull { it.fileName == name }?.mmprojFile?.let(::getModelFile)?.takeIf { it.isFile }
     }
 
+    fun hears(modelPath: String): Boolean =
+        projectorFor(modelPath) != null && modelFor(modelPath)?.let { _catalog.value.facts[it.id]?.hearsAudio } == true
+
     fun isModelDownloaded(fileName: String): Boolean = getModelFile(fileName).let { it.isFile && it.length() > 0 }
 
     fun missingFiles(model: CatalogModel): List<String> =

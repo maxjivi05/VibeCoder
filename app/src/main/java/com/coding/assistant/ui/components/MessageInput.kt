@@ -31,7 +31,9 @@ import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconButton
@@ -60,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import com.coding.assistant.R
 import com.coding.assistant.agent.Effort
 import com.coding.assistant.ui.ChatViewModel
+import com.coding.assistant.ui.ChatViewModel.Recording
 import com.coding.assistant.ui.StagedAttachment
 import com.coding.assistant.ui.theme.Accent
 import com.coding.assistant.ui.theme.AppBackground
@@ -79,21 +82,22 @@ fun MessageInput(
     busy: Boolean,
     effort: Effort,
     onEffort: (Effort) -> Unit,
-    onRecord: () -> Unit,
+    onRecord: (Recording) -> Unit,
     onStop: () -> Unit,
     onSend: () -> Unit,
 ) {
-    val canSend = !model.recording && (model.draft.isNotBlank() || model.attachments.isNotEmpty())
+    val recording = model.recording != Recording.NONE
+    val canSend = !recording && model.pending.isEmpty() && (model.draft.isNotBlank() || model.attachments.isNotEmpty())
     var focused by remember { mutableStateOf(false) }
     val edge by animateColorAsState(if (focused) Accent.copy(alpha = 0.6f) else LineStrong, Motion.standard(), label = "edge")
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).clip(InputShape).background(CardSurface)
             .border(1.dp, edge, InputShape),
     ) {
-        AnimatedVisibility(visible = model.attachments.isNotEmpty()) { AttachmentRow(model) }
+        AnimatedVisibility(visible = model.attachments.isNotEmpty() || model.pending.isNotEmpty()) { AttachmentRow(model) }
         Column {
             Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.Bottom) {
-                if (model.recording) {
+                if (recording) {
                     FilledIconButton(
                         onClick = model::stopRecording,
                         colors = IconButtonDefaults.filledIconButtonColors(containerColor = Danger, contentColor = AppBackground),
@@ -106,9 +110,13 @@ fun MessageInput(
                     onValueChange = { model.draft = it },
                     placeholder = {
                         Text(
-                            if (model.recording) stringResource(R.string.recording) else hint,
+                            when (model.recording) {
+                                Recording.NONE -> hint
+                                Recording.ATTACHMENT -> stringResource(R.string.recording)
+                                Recording.DICTATION -> stringResource(R.string.listening)
+                            },
                             style = MaterialTheme.typography.bodyMedium,
-                            color = if (model.recording) Danger else TextTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            color = if (recording) Danger else TextTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     },
                     textStyle = MaterialTheme.typography.bodyMedium,
@@ -121,6 +129,11 @@ fun MessageInput(
                     maxLines = 6,
                     modifier = Modifier.weight(1f).onFocusChanged { focused = it.isFocused },
                 )
+                if (!recording) {
+                    IconButton(onClick = { onRecord(Recording.DICTATION) }, enabled = model.pending.isEmpty()) {
+                        Icon(Icons.Default.Mic, contentDescription = stringResource(R.string.voice_input), tint = TextSecondary)
+                    }
+                }
                 val stops = busy && !canSend
                 FilledIconButton(
                     onClick = if (stops) onStop else onSend,
@@ -148,7 +161,7 @@ fun MessageInput(
 private val InputShape = RoundedCornerShape(26.dp)
 
 @Composable
-private fun AttachButton(model: ChatViewModel, onRecord: () -> Unit) {
+private fun AttachButton(model: ChatViewModel, onRecord: (Recording) -> Unit) {
     var open by remember { mutableStateOf(false) }
     val photo = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { it?.let(model::import) }
     val file = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { it?.let(model::import) }
@@ -166,11 +179,11 @@ private fun AttachButton(model: ChatViewModel, onRecord: () -> Unit) {
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             Entry(R.string.attach_photo, Icons.Default.Image) {
-                photo.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                photo.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
             }
             Entry(R.string.attach_file, Icons.AutoMirrored.Filled.InsertDriveFile) { file.launch("*/*") }
             Entry(R.string.attach_audio, Icons.Default.AudioFile) { file.launch("audio/*") }
-            Entry(R.string.attach_record, Icons.Default.Mic, onRecord)
+            Entry(R.string.attach_record, Icons.Default.Mic) { onRecord(Recording.ATTACHMENT) }
         }
     }
 }
@@ -182,29 +195,41 @@ private fun AttachmentRow(model: ChatViewModel) {
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         items(model.attachments, key = { it.path }) { item ->
-            Row(
-                Modifier.animateItem().clip(RoundedCornerShape(8.dp)).background(RaisedSurface).padding(start = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
+            Chip(item.name, R.string.remove_attachment, { model.attachments.remove(item) }, Modifier.animateItem()) {
                 when (item.kind) {
                     StagedAttachment.Kind.IMAGE ->
                         MediaImage(item.path, 128, ContentScale.Crop, Modifier.size(36.dp).clip(RoundedCornerShape(6.dp)))
+                    StagedAttachment.Kind.VIDEO -> Icon(Icons.Default.Movie, null, tint = Accent, modifier = Modifier.size(24.dp))
                     StagedAttachment.Kind.AUDIO -> Icon(Icons.Default.AudioFile, null, tint = Accent, modifier = Modifier.size(24.dp))
                     StagedAttachment.Kind.FILE ->
                         Icon(Icons.AutoMirrored.Filled.InsertDriveFile, null, tint = Accent, modifier = Modifier.size(24.dp))
                 }
-                Text(
-                    item.name.let { if (it.length > 20) it.take(18) + "…" else it },
-                    style = MaterialTheme.typography.labelSmall, color = TextSecondary,
-                )
-                IconButton(onClick = { model.attachments.remove(item) }) {
-                    Icon(
-                        Icons.Default.Close, contentDescription = stringResource(R.string.remove_attachment),
-                        tint = TextTertiary, modifier = Modifier.size(16.dp),
-                    )
-                }
             }
+        }
+        items(model.pending) { work ->
+            val stage = stringResource(work.stage)
+            val label = work.fraction?.let { stringResource(R.string.download_progress, stage, (it * 100).toInt()) } ?: stage
+            Chip(label, R.string.cancel, { work.job?.cancel() }, Modifier.animateItem()) {
+                CircularProgressIndicator(Modifier.padding(4.dp).size(16.dp), color = Accent, strokeWidth = 2.dp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Chip(label: String, action: Int, onAction: () -> Unit, modifier: Modifier, icon: @Composable () -> Unit) {
+    Row(
+        modifier.clip(RoundedCornerShape(8.dp)).background(RaisedSurface).padding(start = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        icon()
+        Text(
+            label.let { if (it.length > 32) it.take(30) + "…" else it },
+            style = MaterialTheme.typography.labelSmall, color = TextSecondary,
+        )
+        IconButton(onClick = onAction) {
+            Icon(Icons.Default.Close, contentDescription = stringResource(action), tint = TextTertiary, modifier = Modifier.size(16.dp))
         }
     }
 }

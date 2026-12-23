@@ -8,6 +8,10 @@ import android.media.ExifInterface
 import android.net.Uri
 import android.provider.OpenableColumns
 import com.coding.assistant.R
+import com.coding.assistant.voice.MediaReader
+import com.coding.assistant.voice.SpeechEngine
+import com.coding.assistant.voice.Transcriber
+import com.coding.assistant.voice.Wav
 import java.io.File
 import java.io.IOException
 
@@ -16,29 +20,117 @@ data class StagedAttachment(
     val name: String,
     val kind: Kind,
     val textPreview: String? = null,
+    val durationMs: Long = 0,
+    val frames: List<MediaReader.Frame> = emptyList(),
+    val transcript: Transcript? = null,
 ) {
-    enum class Kind { IMAGE, AUDIO, FILE }
+    enum class Kind { IMAGE, AUDIO, VIDEO, FILE }
+
+    data class Transcript(val path: String, val preview: String)
+
+    fun shownFrames(limit: Int): List<MediaReader.Frame> =
+        if (frames.size <= limit) frames else List(limit) { frames[(2 * it + 1) * frames.size / (2 * limit)] }
+
+    fun note(framesShown: List<MediaReader.Frame>): String = when (kind) {
+        Kind.IMAGE -> ""
+        Kind.FILE -> "\n\nAttached file $path" + quoted(textPreview)
+        Kind.AUDIO -> transcript?.let { "\n\nAttached audio $name (${Transcriber.clock(durationMs)}). ${heard(it)}" }.orEmpty()
+        Kind.VIDEO -> buildString {
+            append("\n\nAttached video $name (${Transcriber.clock(durationMs)}). ")
+            append(transcript?.let(::heard) ?: "Its sound was not transcribed.")
+            if (framesShown.isNotEmpty()) {
+                append("\nThe attached pictures are frames of this video, in order, taken at ")
+                append(framesShown.joinToString { Transcriber.clock(it.atMs) } + ".")
+            }
+        }
+    }
+
+    private fun heard(transcript: Transcript): String =
+        if (transcript.preview.isEmpty()) "No speech was heard in it."
+        else "Transcript of its sound, complete in ${transcript.path}" + quoted(transcript.preview)
+
+    private fun quoted(text: String?): String = if (text == null) "" else ":\n```\n$text\n```"
 }
 
-class AttachmentImporter(private val context: Context) {
-    fun import(uri: Uri, filesTo: File): StagedAttachment {
+class ImportProgress(private val report: (stage: Int, fraction: Float?) -> Unit) {
+    fun at(stage: Int, fraction: Float? = null) = report(stage, fraction)
+}
+
+class AttachmentImporter(
+    private val context: Context,
+    private val hears: () -> Boolean,
+    private val transcribe: suspend (wav: File, progress: ImportProgress) -> List<SpeechEngine.Line>?,
+) {
+    private val media = MediaReader(context)
+
+    suspend fun import(uri: Uri, filesTo: File, progress: ImportProgress): StagedAttachment {
         val name = displayName(uri)
         val extension = name.substringAfterLast('.', "").lowercase()
         val type = context.contentResolver.getType(uri).orEmpty()
-        val media = File(context.filesDir, "attachments")
+        val attachments = File(context.filesDir, "attachments")
         return when {
             type.startsWith("image/") || extension in IMAGES -> {
-                val target = unique(media, name.substringBeforeLast('.') + ".jpg")
+                val target = unique(attachments, name.substringBeforeLast('.') + ".jpg")
                 saveImage(uri, target)
                 StagedAttachment(target.path, name, StagedAttachment.Kind.IMAGE)
             }
-            extension in AUDIO -> StagedAttachment(copy(uri, unique(media, name)).path, name, StagedAttachment.Kind.AUDIO)
-            type.startsWith("audio/") -> throw IOException(context.getString(R.string.audio_unsupported))
+            type.startsWith("video/") || extension in VIDEO -> video(uri, name, attachments, filesTo, progress)
+            type.startsWith("audio/") || extension in AUDIO -> {
+                val wav = unique(attachments, name.substringBeforeLast('.') + ".wav")
+                try {
+                    progress.at(R.string.media_reading)
+                    if (!media.extractAudio(uri, wav) { progress.at(R.string.media_reading, it) }) throw IOException(context.getString(R.string.media_no_sound))
+                    audio(wav, name, filesTo, progress)
+                } catch (e: Throwable) {
+                    wav.delete()
+                    throw e
+                }
+            }
             else -> {
-                val file = copy(uri, unique(File(filesTo, "imports"), name))
+                val file = copy(uri, unique(File(filesTo, IMPORTS), name))
                 StagedAttachment(file.path, name, StagedAttachment.Kind.FILE, preview(file))
             }
         }
+    }
+
+    suspend fun audio(wav: File, name: String, filesTo: File, progress: ImportProgress): StagedAttachment {
+        val duration = Wav.durationMs(wav)
+        val item = StagedAttachment(wav.path, name, StagedAttachment.Kind.AUDIO, durationMs = duration)
+        return if (hears() && duration <= DIRECT_AUDIO_MS) item else withTranscript(item, filesTo, progress)
+    }
+
+    suspend fun withTranscript(item: StagedAttachment, filesTo: File, progress: ImportProgress): StagedAttachment {
+        val lines = transcribe(File(item.path), progress) ?: throw IOException(context.getString(R.string.speech_needed))
+        return item.copy(transcript = save(lines, item.name, filesTo))
+    }
+
+    private suspend fun video(uri: Uri, name: String, attachments: File, filesTo: File, progress: ImportProgress): StagedAttachment {
+        progress.at(R.string.media_reading)
+        val stem = name.substringBeforeLast('.')
+        val (duration, frames) = media.frames(uri, FRAMES) { unique(attachments, "$stem-${it + 1}.jpg") }
+        val wav = File.createTempFile("video", ".wav", context.cacheDir)
+        try {
+            val hasSound = media.extractAudio(uri, wav) { progress.at(R.string.media_reading, it) }
+            if (!hasSound && frames.isEmpty()) throw IOException(context.getString(R.string.import_cannot_open))
+            val lines = if (hasSound) transcribe(wav, progress) else emptyList()
+            return StagedAttachment(
+                "$uri#${System.nanoTime()}", name, StagedAttachment.Kind.VIDEO, durationMs = duration, frames = frames,
+                transcript = lines?.let { save(it, name, filesTo) },
+            )
+        } catch (e: Throwable) {
+            frames.forEach { File(it.path).delete() }
+            throw e
+        } finally {
+            wav.delete()
+        }
+    }
+
+    private fun save(lines: List<SpeechEngine.Line>, name: String, filesTo: File): StagedAttachment.Transcript {
+        val text = Transcriber.format(lines)
+        if (text.isEmpty()) return StagedAttachment.Transcript("", "")
+        val file = unique(File(filesTo, IMPORTS), "$name.txt")
+        file.writeText(text)
+        return StagedAttachment.Transcript(file.path, text.take(MAX_PREVIEW))
     }
 
     private fun displayName(uri: Uri): String {
@@ -94,7 +186,11 @@ class AttachmentImporter(private val context: Context) {
 
     companion object {
         private val IMAGES = setOf("jpg", "jpeg", "png", "bmp", "gif", "webp", "heic", "heif")
-        private val AUDIO = setOf("wav", "mp3", "flac")
+        private val AUDIO = setOf("wav", "mp3", "flac", "m4a", "aac", "ogg", "oga", "opus", "amr", "3ga")
+        private val VIDEO = setOf("mp4", "m4v", "mov", "mkv", "webm", "3gp", "avi", "ts")
+        private const val IMPORTS = "imports"
+        private const val FRAMES = 8
+        private const val DIRECT_AUDIO_MS = 30_000L
         private const val MAX_SIDE = 1600
         private const val MAX_TEXT_BYTES = 500_000L
         private const val MAX_PREVIEW = 8_000
