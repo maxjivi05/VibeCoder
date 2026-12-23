@@ -90,11 +90,12 @@ class EditingTest {
         workspace.checkpoints.beginTurn()
         workspace.write("old.txt", "after").getOrThrow()
         workspace.write("sub/new.txt", "hello").getOrThrow()
+        workspace.remember(File(root, "untouched.txt"))
         workspace.checkpoints.publish()
         assertEquals(listOf("old.txt", "sub/new.txt"), workspace.checkpoints.changedFiles.value)
         assertEquals(mapOf("old.txt" to "edited", "sub/new.txt" to "created"), workspace.memory.value.files)
 
-        workspace.checkpoints.undo().getOrThrow()
+        assertEquals(listOf("old.txt", "sub/new.txt"), workspace.checkpoints.undo().getOrThrow())
         assertEquals("before", old.readText())
         assertFalse(File(root, "sub/new.txt").exists())
     }

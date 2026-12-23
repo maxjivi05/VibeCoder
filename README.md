@@ -77,7 +77,9 @@ rank lower. Models that need a newer runtime are counted but not offered.
 ## Safety
 
 Risky shell commands, root, pushes, GitHub writes, connector writes and edits outside the project
-always ask first. Edits inside the project can ask too. Every turn can be undone. Tokens are stored
+always ask first. Edits inside the project can ask too, and shell commands
+that write outside it count as edits outside the project. File edits of a turn can be viewed and undone, including
+plain shell writes such as `>`, `sed -i`, `cp` and `mv`; files that a program or script changes by itself cannot. Tokens are stored
 encrypted and removed from shell output.
 
 ## Notes

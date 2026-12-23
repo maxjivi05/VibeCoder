@@ -21,7 +21,7 @@ class AgentAlerts(private val app: Application) : Application.ActivityLifecycleC
                 visible -> Unit
                 request != null -> show(R.string.approval_needed, request.detail)
                 wasBusy && !state.busy ->
-                    show(R.string.task_finished, agent.messages.value.lastOrNull()?.content?.trim().orEmpty())
+                    show(R.string.task_finished, agent.messages.value.lastOrNull()?.content.orEmpty().replace(marks, "").trim())
                 else -> manager.cancel(Notifications.ALERT_ID)
             }
             wasBusy = state.busy
@@ -56,5 +56,6 @@ class AgentAlerts(private val app: Application) : Application.ActivityLifecycleC
 
     private companion object {
         const val MAX_TEXT = 200
+        val marks = Regex("""\*\*|`|^#+\s*""")
     }
 }

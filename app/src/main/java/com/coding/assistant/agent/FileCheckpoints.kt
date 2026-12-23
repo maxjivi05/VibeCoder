@@ -26,9 +26,7 @@ class FileCheckpoints {
 
     @Synchronized
     fun publish() {
-        _changedFiles.value = current.values
-            .filterNot { it.files.contentOrNull(it.path).contentEquals(it.before) }
-            .map { it.path }
+        _changedFiles.value = changed().map { it.path }
     }
 
     @Synchronized
@@ -40,7 +38,7 @@ class FileCheckpoints {
 
     @Synchronized
     fun undo(): Result<List<String>> = runCatching {
-        val restored = current.values.map { snapshot ->
+        val restored = changed().map { snapshot ->
             if (snapshot.before == null) snapshot.files.delete(snapshot.path)
             else snapshot.files.writeAll(snapshot.path, snapshot.before).getOrThrow()
             snapshot.path
@@ -49,6 +47,9 @@ class FileCheckpoints {
         _changedFiles.value = emptyList()
         restored
     }
+
+    private fun changed(): List<Snapshot> =
+        current.values.filterNot { it.files.contentOrNull(it.path).contentEquals(it.before) }
 
     private fun WorkspaceFiles.contentOrNull(path: String): ByteArray? =
         if (isFile(path)) readAll(path).getOrNull() else null
