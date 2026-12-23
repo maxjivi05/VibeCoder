@@ -150,6 +150,10 @@ encrypted and removed from shell output.
 domain, which is what allows binaries in app storage to `exec`. Raising it breaks the bundled shell
 toolchain.
 
+## Support
+
+If VibeCoder saves you some time, you can [buy me a coffee through PayPal](https://paypal.me/MaxJividen).
+
 ## Credits and licence
 
 - [llama.cpp](https://github.com/ggml-org/llama.cpp), ggml, mtmd and its chat template code in `app/src/main/cpp/common` (MIT)
