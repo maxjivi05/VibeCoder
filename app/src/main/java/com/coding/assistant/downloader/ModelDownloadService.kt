@@ -8,6 +8,7 @@ import android.content.Intent
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.content.ContextCompat
+import com.coding.assistant.MainApplication
 import com.coding.assistant.Notifications
 import com.coding.assistant.R
 import kotlinx.coroutines.CancellationException
@@ -145,6 +146,8 @@ class ModelDownloadService : Service() {
             .addAction(0, getString(R.string.cancel), Notifications.serviceIntent(this, cancelIntent(this)))
             .build()
     }
+
+    override fun onTaskRemoved(rootIntent: Intent?) = (application as MainApplication).exit.run()
 
     override fun onBind(intent: Intent?): IBinder? = null
 

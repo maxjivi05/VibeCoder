@@ -93,7 +93,7 @@ class LlamaEngine(
     val promptBudgetTokens: Int get() = (contextTokens - genTokens - 64).coerceAtLeast(512)
 
     suspend fun switchModel(newModelPath: String): Result<Unit> {
-        release()
+        release(powerDown = false)
         npuFailed = false
         activeModelPath = newModelPath
         return initialize()
@@ -109,6 +109,7 @@ class LlamaEngine(
             try {
                 val modelFile = File(activeModelPath)
                 if (!modelFile.exists()) {
+                    freeHandle()
                     _state.value = EngineState.Error("Model not found: $activeModelPath")
                     return@withLock Result.failure(IllegalStateException("Model not found"))
                 }
@@ -341,23 +342,25 @@ class LlamaEngine(
         }
     }
 
-    suspend fun release() {
+    fun closing() = guard.abandon()
+
+    suspend fun release(powerDown: Boolean = true) {
         val running = handle
         if (running != 0L) runCatching { nativeCancel(running) }
         engineMutex.withLock {
-            freeHandle()
+            freeHandle(powerDown)
             _state.value = EngineState.Uninitialized
         }
     }
 
-    private fun freeHandle() {
+    private fun freeHandle(powerDown: Boolean = true) {
         val h = handle
         handle = 0L
         multimodalReady = false
         architecture = ""
         supportsTools = false
         loadedContext = 0
-        if (h != 0L) runCatching { nativeFree(h) }
+        runCatching { nativeFree(h, powerDown) }
     }
 
     private fun extractHexagonLibs(): File {
@@ -402,7 +405,7 @@ class LlamaEngine(
     ): ByteArray
     private external fun nativeArm(handle: Long)
     private external fun nativeCancel(handle: Long)
-    private external fun nativeFree(handle: Long)
+    private external fun nativeFree(handle: Long, powerDown: Boolean)
 
     companion object {
         private const val TAG = "LlamaEngine"

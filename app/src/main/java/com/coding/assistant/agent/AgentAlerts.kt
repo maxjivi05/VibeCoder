@@ -7,18 +7,21 @@ import android.content.Context
 import android.os.Bundle
 import com.coding.assistant.Notifications
 import com.coding.assistant.R
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 
 class AgentAlerts(private val app: Application) : Application.ActivityLifecycleCallbacks {
     private val manager = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-    @Volatile private var visible = false
+    private val _visible = MutableStateFlow(false)
+    val visible: StateFlow<Boolean> = _visible
 
     suspend fun watch(agent: AgentLoop) {
         var wasBusy = false
         agent.state.distinctUntilChangedBy { it.busy to it.pendingApproval }.collect { state ->
             val request = state.pendingApproval
             when {
-                visible -> Unit
+                visible.value -> Unit
                 request != null -> show(R.string.approval_needed, request.detail)
                 wasBusy && !state.busy ->
                     show(R.string.task_finished, agent.messages.value.lastOrNull()?.content.orEmpty().replace(marks, "").trim())
@@ -40,12 +43,12 @@ class AgentAlerts(private val app: Application) : Application.ActivityLifecycleC
     }
 
     override fun onActivityStarted(activity: Activity) {
-        visible = true
+        _visible.value = true
         manager.cancel(Notifications.ALERT_ID)
     }
 
     override fun onActivityStopped(activity: Activity) {
-        visible = false
+        _visible.value = false
     }
 
     override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit

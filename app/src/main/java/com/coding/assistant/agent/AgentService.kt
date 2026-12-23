@@ -52,6 +52,8 @@ class AgentService : Service() {
         super.onDestroy()
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) = (application as MainApplication).exit.run()
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {

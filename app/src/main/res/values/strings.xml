@@ -273,6 +273,10 @@
     <string name="channel_alerts">Approvals and finished tasks</string>
     <string name="approval_needed">Approval needed</string>
     <string name="task_finished">Task finished</string>
+    <string name="exit">Exit</string>
+    <string name="exit_confirm">Exit VibeCoder?</string>
+    <string name="exit_confirm_task">Exit VibeCoder? This stops the running task.</string>
+    <string name="exit_confirm_download">Exit VibeCoder? This pauses the download.</string>
     <string name="stop_task_confirm">This stops the running task.</string>
     <string name="project_missing">The project \"%1$s\" could not be opened</string>
     <string name="microphone_denied">Microphone access is off. Turn it on in Android settings.</string>

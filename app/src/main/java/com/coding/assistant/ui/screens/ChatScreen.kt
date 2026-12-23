@@ -110,7 +110,7 @@ import com.coding.assistant.ui.theme.Warning
 import kotlinx.coroutines.launch
 
 @Composable
-fun ChatScreen(app: MainApplication, onOpenModels: () -> Unit, modifier: Modifier = Modifier) {
+fun ChatScreen(app: MainApplication, onOpenModels: () -> Unit, onExit: () -> Unit, modifier: Modifier = Modifier) {
     val agent = app.agent
     val model: ChatViewModel = viewModel()
     val state by agent.state.collectAsStateWithLifecycle()
@@ -137,7 +137,7 @@ fun ChatScreen(app: MainApplication, onOpenModels: () -> Unit, modifier: Modifie
     }
 
     Column(modifier.fillMaxSize()) {
-        ChatHeader(app, state, showShell, entries.size, onShowShell = { showShell = it })
+        ChatHeader(app, state, showShell, entries.size, onShowShell = { showShell = it }, onExit = onExit)
         ThinkingCard(
             busy = state.busy,
             activity = stringResource(activityOf(state.currentTool)),
@@ -336,7 +336,7 @@ private fun EmptyChat(app: MainApplication, engineState: LlamaEngine.EngineState
 }
 
 @Composable
-private fun ChatHeader(app: MainApplication, state: AgentState, showShell: Boolean, shellCount: Int, onShowShell: (Boolean) -> Unit) {
+private fun ChatHeader(app: MainApplication, state: AgentState, showShell: Boolean, shellCount: Int, onShowShell: (Boolean) -> Unit, onExit: () -> Unit) {
     val usage by app.resourceMonitor.usage.collectAsStateWithLifecycle(ResourceMonitor.Usage())
     val perf by app.engine.perf.collectAsStateWithLifecycle()
     val sessions by app.agent.sessions.collectAsStateWithLifecycle(emptyList())
@@ -400,6 +400,10 @@ private fun ChatHeader(app: MainApplication, state: AgentState, showShell: Boole
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.clear_chat), color = Danger) },
                         onClick = { showMenu = false; confirmClear = true },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.exit)) },
+                        onClick = { showMenu = false; onExit() },
                     )
                 }
             }

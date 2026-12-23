@@ -82,6 +82,9 @@ class MainApplication : Application() {
 
     lateinit var taskGuard: TaskGuard
         private set
+    private lateinit var alerts: AgentAlerts
+    lateinit var exit: AppExit
+        private set
 
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -114,6 +117,8 @@ class MainApplication : Application() {
         }
         agent = buildAgent(git, web)
         taskGuard = TaskGuard(agent, scope)
+        alerts = AgentAlerts(this).also(::registerActivityLifecycleCallbacks)
+        exit = AppExit(this)
         observe()
         agent.session.setGitHubContext(gitCredentialManager.hasGitHubToken())
         start()
@@ -169,8 +174,12 @@ class MainApplication : Application() {
     }
 
     private fun observe() {
-        val alerts = AgentAlerts(this).also(::registerActivityLifecycleCallbacks)
         scope.launch { alerts.watch(agent) }
+        scope.launch {
+            combine(alerts.visible, agent.state.map { it.busy }, engine.state) { visible, busy, state ->
+                !visible && !busy && state is LlamaEngine.EngineState.Ready && engine.activeBackend != "CPU"
+            }.distinctUntilChanged().collect(exit::unloadWhenIdle)
+        }
         scope.launch {
             combine(workspaceManager.state.map { it.activeProject }, settings.state.map { it.sandbox }) { project, sandbox ->
                 project to sandbox
@@ -240,6 +249,10 @@ class MainApplication : Application() {
     fun unloadModel() {
         agent.cancelGeneration()
         scope.launch { engine.release() }
+    }
+
+    suspend fun unloadIfIdle() {
+        if (!alerts.visible.value && !agent.state.value.busy) engine.release()
     }
 
     fun deleteModel(model: CatalogModel): Job {

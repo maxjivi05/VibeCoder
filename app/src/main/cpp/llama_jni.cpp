@@ -5,6 +5,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <chrono>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -313,6 +314,15 @@ std::vector<ggml_backend_dev_t> collect_htp_devices() {
     return devs;
 }
 
+void release_npu() {
+    for (size_t i = 0; i < ggml_backend_reg_count(); i++) {
+        ggml_backend_reg_t reg = ggml_backend_reg_get(i);
+        auto release = (void (*)(ggml_backend_reg_t))
+            ggml_backend_reg_get_proc_address(reg, "ggml_backend_hexagon_release_sessions");
+        if (release) release(reg);
+    }
+}
+
 constexpr int kLargeModelSessionArch = 81;
 
 int session_count(ggml_backend_dev_t dev, int wanted) {
@@ -502,7 +512,10 @@ Java_com_coding_assistant_ai_LlamaEngine_nativeLoadModel(
             s.reset();
         }
     }
-    if (!s) s = load_session(path, options, {});
+    if (!s) {
+        release_npu();
+        s = load_session(path, options, {});
+    }
     if (!s) return 0;
 
     const jlong handle = reinterpret_cast<jlong>(s.get());
@@ -850,18 +863,24 @@ Java_com_coding_assistant_ai_LlamaEngine_nativeGenerateMultimodal(
 }
 
 JNIEXPORT void JNICALL
-Java_com_coding_assistant_ai_LlamaEngine_nativeFree(JNIEnv*, jobject, jlong h) {
+Java_com_coding_assistant_ai_LlamaEngine_nativeFree(JNIEnv*, jobject, jlong h, jboolean powerDown) {
     std::shared_ptr<Session> s;
     {
         std::lock_guard<std::mutex> lk(g_reg_mtx);
         auto it = g_sessions.find(h);
-        if (it == g_sessions.end()) return;
-        s = it->second;
-        g_sessions.erase(it);
+        if (it != g_sessions.end()) {
+            s = it->second;
+            g_sessions.erase(it);
+        }
     }
-    s->cancel = true;
-    {
-        std::lock_guard<std::mutex> gen_lock(s->gen_mtx);
+    if (s) {
+        s->cancel = true;
+        {
+            std::lock_guard<std::mutex> gen_lock(s->gen_mtx);
+        }
+        while (s.use_count() > 1) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        s.reset();
     }
+    if (powerDown && g_backend_ready) release_npu();
 }
 }

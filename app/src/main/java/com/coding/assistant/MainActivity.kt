@@ -20,6 +20,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onDestroy() {
+        super.onDestroy()
+        val exit = (application as MainApplication).exit
+        if (isFinishing && exit.closed) exit.run()
+    }
+
     override fun onResume() {
         super.onResume()
         (application as MainApplication).permissionManager.refresh()

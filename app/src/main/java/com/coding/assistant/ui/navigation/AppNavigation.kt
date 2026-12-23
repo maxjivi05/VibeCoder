@@ -76,6 +76,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.coding.assistant.MainApplication
 import com.coding.assistant.R
+import com.coding.assistant.downloader.ModelDownloadService
 import com.coding.assistant.ui.components.ApprovalSheet
 import com.coding.assistant.ui.components.ConfirmDialog
 import com.coding.assistant.ui.screens.ChatScreen
@@ -128,7 +129,14 @@ private fun MainScaffold(app: MainApplication) {
         ) notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
-    BackHandler(enabled = route != Route.CHAT) { route = if (isTab) Route.CHAT else if (route == Route.MODELS) modelsFrom else Route.SETTINGS }
+    var confirmExit by rememberSaveable { mutableStateOf(false) }
+    BackHandler {
+        when {
+            route == Route.CHAT -> confirmExit = true
+            isTab -> route = Route.CHAT
+            else -> route = if (route == Route.MODELS) modelsFrom else Route.SETTINGS
+        }
+    }
 
     val select = { next: Route ->
         if (next == Route.MODELS) modelsFrom = route
@@ -145,12 +153,12 @@ private fun MainScaffold(app: MainApplication) {
                 NavRail(route, select)
                 VerticalDivider(color = Line)
                 Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.TopCenter) {
-                    Box(Modifier.widthIn(max = 840.dp)) { Screens(app, route, modelsFrom, select) }
+                    Box(Modifier.widthIn(max = 840.dp)) { Screens(app, route, modelsFrom, select) { confirmExit = true } }
                 }
             }
         } else {
             Column(Modifier.fillMaxSize().windowInsetsPadding(bars)) {
-                Box(Modifier.weight(1f)) { Screens(app, route, modelsFrom, select) }
+                Box(Modifier.weight(1f)) { Screens(app, route, modelsFrom, select) { confirmExit = true } }
                 AnimatedVisibility(
                     isTab && !typing,
                     enter = expandVertically(Motion.standard()) + fadeIn(Motion.standard()),
@@ -167,6 +175,17 @@ private fun MainScaffold(app: MainApplication) {
             onConfirm = { app.taskGuard.stopThen(action) }, onDismiss = app.taskGuard::dismiss,
         )
     }
+    if (confirmExit) {
+        val download by ModelDownloadService.state.collectAsStateWithLifecycle()
+        val message = when {
+            agentState.busy -> R.string.exit_confirm_task
+            download.active -> R.string.exit_confirm_download
+            else -> R.string.exit_confirm
+        }
+        ConfirmDialog(
+            stringResource(message), stringResource(R.string.exit), onConfirm = app.exit::run, onDismiss = { confirmExit = false },
+        )
+    }
 }
 
 private fun DrawScope.drawGlow() {
@@ -175,7 +194,7 @@ private fun DrawScope.drawGlow() {
 }
 
 @Composable
-private fun Screens(app: MainApplication, route: Route, modelsFrom: Route, onRoute: (Route) -> Unit) {
+private fun Screens(app: MainApplication, route: Route, modelsFrom: Route, onRoute: (Route) -> Unit, onExit: () -> Unit) {
     val holder = rememberSaveableStateHolder()
     AnimatedContent(
         targetState = route,
@@ -188,7 +207,7 @@ private fun Screens(app: MainApplication, route: Route, modelsFrom: Route, onRou
     ) { target ->
         holder.SaveableStateProvider(target) {
             when (target) {
-                Route.CHAT -> ChatScreen(app, onOpenModels = { onRoute(Route.MODELS) })
+                Route.CHAT -> ChatScreen(app, onOpenModels = { onRoute(Route.MODELS) }, onExit = onExit)
                 Route.WORKSPACE -> WorkspaceScreen(app, onOpened = { onRoute(Route.CHAT) })
                 Route.SETTINGS -> SettingsScreen(
                     app, onOpenModels = { onRoute(Route.MODELS) }, onOpenConnectors = { onRoute(Route.CONNECTORS) },
