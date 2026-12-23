@@ -1,169 +1,310 @@
-# VibeCoder
+<p align="center">
+  <img src="docs/media/banner.png" alt="VibeCoder" width="880">
+</p>
 
-An on-device coding agent for Android. It runs a local GGUF model through llama.cpp, on the
-Snapdragon Hexagon NPU where possible and on the CPU otherwise, and gives it real tools: files,
-a shell with a Termux userland, git, GitHub, web research and MCP connectors.
+<p align="center">
+  <b>Describe what you want. Your phone builds it.</b><br>
+  VibeCoder runs an open AI model on your Android device and gives it real tools: files, a shell, git, the web and your apps.
+</p>
 
-## Requirements
+<p align="center">
+  <a href="../../releases/latest"><img alt="Download the APK" src="https://img.shields.io/badge/Download-APK-1a9fff?style=for-the-badge&logo=android&logoColor=white"></a>
+  <img alt="Android 8.1 or newer" src="https://img.shields.io/badge/Android-8.1%2B-3ddc84?style=for-the-badge&logo=android&logoColor=white">
+  <img alt="Runs on NPU and CPU" src="https://img.shields.io/badge/Runs%20on-NPU%20%C2%B7%20CPU-22d3ee?style=for-the-badge">
+  <a href="LICENSE"><img alt="Licence GPL-3.0" src="https://img.shields.io/badge/Licence-GPL--3.0-8a5cf6?style=for-the-badge"></a>
+</p>
 
-- Android 8.1 or newer, `arm64-v8a` only
-- 4 GB of memory or more; the app picks a model and context size that fit the device
-- To build: JDK 21, Android SDK 36, NDK `27.3.13750724`, CMake 3.22.1
+<p align="center">
+  <a href="#-features">Features</a> ·
+  <a href="#-get-started">Get started</a> ·
+  <a href="#%EF%B8%8F-how-it-works">How it works</a> ·
+  <a href="#-privacy-and-safety">Privacy and safety</a> ·
+  <a href="#-documentation">Documentation</a> ·
+  <a href="#-credits">Credits</a>
+</p>
 
-## Build
+<p align="center">
+  <img src="docs/media/showcase.png" alt="The chat, model list, skills and connectors in VibeCoder" width="880">
+</p>
 
-```bash
-./gradlew :app:assembleDebug
+---
+
+## ✨ Features
+
+### Build
+
+- 💬 **Coding agent**: ask for a feature, a fix or a whole page. It plans, edits files, runs commands and checks the result.
+- 📁 **Projects**: open a folder, start fresh or clone a repository. View every change and undo a whole turn.
+- 🖥️ **Shell and packages**: a real Linux shell that installs tools such as Python and Node.js when a task needs them.
+- 🌿 **Git and GitHub**: commit, branch, push, and work with issues and pull requests.
+
+### Understand
+
+- 🎙️ **Voice input**: speak instead of typing. Speech becomes text on the device.
+- 🎬 **Video, audio and images**: attach them to a message. Sound is transcribed, and models that see images also get
+  pictures from the video.
+- 🔎 **Web research**: searches, reads pages and keeps short notes with links while it works.
+- 🎚️ **Effort**: Low answers quickly. Very high researches first, and reviews and tests its own work.
+
+### Automate
+
+- 🧠 **Skills**: 16 included guides, from web design and debugging to study guides. Add your own.
+- ⏰ **Schedule**: run tasks once, daily, weekly or monthly, also while the app is closed.
+- 🔌 **Connectors**: Gmail, Calendar, Drive, Notion and more, or any MCP server.
+
+---
+
+## 🚀 Get started
+
+**You need** a 64-bit ARM device with Android 8.1 or newer and at least 4 GB of memory. More memory runs better models. No root.
+
+1. Download the APK from the [releases page](../../releases/latest) and install it. Allow installs from your browser if Android asks.
+2. Open **Settings > Browse models**, download the one marked **Best for this device** and load it.
+3. Open or create a project in **Workspace**.
+4. Go to **Chat** and say what to build.
+
+> [!TIP]
+> Models on a phone are much smaller than the ones in the cloud. Clear, small steps work best, and important code deserves
+> your own review.
+
+<details>
+<summary><b>🎙️ Turn on voice input and transcripts</b></summary>
+
+<br>
+
+Tap the microphone in the chat. The first time, VibeCoder asks to download speech recognition: **Fast** (82 MB) or
+**Accurate** (264 MB), chosen in **Settings > Speech recognition**.
+
+</details>
+
+<details>
+<summary><b>📧 Connect Gmail, Calendar and Drive</b></summary>
+
+<br>
+
+Google asks every app like this for its own free client ID, once for all its services.
+
+1. Open **Settings > Connectors** and turn on **Gmail**.
+2. Follow the link to Google's setup page and create the ID.
+3. Paste the ID and secret, then sign in.
+
+</details>
+
+<details>
+<summary><b>🐙 Connect GitHub</b></summary>
+
+<br>
+
+Add a GitHub token under **Settings > GitHub token** to clone private repositories, push, and work with issues and pull
+requests.
+
+</details>
+
+---
+
+## ⚙️ How it works
+
+```mermaid
+flowchart LR
+    A[Your request<br>text, voice, media] --> B[Skills and<br>research]
+    B --> C[Plan]
+    C --> D[Model on<br>your device]
+    D --> E[Tools<br>files, shell, git, web]
+    E --> D
+    D --> F[Review]
+    F --> G[Result you can<br>view or undo]
 ```
 
-```bash
-./gradlew :app:testDebugUnitTest
-```
+<details>
+<summary><b>🤖 Models</b></summary>
 
-Add `-DliveNet=true` to the test command to include the tests that query live web and model
-services.
+<br>
 
-Every push is tested and built by the Build workflow. Its APK is attached to the run as `VibeCoder-apk`.
+VibeCoder looks for new open models on Hugging Face twice a day and lists only those that work in the app and fit your device.
 
-## Releases
-
-In GitHub, open Actions > Release > Run workflow, type the version (such as `1.1.0`) and run it. The workflow tests the
-code, builds and signs the APK, tags the commit `v1.1.0` and publishes the release with the APK and its checksum. The
-version has to be higher than the last release. Other builds take the version of the newest `v*` tag; pass
-`-PappVersion=1.1.0` to choose one.
-
-Signing uses four repository secrets: `SIGNING_KEYSTORE_BASE64`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS` and
-`SIGNING_KEY_PASSWORD`. The Release workflow stops if they are missing or belong to another key, because Android only
-installs an update signed with the same key. Without them, the Build workflow uses a temporary key.
-
-## Engine and tools
-
-Tools are offered in each model's own format. `chat_format.cpp` reads the chat template inside the GGUF
-with llama.cpp's `common` code (from the same tag), limits tool calls to valid ones while the model writes,
-and reads the reply back. Models whose template has no tool support get the tools as text instead.
-
-The prebuilt engine is llama.cpp `b13623`. `libllama`, `libggml`, `libggml-base` and `libggml-cpu` in
-`app/src/main/jniLibs/arm64-v8a/` are built from that tag with `GGML_HEXAGON=ON`, `GGML_HEXAGON_STUB=ON`
-and `GGML_OPENCL=OFF`. `libggml-hexagon` is built from the
-same tag with `app/src/main/cpp/patches/ggml-hexagon-recover.patch`, which reports NPU failures to the
-caller instead of aborting the app and falls back to the 32-bit window when an extended mapping is refused. It also adds `ggml_backend_hexagon_release_sessions`, which powers the NPU down when a model is unloaded. The NPU libraries in `app/src/main/assets/hexagon.zip.xz` come from the official `llama-b13623-bin-android-arm64-snapdragon.tar.gz` release
-(SHA-256 `ed99d57adc291173a8285c40d44a2d2b56a1562191f17470df8ebd4639cdfaa2`). Update all of them, the
-headers and `cpp/mtmd` together.
-
-Models are listed three ways: Best (strong and quick, about 20 tokens/s or more), Fastest, and Most capable (the strongest
-one that stays usable). All three use size, age, published benchmark results, measured or estimated speed on the chip, and
-whether the model fits in memory for the NPU.
-
-Exit (Back on the chat, or the chat menu) and swiping the app away stop tasks, downloads and shell processes, unload the
-model and end the app. Home keeps work running; a model left idle on the NPU for ten minutes in the background is unloaded.
-
-NPU generations covered: Hexagon v73, v75, v79, v81 and v85. v81 and newer run the whole model in one NPU session; older
-ones split large models across several.
-
-## Layout
-
-Paths are relative to `app/src/main/`.
-
-| Path | What lives there |
+| List | Shows first |
 | --- | --- |
-| `cpp/llama_jni.cpp` | JNI bridge: tokenize, decode, sample, prefix cache, images and audio |
-| `cpp/speech_jni.cpp` | Speech recognition with whisper.cpp, built against the same ggml libraries |
-| `cpp/memory_speed.cpp` | Times memory reads to estimate model speed |
-| `cpp/idle_memory.cpp` | Pages idle model memory out to zRAM |
-| `java/.../ai/` | Engine, memory planner, prompt building, output parsing |
-| `java/.../agent/` | Agent loop, task memory, compression, checkpoints, approvals |
-| `java/.../agent/tools/` | The tools the model can call |
-| `java/.../connectors/` | MCP client, sign-in and connector presets |
-| `java/.../voice/` | Recording, reading sound and pictures out of media files, transcribing |
-| `java/.../schedule/` | Scheduled tasks |
-| `java/.../skills/` | Skill storage; the included skills are in `assets/skills/` |
-| `java/.../downloader/` | Model catalog, scan, ranking, published scores, speed, downloads |
-| `java/.../workspace/` | Projects, indexing, git |
-| `java/.../ui/` | Compose screens and components |
+| **Best** | Strong and quick, the balanced choice |
+| **Fastest** | The highest speed on your chip |
+| **Most capable** | The strongest model that stays usable |
 
-## Models
+You can also import a GGUF file of your own.
 
-A small built-in list works offline. Twice a day, and when you tap refresh on the Models screen,
-the app asks Hugging Face for new GGUF models from Google, Qwen, ggml-org, unsloth and bartowski.
-It keeps those that support tool calls, that the bundled llama.cpp can load (it reads the
-architecture names out of `libllama.so`) and that fit in memory. "Best for this device" weighs
-size, speed, release date, adoption and coding focus; models larger than half the device's memory
-rank lower. Models that need a newer runtime are counted but not offered.
+</details>
 
-## Memory and context
+<details>
+<summary><b>⚡ Speed: NPU and CPU</b></summary>
 
-- The context window is sized from free memory and the model's own dimensions. Settings can cap it, or raise it to 64K where
-  the model and the free memory allow.
-- A model that does not fit comfortably is read from storage on demand and runs on the CPU, slower.
-- An app cannot create a zRAM device. While idle, the engine hands its cold memory to the one Android
-  already has with `MADV_PAGEOUT`.
-- The goal, plan, notes and changed files are stored apart from the chat and sent with every request,
-  so they survive compression and restarts.
-- Compression starts when the next step would probably not fit, judged by how much recent steps added, or a little earlier
-  when a plan step was just finished. How much is kept word for word depends on the context size and on how fast the device reads
-  a prompt. A nearly full chat is also tidied 20 seconds after a reply, unless the device is hot, saving power or low on battery.
-- Outdated copies of files are dropped first. If that is not enough, the model writes down its findings, what is done and what is left, and those notes replace the older
-  steps. Findings are then kept word for word through later rounds. The visible chat stays complete.
-- A task stops after 40 steps without progress and after 120 at most. An answer that leaves its own plan unfinished, or
-  that was cut off by the length limit, is sent back to be completed. A file that is longer than one reply is saved as far as it
-  got and continued from there.
+<br>
 
-## Effort
+On supported Snapdragon chips, models that fit run on the NPU (Hexagon v73, v75, v79, v81 and v85). Everything else runs on the
+CPU, and the app switches to the CPU by itself if the NPU fails. An idle model is unloaded from the NPU after ten minutes in
+the background.
 
-Chosen in the chat or on the Models screen. Web research runs before the work, is shortened to short notes with links, and is
-stored for that chat until the task is done.
+</details>
+
+<details>
+<summary><b>🎚️ Effort</b></summary>
+
+<br>
 
 | Effort | Research | Review |
 | --- | --- | --- |
-| Low | One search | None |
-| Medium | One search | Once at the end |
-| High | Two searches, one more when stuck | Twice at the end |
-| Very high | Three searches, up to three more when stuck | During the work and three times at the end |
+| **Low** | One search | None |
+| **Medium** | One search | Once at the end |
+| **High** | Two searches, one more when stuck | Twice at the end |
+| **Very high** | Three searches, up to three more when stuck | During the work and three times at the end |
 
-## Skills
+</details>
 
-Short instructions for a kind of work, such as web design, debugging or study guides. Before a task the model is asked which of
-them fit, and it can load others while it works. The Skills tab turns them on and off, edits them, and adds new ones from text, a
-file or a link to a `SKILL.md`.
+<details>
+<summary><b>🧵 Long tasks</b></summary>
 
-## Schedule
+<br>
 
-Tasks run once, daily, weekly or monthly, also while the app is closed, each in its own chat, and end with a notification.
-Anything that needs approval waits 15 minutes for an answer and is then declined.
+The goal, plan, notes and changed files are stored apart from the chat, so the model keeps them when the chat gets long. Older
+steps are shortened to notes just before the next step would no longer fit. The chat you see stays complete.
 
-## Connectors
+</details>
 
-MCP servers over HTTP, with sign-in (OAuth) or an access token. Tools, resources and prompts are supported. Gmail, Calendar,
-Drive, Docs, Sheets and Tasks use Google's own servers and need a free client ID of your own, once: the app opens Google's setup
-page and asks for the ID and secret.
+<details>
+<summary><b>🎬 Video and audio</b></summary>
 
-## Safety
+<br>
 
-Risky shell commands, root, pushes, GitHub writes, connector writes and edits outside the project
-always ask first. Edits inside the project can ask too, and shell commands
-that write outside it count as edits outside the project. After private data was read through a connector, web lookups and shell
-commands that go online ask first, and automatic research stops for that chat. File edits of a turn can be viewed and undone, including
-plain shell writes such as `>`, `sed -i`, `cp` and `mv`; files that a program or script changes by itself cannot. Tokens are stored
-encrypted and removed from shell output.
+| Your model | Gets from a video | Gets from audio |
+| --- | --- | --- |
+| **Text only** | A transcript with times | A transcript with times |
+| **Sees images** | The transcript and up to eight frames | A transcript with times |
+| **Also hears audio** | The transcript and up to eight frames | The sound itself up to 30 seconds, otherwise a transcript |
 
-## Notes
+Transcripts are saved in the project's `imports` folder.
 
-`targetSdk` is pinned to 28 deliberately: it places the app in the `untrusted_app_27` SELinux
-domain, which is what allows binaries in app storage to `exec`. Raising it breaks the bundled shell
-toolchain.
+</details>
 
-## Support
+<details>
+<summary><b>🔌 Connectors</b></summary>
+
+<br>
+
+| For | Ready to connect |
+| --- | --- |
+| **Google** | Gmail, Calendar, Drive, Docs, Sheets, Tasks |
+| **Work** | Notion, Todoist, Atlassian, Linear, Zapier |
+| **Code and data** | GitHub, Supabase, Neon, Hugging Face |
+| **Documentation** | Context7, DeepWiki, Grep, Microsoft Learn, Cloudflare Docs, AWS Knowledge |
+| **Search** | Exa, Tavily |
+
+Any other MCP server over HTTP can be added by its address, with sign-in or an access token.
+
+</details>
+
+---
+
+## 🔒 Privacy and safety
+
+- **On your device**: the model, speech recognition, your chats and your files.
+- **Online only when used**: model downloads and the model list, web research, GitHub and the connectors you turn on.
+- **Asks first**: risky commands, root, pushes, changes through GitHub or a connector, and edits outside the project.
+- **Careful with private data**: once a connector's private data was read in a chat, going online from it needs your approval.
+- **Undo**: every file edit of a turn can be viewed and taken back. Files changed by a program it ran cannot.
+- **Tokens** are stored encrypted and removed from shell output.
+
+---
+
+## 📚 Documentation
+
+- [How it is built](docs/ARCHITECTURE.md): engine, memory, compression, model ranking and code layout
+- [Building and releasing](docs/BUILDING.md): build from source, tests, signing and releases
+
+---
+
+## 🙏 Credits
+
+VibeCoder stands on open-source work. Thank you to everyone behind these projects.
+
+<details>
+<summary><b>🧠 AI engine</b></summary>
+
+<br>
+
+| Project | Used for | Licence |
+| --- | --- | --- |
+| [llama.cpp and ggml](https://github.com/ggml-org/llama.cpp) | Running models on the CPU and NPU, images and audio, chat formats | [MIT](https://github.com/ggml-org/llama.cpp/blob/master/LICENSE) |
+| [whisper.cpp](https://github.com/ggml-org/whisper.cpp) | Speech recognition | [MIT](app/src/main/cpp/whisper/LICENSE) |
+| [Whisper](https://github.com/openai/whisper) by OpenAI | Speech models, downloaded on request | [MIT](https://github.com/openai/whisper/blob/main/LICENSE) |
+
+Language models are downloaded from [Hugging Face](https://huggingface.co) and keep their own licences, shown in the model list.
+
+</details>
+
+<details>
+<summary><b>🧩 Native libraries</b></summary>
+
+<br>
+
+| Project | Used for | Licence |
+| --- | --- | --- |
+| [JSON for Modern C++](https://github.com/nlohmann/json) | Reading and writing JSON | [MIT](https://github.com/nlohmann/json/blob/develop/LICENSE.MIT) |
+| [miniaudio](https://github.com/mackron/miniaudio) | Decoding audio | [Public domain or MIT-0](https://github.com/mackron/miniaudio/blob/master/LICENSE) |
+| [Wuffs](https://github.com/google/wuffs) | Decoding images | [Apache-2.0 or MIT](app/src/main/cpp/vendor/wuffs/LICENSE) |
+| [xxHash](https://github.com/Cyan4973/xxHash) | Hashing | [BSD-2-Clause](app/src/main/cpp/vendor/hash/xxhash/LICENSE) |
+| [subprocess.h](https://github.com/sheredom/subprocess.h) | Part of the llama.cpp sources | [Unlicense](https://github.com/sheredom/subprocess.h/blob/master/LICENSE) |
+| SHA-1, SHA-256 by Igor Pavlov, and rotate-bits by William Casarin | Hashing | Public domain and [MIT](app/src/main/cpp/vendor/hash/rotate-bits/LICENSE.md) |
+
+</details>
+
+<details>
+<summary><b>📱 App libraries</b></summary>
+
+<br>
+
+| Project | Used for | Licence |
+| --- | --- | --- |
+| [Jetpack Compose and AndroidX](https://developer.android.com/jetpack/androidx) | Interface, storage and encryption | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) |
+| [Kotlin, coroutines and serialization](https://github.com/JetBrains/kotlin) | Language and libraries | [Apache-2.0](https://github.com/JetBrains/kotlin/blob/master/license/LICENSE.txt) |
+| [OkHttp](https://github.com/square/okhttp) | Network requests | [Apache-2.0](https://github.com/square/okhttp/blob/master/LICENSE.txt) |
+| [jsoup](https://github.com/jhy/jsoup) | Reading web pages | [MIT](https://github.com/jhy/jsoup/blob/master/LICENSE) |
+| [JGit](https://github.com/eclipse-jgit/jgit) | Git | [EDL-1.0 (BSD-3-Clause)](https://www.eclipse.org/org/documents/edl-v10.php) |
+| [SLF4J](https://github.com/qos-ch/slf4j) | Needed by JGit | [MIT](https://github.com/qos-ch/slf4j/blob/master/LICENSE.txt) |
+| [XZ for Java](https://github.com/tukaani-project/xz-java) | Unpacking archives | [0BSD](https://github.com/tukaani-project/xz-java/blob/master/COPYING) |
+| [Shizuku API](https://github.com/RikkaApps/Shizuku-API) | Optional automatic permissions | [MIT](https://github.com/RikkaApps/Shizuku-API/blob/master/LICENSE) |
+
+</details>
+
+<details>
+<summary><b>🖥️ Shell packages</b></summary>
+
+<br>
+
+| Project | Used for | Licence |
+| --- | --- | --- |
+| [Termux packages](https://github.com/termux/termux-packages) | Linux tools, downloaded when needed and not part of the APK | [Each package has its own](https://github.com/termux/termux-packages/blob/master/LICENSE.md) |
+
+</details>
+
+<details>
+<summary><b>💡 Ideas and design</b></summary>
+
+<br>
+
+| Project | Used for | Licence |
+| --- | --- | --- |
+| [DroidDeck](https://github.com/Droid-Deck/DroidDeck) | The approach to idle memory, and the visual style | [GPL-3.0](https://github.com/Droid-Deck/DroidDeck/blob/main/LICENSE) |
+| [Superpowers](https://github.com/obra/superpowers) by Jesse Vincent | Ideas in the debugging, testing and planning skills | [MIT](https://github.com/obra/superpowers/blob/main/LICENSE) |
+| [Agent Skills](https://github.com/anthropics/skills) | The `SKILL.md` format and ideas in the web design skill | [Apache-2.0](https://github.com/anthropics/skills) |
+
+</details>
+
+---
+
+## ☕ Support
 
 If VibeCoder saves you some time, you can [buy me a coffee through PayPal](https://paypal.me/MaxJividen).
 
-## Credits and licence
+## ⚖️ Licence
 
-- [llama.cpp](https://github.com/ggml-org/llama.cpp), ggml, mtmd and its chat template code in `app/src/main/cpp/common` (MIT)
-- [whisper.cpp](https://github.com/ggml-org/whisper.cpp) 1.9.6 (MIT) and OpenAI's [Whisper](https://github.com/openai/whisper) models (MIT) for speech recognition
-- [JSON for Modern C++](https://github.com/nlohmann/json) (MIT)
-- [DroidDeck](https://github.com/Droid-Deck/DroidDeck) for the idle memory page-out approach and the visual style the interface follows
-- [Superpowers](https://github.com/obra/superpowers) (MIT, Jesse Vincent) for ideas in the debugging, testing and planning skills
-- [Agent Skills](https://github.com/anthropics/skills) (Apache-2.0) for the `SKILL.md` format and ideas in the web design skill
-- [Termux](https://github.com/termux/termux-packages) packages for the shell userland
-- [JGit](https://www.eclipse.org/jgit/), [jsoup](https://jsoup.org), [OkHttp](https://square.github.io/okhttp/),
-  [Shizuku](https://github.com/RikkaApps/Shizuku), [XZ for Java](https://tukaani.org/xz/java.html)
+VibeCoder is free software under the [GNU General Public License v3.0](LICENSE). The parts listed under [Credits](#-credits) keep
+their own licences.
+
+Product names belong to their owners. VibeCoder isn't affiliated with or endorsed by any of them.
