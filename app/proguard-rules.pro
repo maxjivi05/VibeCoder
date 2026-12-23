@@ -9,6 +9,10 @@
     public void onLimit();
 }
 
+-dontobfuscate
+-keepattributes SourceFile,LineNumberTable
+-keep class org.eclipse.jgit.** { *; }
+
 # Kotlin serialization
 -keepattributes *Annotation*, InnerClasses
 -dontnote kotlinx.serialization.AnnotationsKt

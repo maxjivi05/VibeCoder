@@ -6,6 +6,23 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
+val releasedVersions = providers.exec {
+    workingDir = rootDir
+    commandLine("git", "tag", "--list", "v*", "--sort=-v:refname")
+    isIgnoreExitValue = true
+}.standardOutput.asText
+
+val appVersion = providers.gradleProperty("appVersion").orNull
+    ?: releasedVersions.get().lines().firstOrNull { it.isNotBlank() }?.removePrefix("v")
+    ?: "1.0.0"
+
+val appVersionCode = Regex("""(\d{1,3})\.(\d{1,3})\.(\d{1,3})""").matchEntire(appVersion)
+    ?.destructured
+    ?.let { (major, minor, patch) -> major.toInt() * 1_000_000 + minor.toInt() * 1_000 + patch.toInt() }
+    ?: throw GradleException("Version must look like 1.2.3, got '$appVersion'")
+
+val signingKeystore = providers.environmentVariable("SIGNING_KEYSTORE").orNull
+
 android {
     namespace = "com.coding.assistant"
     compileSdk = 36
@@ -15,8 +32,8 @@ android {
         applicationId = "com.coding.assistant"
         minSdk = 27
         targetSdk = 28
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = appVersionCode
+        versionName = appVersion
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -30,8 +47,20 @@ android {
         }
     }
 
+    signingConfigs {
+        if (signingKeystore != null) {
+            getByName("debug") {
+                storeFile = file(signingKeystore)
+                storePassword = System.getenv("SIGNING_STORE_PASSWORD")
+                keyAlias = System.getenv("SIGNING_KEY_ALIAS")
+                keyPassword = System.getenv("SIGNING_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
+            signingConfig = signingConfigs.getByName("debug")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(

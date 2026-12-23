@@ -23,6 +23,21 @@ a shell with a Termux userland, git, GitHub, web research and MCP connectors.
 Add `-DliveNet=true` to the test command to include the tests that query live web and model
 services.
 
+Every push is tested and built by the Build workflow. Its APK is attached to the run as `VibeCoder-apk`.
+
+## Releases
+
+In GitHub, open Actions > Release > Run workflow, type the version (such as `1.1.0`) and run it. The workflow tests the
+code, builds and signs the APK, tags the commit `v1.1.0` and publishes the release with the APK and its checksum. The
+version has to be higher than the last release. Other builds take the version of the newest `v*` tag; pass
+`-PappVersion=1.1.0` to choose one.
+
+Signing uses four repository secrets: `SIGNING_KEYSTORE_BASE64`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS` and
+`SIGNING_KEY_PASSWORD`. The Release workflow stops if they are missing or belong to another key, because Android only
+installs an update signed with the same key. Without them, the Build workflow uses a temporary key.
+
+## Engine and tools
+
 Tools are offered in each model's own format. `chat_format.cpp` reads the chat template inside the GGUF
 with llama.cpp's `common` code (from the same tag), limits tool calls to valid ones while the model writes,
 and reads the reply back. Models whose template has no tool support get the tools as text instead.
