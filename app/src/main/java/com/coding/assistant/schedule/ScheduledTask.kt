@@ -28,6 +28,7 @@ data class ScheduledTask(
     val lastRun: Long = 0,
     val lastFailed: String? = null,
     val lastSession: String = "",
+    val due: Long = 0,
 ) {
     fun nextRun(after: ZonedDateTime): ZonedDateTime? {
         val time = LocalTime.of(hour, minute)

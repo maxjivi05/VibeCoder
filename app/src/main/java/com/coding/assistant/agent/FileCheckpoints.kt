@@ -25,6 +25,10 @@ class FileCheckpoints {
     }
 
     @Synchronized
+    fun madeThisTurn(files: WorkspaceFiles, path: String): Boolean =
+        current[files.fileFor(path)?.path ?: path].let { it != null && it.before == null }
+
+    @Synchronized
     fun publish() {
         _changedFiles.value = changed().map { it.path }
     }

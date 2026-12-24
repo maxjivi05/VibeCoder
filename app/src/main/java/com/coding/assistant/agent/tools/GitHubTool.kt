@@ -44,6 +44,7 @@ class GitHubTool(
             "path" to ToolProperty("string", "File or folder path"),
             "ref" to ToolProperty("string", "Branch, tag or commit"),
             "number" to ToolProperty("integer", "Issue or pull request number"),
+            "page" to ToolProperty("integer", "Page of a long list, starting at 1"),
             "title" to ToolProperty("string", "Title to create"),
             "body" to ToolProperty("string", "Text to post"),
             "head" to ToolProperty("string", "Branch with the changes"),
@@ -83,17 +84,24 @@ class GitHubTool(
         fun need(key: String) = args.word(key) ?: throw IOException("Missing required arg: $key")
         fun number() = args.int("number") ?: throw IOException("Missing required arg: number")
         val action = need("action").lowercase()
+        val page = (args.int("page") ?: 1).coerceAtLeast(1)
+        val paged = mapOf("page" to page.toString())
+        fun rows(reply: JsonElement, size: Int = PAGE, keep: (JsonObject) -> Boolean = { true }, line: (JsonObject) -> String): String {
+            val items = itemsOf(reply)
+            val more = if (items.size >= size) "\n... there may be more; pass page ${page + 1}" else ""
+            return list(items.filter(keep), size, line) + more
+        }
         when (action) {
-            "search_repos" -> return list(get(url("search", "repositories", query = mapOf("q" to need("query")))), line = ::repoLine)
+            "search_repos" -> return rows(get(url("search", "repositories", query = paged + ("q" to need("query")))), line = ::repoLine)
             "search_code" -> {
                 val scope = args.word("repo")?.let { repoOf(args) }?.let { " repo:$it" }.orEmpty()
-                return list(get(url("search", "code", query = mapOf("q" to need("query") + scope)))) {
+                return rows(get(url("search", "code", query = paged + ("q" to need("query") + scope)))) {
                     "${it.child("repository").str("full_name")}/${it.str("path")}"
                 }
             }
             "my_repos" -> {
                 if (token().isNullOrBlank()) throw IOException("No GitHub token is configured")
-                return list(get(url("user", "repos", query = mapOf("sort" to "pushed"))), line = ::repoLine)
+                return rows(get(url("user", "repos", query = paged + ("sort" to "pushed"))), line = ::repoLine)
             }
         }
         val repo = repoOf(args) ?: throw IOException(
@@ -107,15 +115,18 @@ class GitHubTool(
         val path = args.word("path").orEmpty().split('/').filter { it.isNotEmpty() && it != "." }.toTypedArray()
         return when (action) {
             "repo" -> describeRepo(get(repoUrl()) as JsonObject)
-            "list_files" -> list(get(repoUrl("contents", *path, query = ref)), MAX_FILES) {
+            "list_files" -> list(itemsOf(get(repoUrl("contents", *path, query = ref))), MAX_FILES) {
                 it.str("path") + if (it.str("type") == "dir") "/" else ""
             }
             "read_file" -> {
                 if (path.isEmpty()) need("path")
-                raw(repoUrl("contents", *path, query = ref), "application/vnd.github.raw+json")
+                text(repoUrl("contents", *path, query = ref), "application/vnd.github.raw+json")
             }
-            "issues" -> list(get(repoUrl("issues", query = mapOf("state" to "open", "per_page" to "100"))), keep = { "pull_request" !in it }, line = ::issueLine)
-            "pulls" -> list(get(repoUrl("pulls", query = mapOf("state" to "open"))), line = ::issueLine)
+            "issues" -> rows(
+                get(repoUrl("issues", query = paged + mapOf("state" to "open", "per_page" to ISSUES.toString()))),
+                ISSUES, keep = { "pull_request" !in it }, line = ::issueLine,
+            )
+            "pulls" -> rows(get(repoUrl("pulls", query = paged + ("state" to "open"))), line = ::issueLine)
             "issue", "pull" -> {
                 val item = get(repoUrl(if (action == "pull") "pulls" else "issues", number().toString())) as JsonObject
                 val pages = ((item.str("comments").toIntOrNull() ?: 0) + PAGE - 1) / PAGE
@@ -124,7 +135,7 @@ class GitHubTool(
                 }
                 thread(item, JsonArray(recent))
             }
-            "pull_diff" -> raw(repoUrl("pulls", number().toString()), "application/vnd.github.diff")
+            "pull_diff" -> text(repoUrl("pulls", number().toString()), "application/vnd.github.diff")
             "create_issue" -> created(post(repoUrl("issues"), buildJsonObject {
                 put("title", need("title"))
                 put("body", args.text("body").orEmpty())
@@ -149,11 +160,13 @@ class GitHubTool(
             if ("per_page" !in query) addQueryParameter("per_page", PAGE.toString())
         }.build()
 
-    private suspend fun raw(url: HttpUrl, accept: String = "application/vnd.github+json", body: String? = null): String {
+    private suspend fun raw(
+        url: HttpUrl, accept: String = "application/vnd.github+json", body: String? = null, maxBytes: Int = MAX_JSON_BYTES,
+    ): Web.Page {
         val page = web.fetch(
-            url.toString(), accept = accept, bearer = token(), jsonBody = body, maxBytes = MAX_BYTES,
+            url.toString(), accept = accept, bearer = token(), jsonBody = body, maxBytes = maxBytes,
         )
-        if (page.code in 200..299) return page.body
+        if (page.code in 200..299) return page
         val reason = runCatching { (Web.json.parseToJsonElement(page.body) as JsonObject).str("message") }.getOrDefault("")
         val hint = when (page.code) {
             401 -> " (the GitHub token is not valid)"
@@ -164,24 +177,29 @@ class GitHubTool(
         throw IOException("GitHub answered HTTP ${page.code} $reason$hint".trim())
     }
 
-    private suspend fun get(url: HttpUrl): JsonElement = Web.json.parseToJsonElement(raw(url))
+    private suspend fun text(url: HttpUrl, accept: String): String =
+        raw(url, accept, maxBytes = MAX_TEXT_BYTES).let { if (it.truncated) "${it.body}\n... (cut here; the rest is too large)" else it.body }
+
+    private suspend fun json(url: HttpUrl, body: String? = null): JsonElement {
+        val page = raw(url, body = body)
+        if (page.truncated) throw IOException("GitHub's reply is too large; narrow the request")
+        return Web.json.parseToJsonElement(page.body)
+    }
+
+    private suspend fun get(url: HttpUrl): JsonElement = json(url)
 
     private suspend fun post(url: HttpUrl, body: JsonObject): JsonObject {
         if (token().isNullOrBlank()) throw IOException("No GitHub token is configured")
-        return Web.json.parseToJsonElement(raw(url, body = body.toString())) as JsonObject
+        return json(url, body.toString()) as JsonObject
     }
 
     private fun created(reply: JsonObject): String = "Created ${reply.str("html_url")}"
 
-    private fun list(
-        reply: JsonElement,
-        limit: Int = PAGE,
-        keep: (JsonObject) -> Boolean = { true },
-        line: (JsonObject) -> String,
-    ): String {
-        val items = reply as? JsonArray ?: (reply as? JsonObject)?.get("items") as? JsonArray
-            ?: throw IOException("That path is a file; use read_file")
-        val rows = items.filterIsInstance<JsonObject>().filter(keep)
+    private fun itemsOf(reply: JsonElement): List<JsonObject> =
+        (reply as? JsonArray ?: (reply as? JsonObject)?.get("items") as? JsonArray ?: throw IOException("That path is a file; use read_file"))
+            .filterIsInstance<JsonObject>()
+
+    private fun list(rows: List<JsonObject>, limit: Int, line: (JsonObject) -> String): String {
         val more = if (rows.size > limit) "\n... ${rows.size - limit} more" else ""
         return rows.take(limit).joinToString("\n", transform = line).ifBlank { "Nothing found" } + more
     }
@@ -219,7 +237,9 @@ class GitHubTool(
     private companion object {
         const val PAGE = 20
         const val MAX_FILES = 200
-        const val MAX_BYTES = 1024 * 1024
+        const val ISSUES = 50
+        const val MAX_TEXT_BYTES = 1024 * 1024
+        const val MAX_JSON_BYTES = 4 * 1024 * 1024
         const val MAX_TEXT = 4000
         const val MAX_COMMENTS = 10
         const val MAX_COMMENT_TEXT = 800

@@ -18,6 +18,8 @@ class ToolWorkspace {
     @Volatile var changes: Int = 0
         private set
 
+    fun isOwnNewFile(path: String): Boolean = isInsideProject(path) && checkpoints.madeThisTurn(files, path)
+
     fun advance() {
         progress++
     }

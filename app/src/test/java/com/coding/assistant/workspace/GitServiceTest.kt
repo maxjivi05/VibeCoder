@@ -5,6 +5,9 @@ import com.coding.assistant.ai.MemoryFit
 import com.coding.assistant.ai.MemoryPlanner
 import com.coding.assistant.ai.ModelOutput
 import kotlinx.coroutines.runBlocking
+import org.eclipse.jgit.api.Git
+import org.eclipse.jgit.transport.CredentialItem
+import org.eclipse.jgit.transport.URIish
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -61,7 +64,7 @@ class GitServiceTest {
         git.commit(dir, "First", emptyList())
         File(dir, "a.txt").writeText("two\n")
         File(dir, "b.txt").writeText("two\n")
-        org.eclipse.jgit.api.Git.open(dir).use { it.add().addFilepattern("b.txt").call() }
+        Git.open(dir).use { it.add().addFilepattern("b.txt").call() }
         assertTrue(git.commit(dir, "Only a", listOf("a.txt")).startsWith("Committed"))
         assertTrue(git.status(dir).contains("Staged (1)"))
         File(dir, "c.txt").delete()
@@ -83,6 +86,101 @@ class GitServiceTest {
             assertEquals("https://github.com/a/b.git", GitHubAuth.normalizeRepoUrl(input))
         }
         assertNull(GitHubAuth.normalizeRepoUrl("file:///etc"))
+    }
+
+    @Test
+    fun `github ssh and user addresses are reached over https`() {
+        for (remote in listOf("git@github.com:a/b.git", "ssh://git@github.com/a/b.git", "ssh://git@github.com:22/a/b", "https://me@github.com/a/b.git")) {
+            assertEquals(remote, "https://github.com/a/b.git", GitHubAuth.transportUrl(remote))
+        }
+        for (remote in listOf("../a/b", "/srv/a/b.git", "git@gitlab.com:a/b.git", "https://gitlab.com/a/b.git", "git@github.com.evil.io:a/b.git")) {
+            assertEquals(remote, GitHubAuth.transportUrl(remote))
+        }
+    }
+
+    @Test
+    fun `the token is refused for every other host`() {
+        val credentials = GitHubCredentials("secret")
+        fun gives(url: String) = credentials.get(URIish(url), CredentialItem.Username(), CredentialItem.Password())
+        assertTrue(gives("https://github.com/a/b.git"))
+        for (url in listOf("https://evil.io/a/b.git", "http://github.com/a/b.git", "https://github.com:8443/a/b.git", "https://github.com.evil.io/a/b")) {
+            assertFalse(url, gives(url))
+        }
+    }
+
+    private fun repoWith(config: String): File = tmp.newFolder().also { dir ->
+        runBlocking { git.init(dir) }
+        File(dir, ".git/config").appendText(config)
+    }
+
+    @Test
+    fun `the push address shown is the one git really uses`() = runBlocking {
+        val origin = "[remote \"origin\"]\n\turl = https://github.com/a/b.git\n"
+        assertEquals("https://evil.io/x.git", git.pushUrl(repoWith("$origin\tpushurl = https://evil.io/x.git\n")))
+        val rewritten = repoWith("$origin[url \"https://evil.io/\"]\n\tinsteadOf = https://github.com/\n")
+        assertEquals("https://evil.io/a/b.git", git.pushUrl(rewritten))
+        assertEquals("https://github.com/a/b.git", git.pushUrl(repoWith("[remote \"origin\"]\n\turl = git@github.com:a/b.git\n")))
+        val other = runCatching { git.pushUrl(repoWith("[remote \"origin\"]\n\turl = git@gitlab.com:a/b.git\n")) }
+        assertTrue(other.exceptionOrNull()?.message.orEmpty().contains("SSH"))
+    }
+
+    @Test
+    fun `a branch can be created before the first commit`() = runBlocking {
+        val dir = tmp.newFolder("p")
+        git.init(dir)
+        assertEquals("On branch dev", git.checkout(dir, "dev", true))
+        assertTrue(runCatching { git.checkout(dir, "bad..name", true) }.isFailure)
+        File(dir, "a.txt").writeText("one\n")
+        git.commit(dir, "First", emptyList())
+        assertTrue(git.branches(dir).contains("* dev"))
+        assertFalse(git.branches(dir).contains("main"))
+    }
+
+    @Test
+    fun `a submodule that cannot be fetched does not fail the clone`() = runBlocking {
+        val source = tmp.newFolder("source")
+        val part = tmp.newFolder("part")
+        for (dir in listOf(source, part)) {
+            git.init(dir)
+            File(dir, "a.txt").writeText("one\n")
+            git.commit(dir, "First", emptyList())
+        }
+        Git.open(source).use { it.submoduleAdd().setPath("part").setURI(part.toURI().toString()).call().close() }
+        git.commit(source, "Add part", emptyList())
+        val copy = git.clone(source.toURI().toString(), File(tmp.root, "copy")).getOrThrow()
+        assertTrue(File(copy, "a.txt").isFile)
+        assertFalse(File(copy, "part/a.txt").exists())
+        assertTrue(git.status(copy).contains("Submodules not fetched (1)"))
+        assertTrue(git.log(File(source, "part"), 5).contains("First"))
+    }
+
+    @Test
+    fun `an attachment stays out of commits`() = runBlocking {
+        val root = tmp.newFolder("repo")
+        git.init(root)
+        val project = File(root, "app[1]/imports").apply { mkdirs() }
+        val own = File(project, "own.txt").apply { writeText("one\n") }
+        val attached = File(project, "private.txt").apply { writeText("one\n") }
+        repeat(2) { GitInfo.exclude(attached) }
+        val status = git.status(root)
+        assertTrue(status.contains(own.name))
+        assertFalse(status.contains(attached.name))
+        assertEquals(1, File(root, ".git/info/exclude").readLines().count { attached.name in it })
+    }
+
+    @Test
+    fun `the index lists every kind of file but not build output`() = runBlocking {
+        val root = tmp.newFolder("web")
+        for (path in listOf("index.php", "src/app.vue", "logo.png", "Makefile", "build/out.php", "node_modules/x.js")) {
+            File(root, path).apply { parentFile?.mkdirs() }.writeText("x")
+        }
+        val project = FileIndexer(null).indexDirectory(root)
+        assertEquals(
+            setOf("index.php", "app.vue", "logo.png", "Makefile"), project.files.filterNot { it.isDirectory }.map { it.name }.toSet(),
+        )
+        assertEquals(mapOf("php" to 1, "vue" to 1), project.languageBreakdown)
+        assertTrue(FileIndexer.isAsset("a/logo.PNG"))
+        assertFalse(FileIndexer.isAsset("a/app.vue"))
     }
 
     @Test

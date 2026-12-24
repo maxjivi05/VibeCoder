@@ -146,7 +146,7 @@ class SimpleShell(
         for (segment in segments) {
             val skip = (segment.connector == "&&" && exit != 0) || (segment.connector == "||" && exit == 0)
             if (skip) continue
-            val result = if (isPackageCommand(segment.text)) backend.run(ShellSyntax.words(ShellSyntax.withoutRedirects(segment.text)))
+            val result = if (isPackageCommand(segment.text)) backend.run(ShellSyntax.words(ShellSyntax.withoutRedirects(ShellSyntax.unwrapped(segment.text))))
             else runScript(segment.text, timeoutSeconds)
             output.append(result.output)
             if (result.output.isNotEmpty() && !result.output.endsWith("\n")) output.append('\n')
@@ -156,7 +156,7 @@ class SimpleShell(
     }
 
     private fun isPackageCommand(segment: String): Boolean =
-        ShellSyntax.words(segment).firstOrNull() in PACKAGE_COMMANDS
+        ShellSyntax.words(ShellSyntax.unwrapped(segment)).firstOrNull() in PACKAGE_COMMANDS
 
     private fun withInterpreters(command: String, segments: List<ShellSyntax.Segment>): String {
         val only = segments.singleOrNull() ?: return command
@@ -195,7 +195,7 @@ class SimpleShell(
             .directory(currentDir.takeIf { it.isDirectory } ?: homeDir)
             .redirectErrorStream(true)
             .redirectInput(File("/dev/null"))
-            .also { if (!asRoot) it.environment().putAll(environment(it.environment())) }
+            .also { if (!asRoot) it.environment().putAll(environment(it.environment(), command)) }
             .start()
         val handle = Running(process, pidFile, shellPath)
         running = handle
@@ -247,7 +247,7 @@ class SimpleShell(
     private fun sessionLeader(): List<String> =
         SETSID_PATHS.firstOrNull { File(it).canExecute() }?.let { listOf(it) }.orEmpty()
 
-    private fun environment(base: Map<String, String>): Map<String, String> {
+    private fun environment(base: Map<String, String>, command: String): Map<String, String> {
         val env = HashMap<String, String>()
         env["HOME"] = homeDir.absolutePath
         env["TMPDIR"] = stateDir.absolutePath
@@ -258,7 +258,7 @@ class SimpleShell(
         packages?.environment()?.let { env.putAll(it) }
         val path = packages?.binPaths().orEmpty() + (base["PATH"] ?: "/system/bin:/system/xbin:/vendor/bin")
         env["PATH"] = path.joinToString(":")
-        env.putAll(envOverrides)
+        env.putAll(if (ShellSyntax.runsGit(command)) envOverrides else envOverrides - SECRET_KEYS)
         return env
     }
 
@@ -287,7 +287,7 @@ class SimpleShell(
         private const val LOG_CHARS = 8_000
         private const val LOG_ENTRIES = 200
         private val PACKAGE_COMMANDS = setOf("pkg", "apt", "apt-get")
-        private val SECRET_KEYS = listOf("GH_TOKEN", "GITHUB_TOKEN")
+        private val SECRET_KEYS = setOf("GH_TOKEN", "GITHUB_TOKEN")
         private val SETSID_PATHS = listOf("/system/bin/setsid", "/usr/bin/setsid")
     }
 }

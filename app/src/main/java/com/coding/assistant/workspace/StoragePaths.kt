@@ -1,10 +1,17 @@
 package com.coding.assistant.workspace
 
+import android.content.Context
 import android.net.Uri
 import android.os.Environment
 import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 
 object StoragePaths {
+    fun nameOf(context: Context, uri: Uri): String =
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { if (it.moveToFirst()) it.getString(0) else null }.orEmpty()
+
+    const val IMPORTS = "imports"
     private const val EXTERNAL_STORAGE = "com.android.externalstorage.documents"
 
     fun fromTreeUri(uri: Uri): String? {

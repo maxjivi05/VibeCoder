@@ -29,9 +29,7 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -52,7 +50,6 @@ import com.coding.assistant.R
 import com.coding.assistant.agent.WorkspaceFiles
 import com.coding.assistant.ui.AttachmentImporter
 import com.coding.assistant.ui.theme.Accent
-import com.coding.assistant.ui.theme.CardSurface
 import com.coding.assistant.ui.theme.CodeStyle
 import com.coding.assistant.ui.theme.TextPrimary
 import com.coding.assistant.ui.theme.TextSecondary
@@ -97,9 +94,7 @@ fun FileSheet(files: WorkspaceFiles, start: String, startInFolder: Boolean = fal
     val noApp = stringResource(R.string.open_with_none)
     val showFolder = { folder: String -> path = folder; isFolder = true; error = null }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = CardSurface,
-    ) {
+    AppSheet(onDismiss) {
         BackHandler(enabled = !isFolder && startInFolder) { showFolder(parentOf(path)) }
         Column(Modifier.fillMaxWidth().animateContentSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -183,7 +178,10 @@ private suspend fun openOutside(context: Context, files: WorkspaceFiles, path: S
         }.getOrNull()
     } ?: return false
     val extension = path.substringAfterLast('/').substringAfterLast('.', "").lowercase()
-    val type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?: "text/plain"
+    val known = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?: "text/plain"
+    val isText = known.startsWith("video/") &&
+        withContext(Dispatchers.IO) { runCatching { AttachmentImporter.isText(files.readBytes(path, AttachmentImporter.PROBE_BYTES).first) }.getOrDefault(false) }
+    val type = if (isText) "text/plain" else known
     val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, type).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     if (view.resolveActivity(context.packageManager) == null) return false
     return try {

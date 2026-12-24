@@ -24,13 +24,13 @@ data class Skill(
 
         fun idOf(name: String): String = name.lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), "-").trim('-').take(48)
 
-        fun parse(id: String, text: String): Skill? {
+        fun parse(id: String, text: String, fallback: String = id): Skill? {
             val clean = text.replace("\r\n", "\n")
             val match = head.find(clean)
             val fields = match?.groupValues?.get(1).orEmpty().let(::fields)
             val body = clean.substring(match?.range?.last?.plus(1) ?: 0).trim().take(MAX_BODY)
             val title = Regex("""(?m)^#\s+(.+)$""").find(body)?.groupValues?.get(1)
-            val name = fields["name"] ?: title ?: id
+            val name = fields["name"] ?: title ?: fallback
             if (body.isEmpty() || name.isBlank()) return null
             val about = fields["description"] ?: body.lineSequence().firstOrNull { it.isNotBlank() && !it.startsWith("#") }.orEmpty()
             return Skill(id.ifBlank { idOf(name) }, name.trim(), about.trim().take(400), body)
@@ -88,22 +88,27 @@ class SkillStore(private val context: Context, private val web: Web) {
         skill
     }
 
-    fun import(text: String): Result<Skill> {
-        val skill = Skill.parse("", text) ?: return Result.failure(IOException("empty"))
-        return save(null, skill.name, skill.description, skill.body)
+    fun import(text: String, source: String): Result<Skill> {
+        val file = source.substringBefore('?').trimEnd('/').split('/')
+        val stem = file.last().substringBeforeLast('.')
+        val skill = Skill.parse("", text, if (stem.equals("skill", true)) file.dropLast(1).lastOrNull().orEmpty() else stem)
+            ?: return Result.failure(IOException("empty"))
+        val taken = _skills.value.map { it.name.lowercase() }.toSet()
+        val name = generateSequence(1) { it + 1 }.map { if (it == 1) skill.name else "${skill.name} $it" }.first { it.lowercase() !in taken }
+        return save(null, name, skill.description, skill.body)
     }
 
     suspend fun importFrom(url: String): Result<Skill> = runCatching {
         val page = web.fetch(rawUrl(url.trim()), accept = "text/plain,*/*;q=0.5", maxBytes = MAX_DOWNLOAD)
         if (page.code !in 200..299) throw IOException("HTTP ${page.code}")
         if (page.type.contains("html")) throw IOException("this is a web page, not a skill file")
-        import(page.body).getOrThrow()
+        import(page.body, rawUrl(url.trim())).getOrThrow()
     }
 
     fun delete(id: String) {
         val dir = File(folder, id)
         if (dir.isDirectory) SafeDelete.tree(dir, folder)
-        _skills.value = load()
+        if ("$id.md" !in context.assets.list(ASSETS).orEmpty()) setEnabled(id, true) else _skills.value = load()
     }
 
     fun isChanged(skill: Skill): Boolean = !skill.builtIn && context.assets.list(ASSETS).orEmpty().contains("${skill.id}.md")

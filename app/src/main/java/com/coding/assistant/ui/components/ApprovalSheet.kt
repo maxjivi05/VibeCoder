@@ -19,7 +19,6 @@ import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetState
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -44,7 +43,6 @@ import com.coding.assistant.agent.DiffLine
 import com.coding.assistant.agent.DiffLineType
 import com.coding.assistant.ui.theme.Accent
 import com.coding.assistant.ui.theme.AppBackground
-import com.coding.assistant.ui.theme.CardSurface
 import com.coding.assistant.ui.theme.CodeStyle
 import com.coding.assistant.ui.theme.ControlShape
 import com.coding.assistant.ui.theme.Danger
@@ -56,7 +54,7 @@ import com.coding.assistant.ui.theme.TextTertiary
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ApprovalSheet(request: ApprovalRequest?, onAnswer: (Boolean) -> Unit) {
+fun ApprovalSheet(request: ApprovalRequest?, onAnswer: (id: Long, approved: Boolean) -> Unit) {
     var shown by remember { mutableStateOf<ApprovalRequest?>(null) }
     LaunchedEffect(request) { if (shown == null) shown = request }
     val current = shown ?: return
@@ -68,14 +66,14 @@ fun ApprovalSheet(request: ApprovalRequest?, onAnswer: (Boolean) -> Unit) {
                 shown = request
             }
         }
-        RequestSheet(current, sheet, onAnswer)
+        RequestSheet(current, sheet) { onAnswer(current.id, it) }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun RequestSheet(current: ApprovalRequest, sheet: SheetState, onAnswer: (Boolean) -> Unit) {
-    ModalBottomSheet(onDismissRequest = { onAnswer(false) }, sheetState = sheet, containerColor = CardSurface) {
+    AppSheet({ onAnswer(false) }, sheet) {
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -116,9 +114,7 @@ private fun title(kind: ApprovalRequest.Kind): Int = when (kind) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChangesSheet(changes: List<DiffHunk>, onOpen: (path: String, folder: Boolean) -> Unit, onDismiss: () -> Unit) {
-    ModalBottomSheet(
-        onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = CardSurface,
-    ) {
+    AppSheet(onDismiss) {
         LazyColumn(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {

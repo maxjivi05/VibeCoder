@@ -54,6 +54,24 @@ class EffortTest {
     }
 
     @Test
+    fun `plain sums need no work`() {
+        assertTrue(Aside.isPlainSum("What is 6 times 7? Reply with the number only."))
+        assertTrue(Aside.isPlainSum("12+30"))
+        assertTrue(Aside.isPlainSum("100 / 4 - 3 = ?"))
+        assertFalse(Aside.isPlainSum("Make a 1080x720 banner"))
+        assertFalse(Aside.isPlainSum("Fix lines 10-20 before 2026-12-24"))
+        assertFalse(Aside.isPlainSum("What is new in Kotlin 2.5.0?"))
+    }
+
+    @Test
+    fun `requests about own accounts are not looked up`() {
+        assertTrue(Research.isPrivate("PRIVATE"))
+        assertTrue(Research.isPrivate("\n**Private**."))
+        assertFalse(Research.isPrivate("private fields in kotlin"))
+        assertFalse(Research.isPrivate("NONE"))
+    }
+
+    @Test
     fun `research is shortened, stored for the chat and listed until it is deleted`() = runBlocking {
         replies = ArrayDeque(listOf("a one\nb two\nc three\nd four", "- fact A", "- fact B", "- fact C"))
         val note = research.begin(Effort.VERY_HIGH, "make a thing")!!
@@ -89,8 +107,8 @@ class EffortTest {
         replies = ArrayDeque(listOf("NONE"))
         assertNull(research.begin(Effort.LOW, "Write a parser for the config format we use here"))
         replies = ArrayDeque(listOf("No.", "yes"))
-        assertTrue(aside.isSmallTalk())
-        assertFalse(aside.isSmallTalk())
+        assertTrue(aside.isSmallTalk("hello"))
+        assertFalse(aside.isSmallTalk("hello"))
         replies = ArrayDeque(listOf("NONE", "- y"))
         assertNotNull(research.begin(Effort.VERY_HIGH, "Write a parser for the config format we use here"))
         assertEquals("Write a parser for the config format we use here", searched.last())

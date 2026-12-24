@@ -57,6 +57,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -112,7 +113,7 @@ class MainApplication : Application() {
         permissionManager = PermissionManager(this)
         resourceMonitor = ResourceMonitor(this)
         gitCredentialManager = GitCredentialManager(this)
-        connectors = ConnectorManager(this, gitCredentialManager::getGitHubToken)
+        connectors = ConnectorManager(this, scope, gitCredentialManager::getGitHubToken)
         val web = Web()
         skills = SkillStore(this, web)
         modelSpeed = ModelSpeed(this)
@@ -157,9 +158,9 @@ class MainApplication : Application() {
                 UpdatePlan(workspace),
                 GitTool(git, workspace),
                 GitHubTool(web, workspace, token),
-                CloneRepository { url -> workspaceManager.cloneRepository(url).map { it.rootPath }.onSuccess { applyProject() } },
+                CloneRepository { url -> workspaceManager.cloneRepository(url).map { it.rootPath }.onSuccess { applyProject(); agent.adoptProject() } },
                 WebResearchTool(web, workspace, token),
-                UseConnector(connectors),
+                UseConnector(connectors) { workspace.resultLimit },
                 UseSkill({ skills.enabled }) { agent.chooser.load(it) },
             ),
         )
@@ -176,7 +177,7 @@ class MainApplication : Application() {
             projectContext = workspaceManager::describeProject,
             projectKey = workspaceManager::activeKey,
             projectName = workspaceManager::activeName,
-            openProject = workspaceManager::openKey,
+            openProject = { key -> workspaceManager.openKey(key).also { applyProject() } },
             researchDir = File(filesDir, RESEARCH),
             skills = skills,
             isPrivate = connectors::isPrivate,
@@ -206,11 +207,10 @@ class MainApplication : Application() {
             }.distinctUntilChanged().collect(exit::unloadWhenIdle)
         }
         scope.launch {
-            combine(workspaceManager.state.map { it.activeProject }, settings.state.map { it.sandbox }) { project, sandbox ->
-                project to sandbox
-            }.distinctUntilChanged { a, b -> a.first?.rootPath == b.first?.rootPath && a.second == b.second }
-                .collect { (project, _) ->
-                    applyProject(project)
+            combine(workspaceManager.state, settings.state.map { it.sandbox }, ::Pair)
+                .distinctUntilChanged { (a, before), (b, after) -> a.activeProject?.key == b.activeProject?.key && a.baseDir == b.baseDir && before == after }
+                .collect { (state, _) ->
+                    applyProject(state.activeProject)
                     agent.onProjectChanged()
                 }
         }
@@ -229,7 +229,8 @@ class MainApplication : Application() {
             engine.perf.filter { it.tokens >= MIN_TIMED_TOKENS && it.decodeTps > 0f }.collect(::recordSpeed)
         }
         scope.launch {
-            agent.changedFiles.filter { it.isNotEmpty() }.collect { workspaceManager.refresh() }
+            combine(agent.state.map { it.busy }.distinctUntilChanged(), agent.changedFiles, ::Pair).drop(1)
+                .filter { (busy, _) -> !busy }.collect { workspaceManager.refresh() }
         }
     }
 

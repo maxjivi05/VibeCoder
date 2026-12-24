@@ -9,6 +9,8 @@ import com.coding.assistant.MainApplication
 import com.coding.assistant.R
 import com.coding.assistant.agent.AgentService
 import com.coding.assistant.ai.LlamaEngine
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -20,6 +22,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
+import java.util.concurrent.ConcurrentHashMap
 
 class Scheduler(private val app: MainApplication) {
     private val prefs = app.getSharedPreferences("schedule", Context.MODE_PRIVATE)
@@ -34,6 +37,7 @@ class Scheduler(private val app: MainApplication) {
     val tasks: StateFlow<List<ScheduledTask>> = _tasks
     private val _running = MutableStateFlow<Set<Long>>(emptySet())
     val running: StateFlow<Set<Long>> = _running
+    private val jobs = ConcurrentHashMap<Long, Job>()
 
     @Synchronized
     private fun change(transform: (List<ScheduledTask>) -> List<ScheduledTask>) {
@@ -45,24 +49,41 @@ class Scheduler(private val app: MainApplication) {
         change { list -> list.map { if (it.id == id) transform(it) else it } }
 
     fun save(task: ScheduledTask) {
-        change { list -> if (list.any { it.id == task.id }) list.map { if (it.id == task.id) task else it } else list + task }
+        change { list ->
+            if (list.none { it.id == task.id }) list + task
+            else list.map { if (it.id == task.id) task.copy(lastRun = it.lastRun, lastFailed = it.lastFailed, lastSession = it.lastSession) else it }
+        }
         arm(task)
     }
 
     fun setEnabled(id: Long, on: Boolean) {
         edit(id) { it.copy(enabled = on) }
-        _tasks.value.firstOrNull { it.id == id }?.let(::arm)
+        find(id)?.let(::arm)
     }
 
     fun delete(id: Long) {
+        jobs[id]?.cancel()
         alarms.cancel(alarm(id))
         change { list -> list.filterNot { it.id == id } }
     }
 
-    fun armAll() = _tasks.value.forEach(::arm)
+    fun armAll() = _tasks.value.forEach { task ->
+        val late = System.currentTimeMillis() - task.due
+        when {
+            !task.enabled || task.due == 0L && task.nextRun() != null || late < 0 -> arm(task)
+            task.due > 0 && late < CATCH_UP_MS -> fire(task.id)
+            task.repeat == Repeat.ONCE -> edit(task.id) {
+                it.copy(enabled = false, lastRun = maxOf(it.lastRun, it.due), lastFailed = app.getString(R.string.schedule_missed))
+            }
+            else -> arm(task)
+        }
+    }
+
+    private fun find(id: Long): ScheduledTask? = _tasks.value.firstOrNull { it.id == id }
 
     private fun arm(task: ScheduledTask) {
         val next = task.nextRun()
+        edit(task.id) { it.copy(due = next ?: 0) }
         if (next == null) alarms.cancel(alarm(task.id))
         else alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, alarm(task.id))
     }
@@ -72,9 +93,10 @@ class Scheduler(private val app: MainApplication) {
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 
+    @Synchronized
     fun fire(id: Long) {
-        val task = _tasks.value.firstOrNull { it.id == id && it.enabled } ?: return
-        if (task.repeat == Repeat.ONCE) edit(id) { it.copy(enabled = false) } else arm(task)
+        val task = find(id)?.takeIf { it.enabled && it.due <= System.currentTimeMillis() + EARLY_MS } ?: return
+        if (task.repeat == Repeat.ONCE) edit(id) { it.copy(enabled = false, due = 0) } else arm(task)
         run(id)
     }
 
@@ -82,21 +104,34 @@ class Scheduler(private val app: MainApplication) {
         if (id in _running.value) return
         _running.update { it + id }
         AgentService.start(app)
-        app.scope.launch {
-            val failure = try {
-                turns.withLock { work(id) }
+        val job = app.scope.launch(start = CoroutineStart.LAZY) {
+            var failure: String? = app.getString(R.string.schedule_stopped)
+            try {
+                failure = turns.withLock { work(id) }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                e.message ?: e.javaClass.simpleName
+                failure = e.message ?: e.javaClass.simpleName
+            } finally {
+                ended(id, failure)
             }
-            edit(id) { it.copy(lastRun = System.currentTimeMillis(), lastFailed = failure) }
-            _running.update { it - id }
-            if (failure != null) _tasks.value.firstOrNull { it.id == id }?.let { app.alerts.failed(it.name, failure) }
-            if (_running.value.isEmpty() && app.exit.closed) app.exit.run(keepAlerts = true)
         }
+        jobs[id] = job
+        job.start()
+    }
+
+    fun stop() = jobs.values.forEach { it.cancel() }
+
+    private fun ended(id: Long, failure: String?) {
+        jobs.remove(id)
+        edit(id) { it.copy(lastRun = System.currentTimeMillis(), lastFailed = failure) }
+        _running.update { it - id }
+        if (failure != null) find(id)?.let { app.alerts.failed(it.name, failure) }
+        if (_running.value.isEmpty() && app.exit.closed) app.exit.run(keepAlerts = true)
     }
 
     private suspend fun work(id: Long): String? {
-        val task = _tasks.value.firstOrNull { it.id == id } ?: return null
+        val task = find(id) ?: return null
         app.startup.join()
         withTimeoutOrNull(WAIT_FOR_USER_MS) { app.agent.state.first { !it.busy } } ?: return app.getString(R.string.schedule_busy)
         if (!app.engine.isInitialized()) {
@@ -105,17 +140,23 @@ class Scheduler(private val app: MainApplication) {
             val state = app.engine.state.value
             if (state is LlamaEngine.EngineState.Error) return app.getString(R.string.chat_model_error, state.message)
         }
-        val before = app.agent.state.value.sessionId
-        val turn: Job = app.agent.runScheduled(task)
-        val session = app.agent.state.first { it.sessionId != before || turn.isCompleted }.sessionId
-        edit(id) { it.copy(lastSession = session) }
-        turn.join()
-        if (app.alerts.visible.value) app.agent.switchToSession(before)
-        return null
+        val run = app.agent.ScheduledRun(task)
+        try {
+            run.await()
+        } catch (e: CancellationException) {
+            run.cancel()
+            throw e
+        } finally {
+            if (run.session.isNotEmpty()) edit(id) { it.copy(lastSession = run.session) }
+        }
+        if (app.alerts.visible.value) run.goBack()
+        return run.failure
     }
 
     private companion object {
         const val KEY = "tasks"
+        const val EARLY_MS = 1_000L
+        const val CATCH_UP_MS = 12L * 60L * 60L * 1000L
         const val WAIT_FOR_USER_MS = 60L * 60L * 1000L
     }
 }

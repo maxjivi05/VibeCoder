@@ -24,7 +24,9 @@ data class SavedWorkspace(
     val rootUri: String = "",
     val gitRemote: String = "",
     val lastOpenedMs: Long = System.currentTimeMillis(),
-)
+) {
+    val key: String get() = rootUri.ifBlank { rootPath }
+}
 
 class WorkspaceManager(
     private val context: Context,
@@ -32,13 +34,14 @@ class WorkspaceManager(
     private val git: GitService,
 ) {
     data class WorkspaceState(
+        val baseDir: File,
         val activeProject: WorkspaceProject? = null,
         val isIndexing: Boolean = false,
         val progress: String = "",
         val lastError: String? = null,
     )
 
-    private val _state = MutableStateFlow(WorkspaceState())
+    private val _state = MutableStateFlow(WorkspaceState(getBaseDir()))
     val state: StateFlow<WorkspaceState> = _state
 
     private val fileIndexer = FileIndexer(context)
@@ -66,6 +69,8 @@ class WorkspaceManager(
                 return Result.failure(Exception("Not a writable directory: $path"))
             }
             baseDirFile.writeText(dir.absolutePath)
+            if (_state.value.activeProject == null) shell.setWorkingDir(dir)
+            _state.update { it.copy(baseDir = dir) }
             Result.success(dir)
         } catch (e: Exception) {
             Result.failure(e)
@@ -74,12 +79,12 @@ class WorkspaceManager(
 
     fun listRepos(): List<SavedWorkspace> {
         val base = getBaseDir()
-        val dirs = base.listFiles()?.filter { it.isDirectory } ?: return emptyList()
+        val dirs = base.listFiles()?.filter { it.isDirectory && (it.name != StoragePaths.IMPORTS || GitInfo.isGitRepo(it.path)) } ?: return emptyList()
         return dirs.map { dir ->
             SavedWorkspace(
                 name = dir.name,
                 rootPath = dir.absolutePath,
-                gitRemote = getGitRemoteForWorkspace(dir.absolutePath),
+                gitRemote = GitInfo.remoteOf(dir.absolutePath),
                 lastOpenedMs = dir.lastModified(),
             )
         }.sortedWith(compareByDescending<SavedWorkspace> { it.gitRemote.isNotBlank() }
@@ -97,7 +102,7 @@ class WorkspaceManager(
 
     private fun saveWorkspace(workspace: SavedWorkspace) {
         val list = getSavedWorkspaces().toMutableList()
-        list.removeAll { it.rootPath == workspace.rootPath }
+        list.removeAll { it.key == workspace.key }
         list.add(0, workspace)
         workspacesFile.writeText(json.encodeToString(list.take(50)))
     }
@@ -146,7 +151,7 @@ class WorkspaceManager(
                     gitRemote = dir?.let { GitInfo.remoteOf(it.path) }.orEmpty(),
                 ),
             )
-            _state.value = WorkspaceState(activeProject = project)
+            _state.update { WorkspaceState(it.baseDir, project) }
             Result.success(project)
         } catch (e: CancellationException) {
             _state.update { it.copy(isIndexing = false, progress = "") }
@@ -186,7 +191,7 @@ class WorkspaceManager(
         if (workspace.rootUri.isNotBlank()) openDocumentTree(Uri.parse(workspace.rootUri))
         else openRepo(File(workspace.rootPath))
 
-    fun activeKey(): String = _state.value.activeProject?.let { it.rootUri?.toString() ?: it.rootPath }.orEmpty()
+    fun activeKey(): String = _state.value.activeProject?.key.orEmpty()
 
     fun activeName(): String = _state.value.activeProject?.rootPath?.trimEnd('/')?.substringAfterLast('/').orEmpty()
 
@@ -203,7 +208,7 @@ class WorkspaceManager(
             if (project.rootUri != null) fileIndexer.indexDocumentTree(project.rootUri)
             else fileIndexer.indexDirectory(File(project.rootPath))
         }.getOrNull() ?: return
-        _state.update { if (it.activeProject?.rootPath == project.rootPath) it.copy(activeProject = fresh) else it }
+        _state.update { if (it.activeProject?.key == project.key) it.copy(activeProject = fresh) else it }
     }
 
     suspend fun restoreLastWorkspace() {
@@ -245,11 +250,16 @@ class WorkspaceManager(
     private fun fileTree(project: WorkspaceProject, room: Int): String {
         val relative = project.files.filterNot { it.isDirectory }
             .map { it.path.removePrefix(project.rootPath).trimStart('/') }
+        val (assets, listed) = relative.partition(FileIndexer::isAsset)
         val out = StringBuilder()
         val key = relative.filter { it.substringAfterLast('/').lowercase() in KEY_FILES }.sortedBy { it.count { c -> c == '/' } }
         if (key.isNotEmpty()) out.appendLine("Key files: ${key.take(10).joinToString(", ")}")
         out.appendLine("Files (${relative.size}):")
-        val folders = relative.groupBy { it.substringBeforeLast('/', "") }.toSortedMap(compareBy({ it.count { c -> c == '/' } }, { it }))
+        if (assets.isNotEmpty()) {
+            val kinds = assets.groupingBy { it.substringAfterLast('.').lowercase() }.eachCount().entries.sortedByDescending { it.value }
+            out.appendLine("Not listed below: " + kinds.take(MAX_ASSET_KINDS).joinToString { "${it.value} .${it.key}" })
+        }
+        val folders = listed.groupBy { it.substringBeforeLast('/', "") }.toSortedMap(compareBy({ it.count { c -> c == '/' } }, { it }))
         for ((folder, files) in folders) {
             val names = files.take(MAX_TREE_FILES_PER_DIR).joinToString(", ") { it.substringAfterLast('/') }
             val more = if (files.size > MAX_TREE_FILES_PER_DIR) ", +${files.size - MAX_TREE_FILES_PER_DIR}" else ""
@@ -269,8 +279,6 @@ class WorkspaceManager(
             .getOrDefault("")
         return if (text.isBlank()) "" else "Project instructions from ${file.name}:\n${text.trim()}\n"
     }
-
-    fun getGitRemoteForWorkspace(rootPath: String): String = GitInfo.remoteOf(rootPath)
 
     suspend fun cloneRepository(input: String): Result<WorkspaceProject> = withContext(Dispatchers.IO) {
         val url = GitHubAuth.normalizeRepoUrl(input)
@@ -294,12 +302,14 @@ class WorkspaceManager(
     }
 
     fun clearWorkspace() {
-        shell.setWorkingDir(getBaseDir())
-        _state.value = WorkspaceState()
+        val base = getBaseDir()
+        shell.setWorkingDir(base)
+        _state.value = WorkspaceState(base)
     }
 
     private companion object {
         const val MAX_TREE_FILES_PER_DIR = 25
+        const val MAX_ASSET_KINDS = 6
         const val MIN_CONTEXT_CHARS = 1_200
         val INSTRUCTION_FILES = listOf("AGENTS.md", "CLAUDE.md", ".cursorrules", "CONTRIBUTING.md")
         val KEY_FILES = setOf(

@@ -56,7 +56,7 @@ object ConnectorCatalog {
         ),
         Connector(
             "huggingface", "Hugging Face", "https://huggingface.co/mcp",
-            "models, datasets and repositories on Hugging Face",
+            "models, datasets and repositories on Hugging Face", auth = Auth.OPTIONAL,
         ),
         Connector(
             "cloudflare-docs", "Cloudflare Docs", "https://docs.mcp.cloudflare.com/mcp",

@@ -179,4 +179,25 @@ class EditingTest {
         assertTrue("fix the bug" in (tool.execute(plan) as ToolResult.Error).message)
         assertEquals("Plan saved.", (tool.execute(mapOf("steps" to "[x] read\n[x] fix the bug")) as ToolResult.Success).output)
     }
+
+    @Test
+    fun `only files that were there before need a review`() = kotlinx.coroutines.runBlocking {
+        val root = tmp.newFolder("own")
+        File(root, "old.txt").writeText("a\n")
+        val workspace = workspace(root)
+        val write = com.coding.assistant.agent.tools.WriteFile(workspace)
+        val part = mapOf("filePath" to "new.txt", "content" to "one\n")
+        assertEquals(null, write.review(part))
+        write.execute(part)
+        assertEquals(null, write.review(mapOf("filePath" to "new.txt", "content" to "two\n", "append" to true)))
+        assertEquals("old.txt", write.review(mapOf("filePath" to "old.txt", "content" to "b\n"))?.detail)
+        workspace.checkpoints.beginTurn()
+        assertEquals("new.txt", write.review(mapOf("filePath" to "new.txt", "content" to "b\n"))?.detail)
+    }
+
+    @Test
+    fun `progress of a long write shows the file and its lines`() {
+        assertEquals("a.html" to 3, CutOffWrite.progress("""{"filePath":"web/a.html","content":"x\\ny\\nz"""))
+        assertEquals(null, CutOffWrite.progress("""{"filePath":"web/a"""))
+    }
 }

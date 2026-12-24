@@ -28,6 +28,10 @@ data class CatalogModel(
 }
 
 object ModelCatalog {
+    fun projectorName(modelFile: String): String = "${modelFile.substringBeforeLast('.')}.mmproj.gguf"
+
+    fun isProjector(fileName: String): Boolean = "mmproj" in fileName.lowercase()
+
     val models: List<CatalogModel> = listOf(
         CatalogModel(
             id = "gemma-4-E4B-npu",

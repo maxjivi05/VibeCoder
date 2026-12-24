@@ -35,9 +35,6 @@ interface SessionDao {
     @Query("SELECT * FROM sessions WHERE status = 'active' ORDER BY last_active_ms DESC LIMIT 1")
     suspend fun getLatestActiveSession(): SessionEntity?
 
-    @Delete
-    suspend fun delete(session: SessionEntity)
-
     @Query("DELETE FROM sessions WHERE session_id = :sessionId")
     suspend fun deleteById(sessionId: String)
 }

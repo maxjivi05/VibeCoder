@@ -195,7 +195,7 @@ private fun AttachmentRow(model: ChatViewModel) {
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         items(model.attachments, key = { it.path }) { item ->
-            Chip(item.name, R.string.remove_attachment, { model.attachments.remove(item) }, Modifier.animateItem()) {
+            Chip(item.name, R.string.remove_attachment, { if (model.attachments.remove(item)) item.discard() }, Modifier.animateItem()) {
                 when (item.kind) {
                     StagedAttachment.Kind.IMAGE ->
                         MediaImage(item.path, 128, ContentScale.Crop, Modifier.size(36.dp).clip(RoundedCornerShape(6.dp)))

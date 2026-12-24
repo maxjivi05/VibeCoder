@@ -16,7 +16,6 @@ data class FileEntry(
     val isDirectory: Boolean,
     val sizeBytes: Long = 0,
     val extension: String = "",
-    val estimatedTokens: Int = 0,
     val docUri: Uri? = null,
 )
 
@@ -27,17 +26,16 @@ data class WorkspaceProject(
     val totalSizeBytes: Long = 0,
     val fileCount: Int = 0,
     val languageBreakdown: Map<String, Int> = emptyMap(),
-)
+) {
+    val key: String get() = rootUri?.toString() ?: rootPath
+}
 
-class FileIndexer(private val context: Context) {
+class FileIndexer(private val context: Context?) {
     companion object {
-        private val SOURCE_EXTENSIONS = setOf(
-            "kt", "kts", "java", "xml", "json", "gradle", "properties",
-            "py", "js", "ts", "tsx", "jsx", "css", "scss", "html", "htm",
-            "cpp", "c", "h", "hpp", "cc", "cxx", "go", "rs", "swift",
-            "yaml", "yml", "toml", "ini", "cfg", "conf",
-            "md", "txt", "sh", "bash", "zsh", "env", "gitignore",
-            "sql", "graphql", "proto", "dockerfile", "cmake",
+        private val ASSET_EXTENSIONS = setOf(
+            "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "svg", "heic", "psd", "mp3", "wav", "ogg", "flac", "m4a",
+            "mp4", "mkv", "webm", "mov", "avi", "ttf", "otf", "woff", "woff2", "eot", "zip", "gz", "xz", "tar", "7z", "rar", "jar", "aar",
+            "apk", "aab", "dex", "class", "so", "a", "o", "dll", "exe", "bin", "dat", "db", "pdf", "gguf", "onnx", "pyc", "keystore", "jks",
         )
 
         private val IGNORED_DIRS = setOf(
@@ -73,13 +71,21 @@ class FileIndexer(private val context: Context) {
             "sql" to "SQL", "graphql" to "GraphQL",
             "proto" to "Protobuf", "dockerfile" to "Dockerfile",
             "cmake" to "CMake", "gitignore" to "Gitignore",
+            "php" to "PHP", "rb" to "Ruby", "cs" to "C#", "dart" to "Dart",
+            "vue" to "Vue", "svelte" to "Svelte", "lua" to "Lua",
+            "mjs" to "JavaScript", "cjs" to "JavaScript", "mts" to "TypeScript",
+            "scala" to "Scala", "r" to "R", "m" to "Objective-C", "mm" to "Objective-C++",
+            "ex" to "Elixir", "exs" to "Elixir", "erl" to "Erlang", "hs" to "Haskell",
+            "clj" to "Clojure", "groovy" to "Groovy", "pl" to "Perl", "zig" to "Zig",
+            "less" to "Less", "htm" to "HTML", "ps1" to "PowerShell", "bat" to "Batch",
         )
 
         private const val MAX_DEPTH = 20
         private const val MAX_ENTRIES = 20_000
-        private const val CHARS_PER_TOKEN_ESTIMATE = 4
 
         fun languageName(ext: String): String = LANGUAGE_MAP[ext] ?: ext.uppercase()
+
+        fun isAsset(path: String): Boolean = path.substringAfterLast('/').substringAfterLast('.', "").lowercase() in ASSET_EXTENSIONS
 
         fun entries(start: File): Sequence<File> =
             start.walkTopDown()
@@ -101,12 +107,12 @@ class FileIndexer(private val context: Context) {
 
         fun file(name: String, path: String, size: Long, uri: Uri? = null) {
             val ext = name.substringAfterLast('.', "").lowercase()
-            if (name in IGNORED_FILES || (ext.isNotEmpty() && ext !in SOURCE_EXTENSIONS)) return
+            if (name in IGNORED_FILES) return
             files += FileEntry(
                 name = name, path = path, isDirectory = false, sizeBytes = size, extension = ext,
-                estimatedTokens = (size / CHARS_PER_TOKEN_ESTIMATE).toInt(), docUri = uri,
+                docUri = uri,
             )
-            if (ext.isNotEmpty()) languages.merge(ext, 1, Int::plus)
+            if (ext in LANGUAGE_MAP) languages.merge(ext, 1, Int::plus)
         }
 
         fun project(rootPath: String, rootUri: Uri? = null) = WorkspaceProject(
@@ -136,6 +142,7 @@ class FileIndexer(private val context: Context) {
     }
 
     suspend fun indexDocumentTree(uri: Uri): WorkspaceProject = withContext(Dispatchers.IO) {
+        val resolver = context?.contentResolver ?: throw IOException("No context")
         val rootId = DocumentsContract.getTreeDocumentId(uri)
         val rootName = rootId.substringAfterLast(':').substringAfterLast('/').ifBlank { rootId }
         val collector = Collector()
@@ -150,7 +157,7 @@ class FileIndexer(private val context: Context) {
             ensureActive()
             val folders = ArrayList<Pair<String, String>>()
             val children = DocumentsContract.buildChildDocumentsUriUsingTree(uri, parentId)
-            context.contentResolver.query(children, columns, null, null, null)?.use { cursor ->
+            resolver.query(children, columns, null, null, null)?.use { cursor ->
                 while (cursor.moveToNext() && !collector.full) {
                     val name = cursor.getString(0) ?: continue
                     val id = cursor.getString(2) ?: continue

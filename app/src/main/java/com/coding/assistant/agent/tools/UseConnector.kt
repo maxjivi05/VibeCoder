@@ -10,13 +10,14 @@ import com.coding.assistant.agent.text
 import com.coding.assistant.agent.word
 import com.coding.assistant.connectors.Connector
 import com.coding.assistant.connectors.ConnectorManager
+import com.coding.assistant.connectors.McpClient
 import com.coding.assistant.connectors.McpTool
+import com.coding.assistant.connectors.ToolInputs
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
-class UseConnector(private val connectors: ConnectorManager) : AgentTool {
+class UseConnector(private val connectors: ConnectorManager, private val room: () -> Int) : AgentTool {
     override val name = "use_connector"
     override val available: Boolean get() = connectors.active().isNotEmpty()
     override val description: String
@@ -41,70 +42,84 @@ class UseConnector(private val connectors: ConnectorManager) : AgentTool {
         return connectors.active().firstOrNull { it.id.equals(id, true) || it.name.equals(id, true) }
     }
 
-    override suspend fun review(args: ToolArgs): ApprovalRequest? {
-        val connector = connector(args) ?: return null
-        val name = args.word("tool") ?: return null
-        val tool = connectors.toolsOf(connector.id).getOrThrow().firstOrNull { it.name == name } ?: return null
-        val arguments = args.text("arguments") ?: if (required(tool).isEmpty()) "" else return null
-        val canChangeThings = !tool.readOnly && (connector.custom || connectors.hasToken(connector.id) || connectors.signedIn(connector.id))
-        return if (!canChangeThings) null
-        else ApprovalRequest(ApprovalRequest.Kind.CONNECTOR, "${connector.name}: ${tool.name}\n$arguments".trimEnd())
+    private class Request(val connector: Connector, val tool: McpTool, val arguments: JsonObject)
+
+    private suspend fun read(args: ToolArgs): Result<Request> {
+        fun stop(message: String) = Result.failure<Request>(IllegalArgumentException(message))
+        val connector = connector(args) ?: return stop("Unknown connector. Connected: ${connectors.active().joinToString { it.id }}")
+        val tools = connectors.toolsOf(connector.id).getOrElse { return stop("${connector.name} is unavailable: ${it.message}") }
+        val name = args.word("tool")
+        if (name == null || name in listing && tools.none { it.name == name }) return Result.failure(Answer(list(connector, tools)))
+        val tool = tools.firstOrNull { it.name == name } ?: tools.singleOrNull { it.name.equals(name.replace('-', '_'), true) }
+            ?: return stop("${connector.name} has no tool \"$name\".\n${list(connector, tools)}")
+        val inputs = ToolInputs(tool.inputSchema)
+        val raw = args.text("arguments")
+        val beside = args - own
+        val given = if (raw.isNullOrBlank()) {
+            if (beside.isEmpty() && inputs.names.isNotEmpty()) {
+                val alone = if (inputs.required.isEmpty()) "\nPass arguments {} to call it without any." else ""
+                return Result.failure(Answer(describe(tool) + alone))
+            }
+            JsonObject(beside.mapValues { (_, value) -> plain(value) })
+        } else {
+            runCatching { Json.parseToJsonElement(raw) as JsonObject }.getOrElse { return stop("arguments must be a JSON object.\n${describe(tool)}") }
+        }
+        val arguments = inputs.fit(given)
+        val missing = inputs.required - arguments.keys
+        return if (missing.isEmpty()) Result.success(Request(connector, tool, arguments))
+        else stop("Missing arguments: ${missing.joinToString()}\n${describe(tool)}")
     }
+
+    private class Answer(val text: String) : Exception(text)
+
+    private fun plain(value: Any): JsonPrimitive = when (value) {
+        is Boolean -> JsonPrimitive(value)
+        is Number -> JsonPrimitive(value)
+        else -> JsonPrimitive(value.toString())
+    }
+
+    override suspend fun review(args: ToolArgs): ApprovalRequest? {
+        val request = read(args).getOrNull() ?: return null
+        val connector = request.connector
+        val canChangeThings = !request.tool.readOnly && connectors.isPrivate(connector.id)
+        return if (!canChangeThings) null
+        else ApprovalRequest(ApprovalRequest.Kind.CONNECTOR, "${connector.name}: ${request.tool.name}\n${readable(request.arguments)}".trimEnd())
+    }
+
+    private fun readable(arguments: JsonObject): String =
+        arguments.entries.joinToString("\n") { (key, value) -> "$key: ${(value as? JsonPrimitive)?.content ?: value}" }
 
     override suspend fun execute(args: ToolArgs): ToolResult {
-        val connector = connector(args) ?: return ToolResult.Error(
-            "Unknown connector. Connected: ${connectors.active().joinToString { it.id }}",
-        )
-        val tools = connectors.toolsOf(connector.id).getOrElse {
-            return ToolResult.Error("${connector.name} is unavailable: ${it.message}")
+        val request = read(args).getOrElse {
+            return if (it is Answer) ToolResult.Success(it.text) else ToolResult.Error(it.message.orEmpty())
         }
-        val name = args.word("tool") ?: return ToolResult.Success(list(connector, tools))
-        val tool = tools.firstOrNull { it.name == name }
-            ?: return ToolResult.Error("${connector.name} has no tool \"$name\".\n${list(connector, tools)}")
-        val raw = args.text("arguments")
-        if (raw == null && required(tool).isNotEmpty()) return ToolResult.Success(describe(tool))
-        val arguments = runCatching { Json.parseToJsonElement(raw?.ifBlank { null } ?: "{}") as JsonObject }
-            .getOrElse { return ToolResult.Error("arguments must be a JSON object.\n${describe(tool)}") }
-        val missing = required(tool) - arguments.keys
-        if (missing.isNotEmpty()) {
-            return ToolResult.Error("Missing arguments: ${missing.joinToString()}\n${describe(tool)}")
-        }
-        return connectors.call(connector.id, tool.name, arguments).fold(
+        return connectors.call(request.connector.id, request.tool.name, request.arguments).fold(
             onSuccess = { ToolResult.Success(it) },
-            onFailure = { ToolResult.Error("${tool.name} failed: ${it.message}") },
+            onFailure = {
+                val help = if (it is McpClient.Failed) "\n${describe(request.tool)}" else ""
+                ToolResult.Error("${request.tool.name} failed: ${it.message}$help")
+            },
         )
     }
 
-    private fun required(tool: McpTool): Set<String> =
-        (tool.inputSchema["required"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content }.toSet()
-
-    private fun list(connector: Connector, tools: List<McpTool>): String = buildString {
-        appendLine("Tools of ${connector.id}, with their arguments (* is required):")
-        if (tools.size > MAX_DESCRIBED) append(tools.joinToString(", ") { it.name })
-        else tools.forEach { appendLine("- ${it.name}(${inputs(it)}): ${it.description.trim().lineSequence().firstOrNull().orEmpty().take(120)}") }
-    }.trimEnd()
-
-    private fun inputs(tool: McpTool): String {
-        val needed = required(tool)
-        return (tool.inputSchema["properties"] as? JsonObject).orEmpty().keys.sortedByDescending { it in needed }.take(MAX_INPUTS)
-            .joinToString { if (it in needed) "$it*" else it }
+    private fun list(connector: Connector, tools: List<McpTool>): String {
+        val head = "Tools of ${connector.id}, with their arguments (* is required):\n"
+        val full = levels.map { (about, inputs) -> tools.joinToString("\n") { row(it, about, inputs) } }
+        return head + (full.firstOrNull { head.length + it.length <= room() } ?: tools.joinToString(", ") { it.name })
     }
 
-    private fun describe(tool: McpTool): String = buildString {
-        appendLine("${tool.name}: ${tool.description.take(600)}")
-        appendLine("Arguments:")
-        val needed = required(tool)
-        (tool.inputSchema["properties"] as? JsonObject).orEmpty().forEach { (key, value) ->
-            val spec = value as? JsonObject
-            val type = (spec?.get("type") as? JsonPrimitive)?.content ?: "any"
-            val about = (spec?.get("description") as? JsonPrimitive)?.content.orEmpty().take(160)
-            val options = (spec?.get("enum") as? JsonArray)?.joinToString("|", " one of ").orEmpty()
-            appendLine("- $key ($type${if (key in needed) ", required" else ""})$options $about".trimEnd())
-        }
-    }.trimEnd()
+    private fun row(tool: McpTool, about: Int, count: Int): String {
+        val inputs = ToolInputs(tool.inputSchema)
+        val shown = inputs.names.take(count).joinToString { if (it in inputs.required) "$it*" else it }
+        return "- ${tool.name}($shown): ${tool.description.trim().lineSequence().firstOrNull().orEmpty().take(about)}".trimEnd(':', ' ')
+    }
+
+    private fun describe(tool: McpTool): String =
+        "${tool.name}: ${tool.description.trim().take(600)}\nArguments:\n${ToolInputs(tool.inputSchema).describe().ifEmpty { "none" }}"
 
     private companion object {
-        const val MAX_DESCRIBED = 40
-        const val MAX_INPUTS = 8
+        val listing = setOf("list", "tools", "list_tools", "tools/list", "help")
+        val own = setOf("connector", "tool", "arguments")
+        val levels = listOf(120 to 8, 60 to 8, 60 to 3, 0 to 3)
     }
 }

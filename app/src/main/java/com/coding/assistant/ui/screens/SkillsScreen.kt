@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -28,12 +29,12 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -49,6 +50,7 @@ import com.coding.assistant.R
 import com.coding.assistant.skills.Skill
 import com.coding.assistant.ui.components.AppButton
 import com.coding.assistant.ui.components.AppCard
+import com.coding.assistant.ui.components.AppSheet
 import com.coding.assistant.ui.components.AppSwitch
 import com.coding.assistant.ui.components.ConfirmDialog
 import com.coding.assistant.ui.components.IconTile
@@ -56,10 +58,10 @@ import com.coding.assistant.ui.components.MessageBanner
 import com.coding.assistant.ui.components.ScreenHeader
 import com.coding.assistant.ui.components.SectionLabel
 import com.coding.assistant.ui.components.TextPrompt
-import com.coding.assistant.ui.theme.CardSurface
 import com.coding.assistant.ui.theme.CodeStyle
 import com.coding.assistant.ui.theme.TextPrimary
 import com.coding.assistant.ui.theme.TextSecondary
+import com.coding.assistant.workspace.StoragePaths
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -76,7 +78,7 @@ fun SkillsScreen(app: MainApplication) {
     val file = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching { app.contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() } }.mapCatching { store.import(it).getOrThrow() }
+                runCatching { app.contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() } }.mapCatching { store.import(it, StoragePaths.nameOf(app, uri)).getOrThrow() }
             }
             result.fold({ editing = it }, { error = it.message.orEmpty() })
         }
@@ -86,6 +88,14 @@ fun SkillsScreen(app: MainApplication) {
     fun Entry(label: Int, icon: ImageVector, action: () -> Unit) = DropdownMenuItem(
         text = { Text(stringResource(label)) }, leadingIcon = { Icon(icon, contentDescription = null) }, onClick = { menu = false; action() },
     )
+
+    val listState = rememberLazyListState()
+    val ownCount = skills.count { !it.builtIn }
+    var shownCount by remember { mutableIntStateOf(ownCount) }
+    LaunchedEffect(ownCount) {
+        if (ownCount > shownCount) listState.scrollToItem(0)
+        shownCount = ownCount
+    }
 
     Column(Modifier.fillMaxSize()) {
         ScreenHeader(stringResource(R.string.tab_skills)) {
@@ -98,7 +108,7 @@ fun SkillsScreen(app: MainApplication) {
                 }
             }
         }
-        LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyColumn(state = listState, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             error?.let { item { MessageBanner(stringResource(R.string.skill_import_failed, it), onDismiss = { error = null }) } }
             val (shipped, own) = skills.partition { it.builtIn }
             if (own.isNotEmpty()) item { SectionLabel(stringResource(R.string.skills_own)) }
@@ -150,7 +160,7 @@ private fun SkillEditor(
     var body by remember { mutableStateOf(skill.body) }
     var deleting by remember { mutableStateOf(false) }
     val changed = name != skill.name || about != skill.description || body != skill.body
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = CardSurface) {
+    AppSheet(onDismiss) {
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(horizontal = 16.dp).padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),

@@ -95,7 +95,7 @@ class McpClient(
         val text = result["content"]?.jsonArray.orEmpty().joinToString("\n") { describe(it.jsonObject) }
             .ifBlank { result["structuredContent"]?.toString().orEmpty() }
         val failed = result["isError"]?.jsonPrimitive?.contentOrNull == "true"
-        return if (failed) Result.failure(IOException(text.ifBlank { "the tool reported an error" }))
+        return if (failed) Result.failure(Failed(text.ifBlank { "the tool reported an error" }))
         else Result.success(text.ifBlank { "(no output)" })
     }
 
@@ -173,7 +173,7 @@ class McpClient(
         } ?: throw IOException("the server sent no reply to $method")
         (reply["error"] as? JsonObject)?.let { error ->
             if (method == "initialize" && error["code"]?.jsonPrimitive?.contentOrNull in unsupportedCodes) throw Unsupported()
-            throw IOException(error["message"]?.jsonPrimitive?.contentOrNull ?: "unknown server error")
+            throw Failed(error["message"]?.jsonPrimitive?.contentOrNull ?: "unknown server error")
         }
         return reply["result"] as? JsonObject ?: throw IOException("the server sent an invalid reply")
     }
@@ -253,6 +253,7 @@ class McpClient(
     private class SessionExpired : IOException("session expired")
     private class Unsupported : IOException("the server does not support this version of MCP")
     class Refused(message: String) : IOException(message)
+    class Failed(message: String) : IOException(message)
 
     companion object {
         private const val PROTOCOL = "2025-11-25"
@@ -293,7 +294,7 @@ class McpClient(
         val defaultHttp by lazy {
             OkHttpClient.Builder()
                 .connectTimeout(15, TimeUnit.SECONDS)
-                .readTimeout(60, TimeUnit.SECONDS)
+                .readTimeout(120, TimeUnit.SECONDS)
                 .followRedirects(false)
                 .build()
         }

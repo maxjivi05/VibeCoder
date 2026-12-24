@@ -20,8 +20,8 @@ class RunShellCommand(
 ) : AgentTool {
     override val name = "run_shell_command"
     override val description =
-        "Run a shell command in the project folder. 'pkg install <name>' adds tools such as python, " +
-            "nodejs or git. To build and run C use 'pkg install tcc' then 'tcc -run file.c' " +
+        "Run a shell command in the project folder. 'pkg install <name>' adds tools such as python " +
+            "or nodejs. Use the git tool for git. To build and run C use 'pkg install tcc' then 'tcc -run file.c' " +
             "(gcc and clang do not work here)."
     override val schema = ToolSchema(
         name = name,
@@ -55,6 +55,7 @@ class RunShellCommand(
         val output = listOfNotNull(
             result.output.trimEnd().ifEmpty { null },
             shell.movedTo?.let { "(now in ${it.path})" },
+            ShellSyntax.missingToolHint(result.output),
             "Pass a larger timeoutSeconds if it needs longer.".takeIf { result.exitCode == SimpleShell.EXIT_TIMEOUT },
         ).joinToString("\n")
         return if (result.exitCode == 0) ToolResult.Success(output.ifEmpty { "(finished with no output)" })

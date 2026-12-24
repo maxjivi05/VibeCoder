@@ -12,6 +12,7 @@ import com.coding.assistant.R
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -25,7 +26,11 @@ class AgentService : Service() {
         startForeground(Notifications.AGENT_ID, notification())
         val app = application as MainApplication
         val agent = app.agent
-        if (intent?.action == ACTION_STOP) agent.cancelGeneration()
+        if (intent?.action == ACTION_STOP) {
+            app.scheduler.stop()
+            app.connectors.cancelSignIn()
+            agent.cancelGeneration()
+        }
         watcher?.cancel()
         watcher = scope.launch {
             combine(agent.state, app.scheduler.running, app.connectors.signingIn) { state, scheduled, signingIn ->
@@ -34,9 +39,15 @@ class AgentService : Service() {
             stopSelf(startId)
         }
         if (wakeLock == null) {
-            wakeLock = getSystemService(PowerManager::class.java)
-                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "VibeCoder:agent")
-                .apply { acquire(MAX_WAKE_MS) }
+            val lock = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "VibeCoder:agent")
+            lock.setReferenceCounted(false)
+            wakeLock = lock
+            scope.launch {
+                while (true) {
+                    lock.acquire(WAKE_MS)
+                    delay(WAKE_MS / 2)
+                }
+            }
         }
         return START_NOT_STICKY
     }
@@ -50,9 +61,9 @@ class AgentService : Service() {
         .build()
 
     override fun onDestroy() {
-        wakeLock?.let { if (it.isHeld) it.release() }
-        wakeLock = null
         scope.cancel()
+        wakeLock?.release()
+        wakeLock = null
         super.onDestroy()
     }
 
@@ -62,7 +73,7 @@ class AgentService : Service() {
 
     companion object {
         private const val ACTION_STOP = "stop"
-        private const val MAX_WAKE_MS = 60L * 60L * 1000L
+        private const val WAKE_MS = 20L * 60L * 1000L
 
         fun start(context: Context) =
             ContextCompat.startForegroundService(context, Intent(context, AgentService::class.java))

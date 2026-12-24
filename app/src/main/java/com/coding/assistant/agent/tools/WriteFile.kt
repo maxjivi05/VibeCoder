@@ -38,7 +38,7 @@ class WriteFile(private val workspace: ToolWorkspace) : AgentTool {
         if (isPlaceholder(part)) return@withContext null
         val outside = !workspace.isInsideProject(path)
         val exists = runCatching { workspace.files.exists(path) }.getOrDefault(false)
-        if (!exists && !outside) return@withContext null
+        if (!outside && (!exists || workspace.isOwnNewFile(path))) return@withContext null
         val before = if (exists) workspace.files.readText(path).getOrDefault("") else ""
         val content = if (continues(args, path, before, part)) joined(before, part) else part
         if (exists && before == content) return@withContext null

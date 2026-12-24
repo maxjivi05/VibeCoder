@@ -46,7 +46,7 @@ import com.coding.assistant.ui.theme.TextTertiary
 private const val NEAR_END = 60
 
 @Composable
-fun ThinkingCard(busy: Boolean, activity: String, details: String, compact: Boolean, modifier: Modifier = Modifier) {
+fun ThinkingCard(busy: Boolean, activity: String, progress: String, details: String, compact: Boolean, modifier: Modifier = Modifier) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     AnimatedVisibility(
         visible = busy,
@@ -64,6 +64,12 @@ fun ThinkingCard(busy: Boolean, activity: String, details: String, compact: Bool
                     ) { shown ->
                         Text(
                             shown, style = MaterialTheme.typography.titleSmall, color = TextPrimary,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (progress.isNotEmpty()) {
+                        Text(
+                            progress, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelMedium, color = TextTertiary,
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     }
