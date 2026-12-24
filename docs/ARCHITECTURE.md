@@ -80,7 +80,9 @@ model can only change its own steps and tick off the user's. It is reminded of o
 - If no suitable model is downloaded, the chat offers the recommended one. Each file is created as soon as its model has
   arrived, and the chat model that was in use is loaded again.
 - `agent/MediaIntent.kt` notices a request for a new file. If the chat model finishes without making one, it is reminded once.
-- The engines are built from `media-engine/`. A category is shown only when its engine library is in the APK.
+- `libmedia_pictures.so` is stable-diffusion.cpp for Snapdragon, commit `1204a2d`, on the processor and Adreno OpenCL.
+  `libmedia_audio.so` is audio.cpp `v0.9.9`, on the processor. Both are built from `media-engine/`; see
+  [Building](BUILDING.md). A category is shown only when its library is in the APK and the processor supports it.
 
 ## Skills
 

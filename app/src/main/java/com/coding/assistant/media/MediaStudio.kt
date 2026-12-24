@@ -13,6 +13,7 @@ import android.os.Messenger
 import com.coding.assistant.R
 import com.coding.assistant.agent.MediaKind
 import com.coding.assistant.agent.MediaRequest
+import com.coding.assistant.ai.CpuFeatures
 import com.coding.assistant.downloader.ModelDownloadService
 import com.coding.assistant.downloader.RankGoal
 import kotlinx.coroutines.CompletableDeferred
@@ -45,7 +46,7 @@ class MediaStudio(private val context: Context, private val modelsDir: File, pri
     )
     val choices: StateFlow<MediaChoices> = _choices
 
-    fun supports(kind: MediaKind): Boolean = MediaCatalog.models.any { kind in it.kinds && File(libraries, "lib${it.library}.so").isFile }
+    fun supports(kind: MediaKind): Boolean = CpuFeatures.createsMedia && MediaCatalog.models.any { kind in it.kinds && File(libraries, "lib${it.library}.so").isFile }
 
     val kinds: List<MediaKind> by lazy { MediaKind.entries.filter(::supports) }
 

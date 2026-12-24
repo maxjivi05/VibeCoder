@@ -32,6 +32,7 @@ private:
 };
 
 std::string last_error;
+int sampling_steps = 0;
 
 void on_log(sd_log_level_t level, const char* line, void* data) {
     if (level < SD_LOG_INFO) return;
@@ -40,7 +41,7 @@ void on_log(sd_log_level_t level, const char* line, void* data) {
 }
 
 void on_progress(int step, int steps, float, void* data) {
-    static_cast<const MediaEvents*>(data)->progress(step, steps);
+    if (steps == sampling_steps) static_cast<const MediaEvents*>(data)->progress(step, steps);
 }
 
 void sample(sd_ctx_t* context, const Reader& read, sd_sample_params_t& params) {
@@ -49,6 +50,7 @@ void sample(sd_ctx_t* context, const Reader& read, sd_sample_params_t& params) {
     const char* scheduler = read.text("scheduler");
     params.scheduler = scheduler ? str_to_scheduler(scheduler) : sd_get_default_scheduler(context, params.sample_method);
     params.sample_steps = read.number("steps", params.sample_steps);
+    sampling_steps = params.sample_steps;
     params.guidance.txt_cfg = read.decimal("cfg", 1.0f);
     params.flow_shift = read.decimal("shift", params.flow_shift);
 }

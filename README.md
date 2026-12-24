@@ -46,7 +46,15 @@
 - 🔎 **Web research**: searches, reads pages and keeps short notes with links while it works.
 - 🎚️ **Effort**: Low answers quickly. Very high researches first, and reviews and tests its own work.
 
+### Create
+
+- 🎨 **Images, video, speech, music and sounds**: ask for a file and the app makes it on the device. It finishes the code first,
+  switches to the right model, creates the files and switches back.
+- 📥 **Models that fit**: Best, Fastest and Most capable for each kind. If one is missing, the chat offers it and finishes after the download.
+
 ### Automate
+
+- ✅ **Tasks**: see what is planned, add your own tasks, and keep or remove the quality check.
 
 - 🧠 **Skills**: 16 included guides, from web design and debugging to study guides. Add your own.
 - ⏰ **Schedule**: run tasks once, daily, weekly or monthly, also while the app is closed.
@@ -232,6 +240,9 @@ VibeCoder stands on open-source work. Thank you to everyone behind these project
 | --- | --- | --- |
 | [llama.cpp and ggml](https://github.com/ggml-org/llama.cpp) | Running models on the CPU and NPU, images and audio, chat formats | [MIT](https://github.com/ggml-org/llama.cpp/blob/master/LICENSE) |
 | [whisper.cpp](https://github.com/ggml-org/whisper.cpp) | Speech recognition | [MIT](app/src/main/cpp/whisper/LICENSE) |
+| [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) by leejet | Creating images and video | [MIT](https://github.com/leejet/stable-diffusion.cpp/blob/master/LICENSE) |
+| [stable-diffusion.cpp for Snapdragon](https://github.com/happyyzy/stable-diffusion.cpp) by happyyzy | The version used here, with its Snapdragon changes | [MIT](https://github.com/happyyzy/stable-diffusion.cpp/blob/master/LICENSE) |
+| [audio.cpp](https://github.com/0xShug0/audio.cpp) | Creating speech, music and sound effects | Apache-2.0 |
 | [Whisper](https://github.com/openai/whisper) by OpenAI | Speech models, downloaded on request | [MIT](https://github.com/openai/whisper/blob/main/LICENSE) |
 
 Language models are downloaded from [Hugging Face](https://huggingface.co) and keep their own licences, shown in the model list.
