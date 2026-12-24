@@ -327,6 +327,8 @@
     <string name="schedule_last">Last run: %1$s</string>
     <string name="schedule_result">Open result</string>
     <string name="schedule_run_now">Run now</string>
+    <string name="schedule_stopped">Stopped</string>
+    <string name="schedule_missed">Missed while the device was off</string>
     <string name="schedule_busy">Another task was still running</string>
     <string name="repeat_once">Once</string>
     <string name="repeat_daily">Daily</string>
@@ -347,6 +349,7 @@
     <string name="skills_included">Included</string>
     <string name="sign_in">Sign in</string>
     <string name="sign_out">Sign out</string>
+    <string name="signed_out">Signed out</string>
     <string name="signed_in">Signed in</string>
     <string name="back_to_app">Back to VibeCoder</string>
     <string name="google_setup">Connect Google</string>
@@ -360,4 +363,9 @@
     <string name="effort_medium">Medium</string>
     <string name="effort_high">High</string>
     <string name="effort_very_high">Very high</string>
+    <string name="import_projector_owner">Load the imported model this file belongs to, then import it again</string>
+    <plurals name="writing_lines">
+        <item quantity="one">%1$s  ·  %2$d line</item>
+        <item quantity="other">%1$s  ·  %2$d lines</item>
+    </plurals>
 </resources>

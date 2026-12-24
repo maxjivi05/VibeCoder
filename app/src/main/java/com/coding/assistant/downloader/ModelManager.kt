@@ -50,16 +50,20 @@ class ModelManager(
     private val _selectedModel = MutableStateFlow(loadSelectedModel())
     val selectedModel: StateFlow<CatalogModel> = _selectedModel
 
+    private fun catalogFiles(): Set<String> = _catalog.value.models.flatMap { listOfNotNull(it.fileName, it.mmprojFile) }.toSet()
+
     private fun scanImported(): List<CatalogModel> {
-        val known = _catalog.value.models.flatMap { listOfNotNull(it.fileName, it.mmprojFile) }.toSet()
+        val known = catalogFiles()
         return modelsDir.listFiles().orEmpty()
-            .filter { it.isFile && it.extension.equals("gguf", true) && it.name !in known && "mmproj" !in it.name.lowercase() }
+            .filter { it.isFile && it.extension.equals("gguf", true) && it.name !in known && !ModelCatalog.isProjector(it.name) }
             .sortedBy { it.name.lowercase() }
             .map { file ->
+                val projector = getModelFile(ModelCatalog.projectorName(file.name)).takeIf { it.isFile }
                 CatalogModel(
                     id = "local:${file.name}", name = file.nameWithoutExtension, family = "", description = "",
                     hfRepo = "", fileName = file.name, parameterCount = "", quantization = "",
                     fileSizeBytes = file.length(), minRamMb = 0, license = "",
+                    mmprojFile = projector?.name, mmprojSizeBytes = projector?.length() ?: 0L,
                 )
             }
     }
@@ -136,10 +140,8 @@ class ModelManager(
 
     fun getModelFile(fileName: String): File = File(modelsDir, fileName)
 
-    fun projectorFor(modelPath: String): File? {
-        val name = File(modelPath).name
-        return _catalog.value.models.firstOrNull { it.fileName == name }?.mmprojFile?.let(::getModelFile)?.takeIf { it.isFile }
-    }
+    fun projectorFor(modelPath: String): File? =
+        modelFor(modelPath)?.mmprojFile?.let(::getModelFile)?.takeIf { it.isFile }
 
     fun hears(modelPath: String): Boolean =
         projectorFor(modelPath) != null && modelFor(modelPath)?.let { _catalog.value.facts[it.id]?.hearsAudio } == true
@@ -174,14 +176,15 @@ class ModelManager(
         try {
             val (name, size) = describe(uri)
             _importState.value = ImportState(isImporting = true, fileName = name)
-            val target = getModelFile(name)
+            val target = getModelFile(savedName(name))
             if (target.exists()) throw IOException(context.getString(R.string.import_exists, name))
             if (size > modelsDir.usableSpace) throw IOException(context.getString(R.string.not_enough_storage))
-            val temp = getModelFile("$name.import").also { part = it }
+            val temp = getModelFile("${target.name}.import").also { part = it }
             copy(uri, temp, size)
             if (!GgufMetadata.isGguf(temp)) throw IOException(context.getString(R.string.import_not_gguf))
             if (!temp.renameTo(target)) throw IOException(context.getString(R.string.import_failed_save))
             _imported.value = scanImported()
+            _imported.value.firstOrNull { it.id == currentSelected().id }?.let { _selectedModel.value = it }
             _importState.value = ImportState()
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -193,6 +196,13 @@ class ModelManager(
             _importState.value = ImportState(error = e.message ?: e.javaClass.simpleName)
             Result.failure(e)
         }
+    }
+
+    private fun savedName(name: String): String {
+        if (!ModelCatalog.isProjector(name) || name in catalogFiles()) return name
+        val owner = _imported.value.firstOrNull { it.id == currentSelected().id } ?: _imported.value.singleOrNull()
+            ?: throw IOException(context.getString(R.string.import_projector_owner))
+        return ModelCatalog.projectorName(owner.fileName)
     }
 
     private fun describe(uri: Uri): Pair<String, Long> {

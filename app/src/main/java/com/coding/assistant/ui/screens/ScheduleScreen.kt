@@ -31,13 +31,11 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberDatePickerState
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -58,6 +56,7 @@ import com.coding.assistant.schedule.Repeat
 import com.coding.assistant.schedule.ScheduledTask
 import com.coding.assistant.ui.components.AppButton
 import com.coding.assistant.ui.components.AppCard
+import com.coding.assistant.ui.components.AppSheet
 import com.coding.assistant.ui.components.AppSwitch
 import com.coding.assistant.ui.components.ConfirmDialog
 import com.coding.assistant.ui.components.EffortControl
@@ -73,6 +72,7 @@ import com.coding.assistant.ui.theme.TextSecondary
 import com.coding.assistant.ui.theme.TextTertiary
 import java.time.DayOfWeek
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
@@ -86,10 +86,10 @@ fun ScheduleScreen(app: MainApplication, onOpenChat: () -> Unit) {
     val running by app.scheduler.running.collectAsStateWithLifecycle()
     var editing by remember { mutableStateOf<ScheduledTask?>(null) }
     val create = {
-        val next = LocalTime.now().plusHours(1)
+        val next = LocalDateTime.now().plusHours(1)
         editing = ScheduledTask(
-            System.currentTimeMillis(), "", "", hour = next.hour, date = LocalDate.now().toEpochDay(),
-            days = setOf(LocalDate.now().dayOfWeek.value), project = app.workspaceManager.activeKey(),
+            System.currentTimeMillis(), "", "", hour = next.hour, date = next.toLocalDate().toEpochDay(),
+            days = setOf(next.dayOfWeek.value), project = app.workspaceManager.activeKey(),
         )
     }
     Column(Modifier.fillMaxSize()) {
@@ -109,7 +109,7 @@ fun ScheduleScreen(app: MainApplication, onOpenChat: () -> Unit) {
                 TaskCard(
                     task, task.id in running,
                     onEdit = { editing = task },
-                    onToggle = { app.scheduler.setEnabled(task.id, it) },
+                    onToggle = { on -> if (on && task.copy(enabled = true).nextRun() == null) editing = task else app.scheduler.setEnabled(task.id, on) },
                     onRun = { app.scheduler.run(task.id) },
                     onOpen = { app.taskGuard.run { app.agent.switchToSession(task.lastSession); onOpenChat() } },
                     modifier = Modifier.animateItem(),
@@ -140,7 +140,8 @@ private fun TaskCard(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(task.name, style = MaterialTheme.typography.titleMedium, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("${nameOf(task.repeat)}  ·  ${timeOf(task)}", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                    val project = android.net.Uri.decode(task.project).trimEnd('/').substringAfterLast('/').substringAfterLast(':')
+                    Text(listOf(nameOf(task.repeat), timeOf(task), project).filter { it.isNotEmpty() }.joinToString("  ·  "), style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                 }
                 if (running) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
                 else IconButton(onClick = onRun) { Icon(Icons.Default.PlayArrow, stringResource(R.string.schedule_run_now), tint = TextSecondary) }
@@ -193,7 +194,7 @@ private fun TaskEditor(start: ScheduledTask, isNew: Boolean, onSave: (ScheduledT
     var pickingTime by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     val possible = task.prompt.isNotBlank() && task.nextRun(ZonedDateTime.now()) != null
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = CardSurface) {
+    AppSheet(onDismiss) {
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(horizontal = 16.dp).padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),

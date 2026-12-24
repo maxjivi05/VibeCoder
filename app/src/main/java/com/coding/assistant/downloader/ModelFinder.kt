@@ -166,7 +166,7 @@ class ModelFinder(private val web: Web, private val runtime: File) {
                 files.firstOrNull { !skippedFile.containsMatchIn(it) && Regex("""[-_.]$quant[-_.]""", RegexOption.IGNORE_CASE).containsMatchIn(it) }
                     ?.let { quant to it }
             } ?: return null
-            val projector = files.filter { "mmproj" in it.lowercase() }
+            val projector = files.filter(ModelCatalog::isProjector)
                 .let { list -> list.firstOrNull { "-f16" in it.lowercase() } ?: list.firstOrNull() }
 
             val declared = size.find(name)
@@ -190,7 +190,7 @@ class ModelFinder(private val web: Web, private val runtime: File) {
                 fileSizeBytes = estimate,
                 minRamMb = minRam(estimate),
                 license = repo.cardData?.license?.toString()?.trim('"')?.takeIf { it != "null" }.orEmpty(),
-                mmprojFile = projector?.let { "${file.removeSuffix(".gguf")}.mmproj.gguf" },
+                mmprojFile = projector?.let { ModelCatalog.projectorName(file) },
                 mmprojSource = projector,
                 released = repo.createdAt.take(10),
                 downloads = repo.downloads,

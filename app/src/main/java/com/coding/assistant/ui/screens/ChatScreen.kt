@@ -146,6 +146,7 @@ fun ChatScreen(app: MainApplication, onOpenModels: () -> Unit, onExit: () -> Uni
         ThinkingCard(
             busy = state.busy,
             activity = stringResource(activityOf(state.currentTool)),
+            progress = state.writing?.let { (file, lines) -> pluralStringResource(R.plurals.writing_lines, lines, file, lines) }.orEmpty(),
             details = state.thinkingText,
             compact = typing,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp),

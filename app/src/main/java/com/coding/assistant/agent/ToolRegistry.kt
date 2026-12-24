@@ -111,7 +111,7 @@ class ToolRegistry(tools: List<AgentTool>) {
                 if (value !is JsonPrimitive || value.isString) {
                     (value as? JsonPrimitive)?.content ?: value.toString()
                 } else {
-                    value.content.toBooleanStrictOrNull() ?: value.content.toDoubleOrNull() ?: value.content
+                    value.content.toBooleanStrictOrNull() ?: value.content.toLongOrNull() ?: value.content.toDoubleOrNull() ?: value.content
                 }
             }
         }

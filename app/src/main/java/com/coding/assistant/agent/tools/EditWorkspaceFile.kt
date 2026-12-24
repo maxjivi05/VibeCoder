@@ -46,7 +46,7 @@ class EditWorkspaceFile(private val workspace: ToolWorkspace) : AgentTool {
     }
 
     override suspend fun review(args: ToolArgs): ApprovalRequest? = withContext(Dispatchers.IO) {
-        plan(args).getOrNull()?.let {
+        plan(args).getOrNull()?.takeUnless { workspace.isOwnNewFile(it.path) }?.let {
             ApprovalRequest(
                 ApprovalRequest.Kind.EDIT,
                 it.path,

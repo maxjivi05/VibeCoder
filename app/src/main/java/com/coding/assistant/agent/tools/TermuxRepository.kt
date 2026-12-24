@@ -74,7 +74,7 @@ class TermuxRepository(private val context: Context) {
             "PREFIX" to p,
             "HOME" to homeDir.apply { mkdirs() }.absolutePath,
             "TMPDIR" to tmpDir.absolutePath,
-            "LD_LIBRARY_PATH" to "$p/lib:/system/lib64:/system/lib",
+            "LD_LIBRARY_PATH" to "${SystemLibs.linkInto(libDir, File(prefix, "syslib"), File(SYSTEM_LIBS))}:$p/lib:$SYSTEM_LIBS:/system/lib",
             "LANG" to "en_US.UTF-8",
             "GIT_EXEC_PATH" to "$p/libexec/git-core",
             "GIT_TEMPLATE_DIR" to "$p/share/git-core/templates",
@@ -473,5 +473,6 @@ class TermuxRepository(private val context: Context) {
 
     private companion object {
         const val INDEX_MAX_AGE_MS = 24L * 60 * 60 * 1000
+        const val SYSTEM_LIBS = "/system/lib64"
     }
 }

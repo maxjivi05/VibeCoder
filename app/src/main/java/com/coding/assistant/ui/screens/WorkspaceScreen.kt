@@ -106,7 +106,7 @@ fun WorkspaceScreen(app: MainApplication, onOpened: () -> Unit) {
         }
         state.lastError?.let { MessageBanner(it, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
         AnimatedContent(
-            project?.rootPath, label = "project",
+            project?.key, label = "project",
             transitionSpec = { fadeIn(Motion.standard()) togetherWith fadeOut(Motion.quick()) },
         ) { root ->
             if (root != null && project != null) ProjectView(app, project) else ProjectList(app, state.isIndexing, onOpened)
@@ -125,7 +125,7 @@ private fun ProjectList(app: MainApplication, busy: Boolean, onOpened: () -> Uni
     val projects by produceState(emptyList<SavedWorkspace>(), baseDir, revision, state) {
         value = withContext(Dispatchers.IO) {
             (manager.getSavedWorkspaces().filter { it.rootUri.isNotBlank() || File(it.rootPath).isDirectory } + manager.listRepos())
-                .distinctBy { it.rootPath }
+                .distinctBy { it.key }
         }
     }
     var cloneInput by rememberSaveable { mutableStateOf("") }
@@ -210,7 +210,7 @@ private fun ProjectList(app: MainApplication, busy: Boolean, onOpened: () -> Uni
         if (projects.isNotEmpty()) {
             item { SectionLabel(stringResource(R.string.projects), Modifier.padding(top = 12.dp)) }
         }
-        items(projects, key = { it.rootPath }) { saved ->
+        items(projects, key = { it.key }) { saved ->
             ProjectRow(
                 saved, enabled = !busy, onOpen = { open { manager.reopen(saved) } },
                 onDelete = if (File(saved.rootPath).parent == baseDir) ({ deleting = saved }) else null,
@@ -275,7 +275,7 @@ private fun ProjectRow(saved: SavedWorkspace, enabled: Boolean, onOpen: () -> Un
 
 @Composable
 private fun ProjectView(app: MainApplication, project: WorkspaceProject) {
-    val expanded = remember(project.rootPath) { mutableStateMapOf<String, Unit>() }
+    val expanded = remember(project.key) { mutableStateMapOf<String, Unit>() }
     val children = remember(project) {
         project.files.groupBy { it.path.substringBeforeLast('/') }
             .mapValues { (_, list) -> list.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() })) }

@@ -13,6 +13,7 @@ object CutOffWrite {
     private val path = Regex(""""filePath"\s*:\s*("(?:[^"\\]|\\.)*")""")
     private val content = Regex(""""content"\s*:\s*"""")
     private val append = Regex(""""append"\s*:\s*"?true""")
+    private val newLine = Regex("""\\n""")
     private val halfEscape = Regex("""\\(?:u[0-9a-fA-F]{0,3})?$""")
 
     fun repair(args: String): String? {
@@ -30,6 +31,12 @@ object CutOffWrite {
             if (append.containsMatchIn(head)) put("append", true)
             put(FLAG, true)
         }.toString()
+    }
+
+    fun progress(args: String): Pair<String, Int>? {
+        val file = path.find(args)?.groupValues?.get(1)?.let(::decode) ?: return null
+        val start = content.find(args) ?: return null
+        return file.substringAfterLast('/') to newLine.findAll(args, start.range.last).count() + 1
     }
 
     private fun endOfString(raw: String): Boolean {

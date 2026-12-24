@@ -33,9 +33,9 @@ class ReadFile(private val workspace: ToolWorkspace) : AgentTool {
             .getOrElse { return@withContext ToolResult.Error(it.message ?: "Cannot read $path") }
         val lines = read.text.lines()
         val from = (args.int("startLine") ?: 1).coerceAtLeast(1)
-        if (from > lines.size) return@withContext ToolResult.Error("$path has only ${lines.size} lines")
+        if (from > lines.size) return@withContext ToolResult.Error("$path has only ${lines.size} lines${if (read.truncated) " that can be read$CUT" else ""}")
         val wanted = (args.int("lineCount") ?: Int.MAX_VALUE).coerceAtLeast(1)
-        ToolResult.Success(slice(path, lines, from, wanted))
+        ToolResult.Success(slice(path, lines, from, wanted) + if (read.truncated) CUT else "")
     }
 
     private fun slice(path: String, lines: List<String>, from: Int, wanted: Int): String {
@@ -58,7 +58,7 @@ class ReadFile(private val workspace: ToolWorkspace) : AgentTool {
         }
         val more = if (next <= lines.size) "\n(${lines.size - next + 1} more lines; continue with startLine $next)" else ""
         val rest = if (whole) "" else outline(lines, next, full / OUTLINE_SHARE)
-        return "$path, lines $from-${next - 1} of ${lines.size}\n---\n${body.toString().removeSuffix("\n")}$more$rest"
+        return "$path, lines $from-${next - 1} of ${lines.size}. The text starts on the next line:\n${body.toString().removeSuffix("\n")}$more$rest"
     }
 
     private fun outline(lines: List<String>, from: Int, room: Int): String {
@@ -75,6 +75,7 @@ class ReadFile(private val workspace: ToolWorkspace) : AgentTool {
 
     private companion object {
         const val HEADER_ROOM = 200
+        const val CUT = "\n(the file is larger; only its first ${WorkspaceFiles.MAX_EDITABLE_BYTES / 1024 / 1024} MB can be read here)"
         const val OUTLINE_SHARE = 6
         const val OUTLINE_LINE = 90
         const val OUTLINE_TITLE = "\nDefined further down:"

@@ -208,7 +208,7 @@ Any other MCP server over HTTP can be added by its address, with sign-in or an a
 - **Asks first**: risky commands, root, pushes, changes through GitHub or a connector, and edits outside the project.
 - **Careful with private data**: once a connector's private data was read in a chat, going online from it needs your approval.
 - **Undo**: every file edit of a turn can be viewed and taken back. Files changed by a program it ran cannot.
-- **Tokens** are stored encrypted and removed from shell output.
+- **Tokens** are stored encrypted, removed from tool output, and the GitHub token is only given to git commands and sent to GitHub.
 
 ---
 

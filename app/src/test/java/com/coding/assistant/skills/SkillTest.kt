@@ -59,4 +59,8 @@ class SkillTest {
         assertTrue(RiskPolicy.sendsOut("execute_web_research", mapOf("query" to "x")))
         assertFalse(RiskPolicy.sendsOut("read_file", mapOf("filePath" to "x")))
     }
+
+    @Test
+    fun `a file without a title takes its file name`() =
+        assertEquals("release-notes", Skill.parse("", "Keep it short.", "release-notes")?.name)
 }

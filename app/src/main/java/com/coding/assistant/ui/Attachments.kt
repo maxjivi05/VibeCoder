@@ -6,14 +6,17 @@ import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
-import android.provider.OpenableColumns
 import com.coding.assistant.R
 import com.coding.assistant.voice.MediaReader
 import com.coding.assistant.voice.SpeechEngine
 import com.coding.assistant.voice.Transcriber
 import com.coding.assistant.voice.Wav
+import com.coding.assistant.workspace.GitInfo
+import com.coding.assistant.workspace.StoragePaths
 import java.io.File
 import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.CharBuffer
 
 data class StagedAttachment(
     val path: String,
@@ -27,6 +30,11 @@ data class StagedAttachment(
     enum class Kind { IMAGE, AUDIO, VIDEO, FILE }
 
     data class Transcript(val path: String, val preview: String)
+
+    fun discard() {
+        val own = if (kind == Kind.VIDEO) frames.map { it.path } else listOf(path)
+        (own + listOfNotNull(transcript?.path?.takeIf { it.isNotEmpty() })).forEach { File(it).delete() }
+    }
 
     fun shownFrames(limit: Int): List<MediaReader.Frame> =
         if (frames.size <= limit) frames else List(limit) { frames[(2 * it + 1) * frames.size / (2 * limit)] }
@@ -65,17 +73,16 @@ class AttachmentImporter(
 
     suspend fun import(uri: Uri, filesTo: File, progress: ImportProgress): StagedAttachment {
         val name = displayName(uri)
-        val extension = name.substringAfterLast('.', "").lowercase()
         val type = context.contentResolver.getType(uri).orEmpty()
         val attachments = File(context.filesDir, "attachments")
-        return when {
-            type.startsWith("image/") || extension in IMAGES -> {
+        return when (kindOf(name, type, head(uri))) {
+            StagedAttachment.Kind.IMAGE -> {
                 val target = unique(attachments, name.substringBeforeLast('.') + ".jpg")
                 saveImage(uri, target)
                 StagedAttachment(target.path, name, StagedAttachment.Kind.IMAGE)
             }
-            type.startsWith("video/") || extension in VIDEO -> video(uri, name, attachments, filesTo, progress)
-            type.startsWith("audio/") || extension in AUDIO -> {
+            StagedAttachment.Kind.VIDEO -> video(uri, name, attachments, filesTo, progress)
+            StagedAttachment.Kind.AUDIO -> {
                 val wav = unique(attachments, name.substringBeforeLast('.') + ".wav")
                 try {
                     progress.at(R.string.media_reading)
@@ -86,8 +93,8 @@ class AttachmentImporter(
                     throw e
                 }
             }
-            else -> {
-                val file = copy(uri, unique(File(filesTo, IMPORTS), name))
+            StagedAttachment.Kind.FILE -> {
+                val file = copy(uri, imported(filesTo, name))
                 StagedAttachment(file.path, name, StagedAttachment.Kind.FILE, preview(file))
             }
         }
@@ -101,7 +108,7 @@ class AttachmentImporter(
 
     suspend fun withTranscript(item: StagedAttachment, filesTo: File, progress: ImportProgress): StagedAttachment {
         val lines = transcribe(File(item.path), progress) ?: throw IOException(context.getString(R.string.speech_needed))
-        return item.copy(transcript = save(lines, item.name, filesTo))
+        return item.copy(transcript = save(lines, item.name, filesTo)).also { File(item.path).delete() }
     }
 
     private suspend fun video(uri: Uri, name: String, attachments: File, filesTo: File, progress: ImportProgress): StagedAttachment {
@@ -128,15 +135,13 @@ class AttachmentImporter(
     private fun save(lines: List<SpeechEngine.Line>, name: String, filesTo: File): StagedAttachment.Transcript {
         val text = Transcriber.format(lines)
         if (text.isEmpty()) return StagedAttachment.Transcript("", "")
-        val file = unique(File(filesTo, IMPORTS), "$name.txt")
+        val file = imported(filesTo, "$name.txt")
         file.writeText(text)
         return StagedAttachment.Transcript(file.path, text.take(MAX_PREVIEW))
     }
 
     private fun displayName(uri: Uri): String {
-        val raw = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-            ?.use { if (it.moveToFirst()) it.getString(0) else null }
-        return raw.orEmpty().substringAfterLast('/').replace(Regex("[^\\w .()+-]"), "_").trim().trimStart('.')
+        return StoragePaths.nameOf(context, uri).substringAfterLast('/').replace(Regex("[^\\w .()+-]"), "_").trim().trimStart('.')
             .ifEmpty { "file_${System.currentTimeMillis()}" }
     }
 
@@ -147,6 +152,20 @@ class AttachmentImporter(
         return generateSequence(0) { it + 1 }
             .map { File(dir, if (it == 0) name else "$base-$it$extension") }
             .first { !it.exists() }
+    }
+
+    private fun imported(project: File, name: String): File =
+        unique(File(project, StoragePaths.IMPORTS), name).also(GitInfo::exclude)
+
+    private fun head(uri: Uri): ByteArray = open(uri).use { input ->
+        val buffer = ByteArray(PROBE_BYTES)
+        var size = 0
+        while (size < buffer.size) {
+            val n = input.read(buffer, size, buffer.size - size)
+            if (n < 0) break
+            size += n
+        }
+        buffer.copyOf(size)
     }
 
     private fun open(uri: Uri) =
@@ -188,12 +207,29 @@ class AttachmentImporter(
         private val IMAGES = setOf("jpg", "jpeg", "png", "bmp", "gif", "webp", "heic", "heif")
         private val AUDIO = setOf("wav", "mp3", "flac", "m4a", "aac", "ogg", "oga", "opus", "amr", "3ga")
         private val VIDEO = setOf("mp4", "m4v", "mov", "mkv", "webm", "3gp", "avi", "ts")
-        private const val IMPORTS = "imports"
+        const val PROBE_BYTES = 1024
         private const val FRAMES = 8
         private const val DIRECT_AUDIO_MS = 30_000L
         private const val MAX_SIDE = 1600
         private const val MAX_TEXT_BYTES = 500_000L
         private const val MAX_PREVIEW = 8_000
+
+        fun kindOf(name: String, type: String, head: ByteArray): StagedAttachment.Kind {
+            val extension = name.substringAfterLast('.', "").lowercase()
+            return when {
+                isText(head) || type.startsWith("image/svg") -> StagedAttachment.Kind.FILE
+                type.startsWith("image/") || extension in IMAGES -> StagedAttachment.Kind.IMAGE
+                type.startsWith("video/") || extension in VIDEO -> StagedAttachment.Kind.VIDEO
+                type.startsWith("audio/") || extension in AUDIO -> StagedAttachment.Kind.AUDIO
+                else -> StagedAttachment.Kind.FILE
+            }
+        }
+
+        fun isText(head: ByteArray): Boolean {
+            if (head.any { it == 0.toByte() }) return false
+            val decoder = Charsets.UTF_8.newDecoder()
+            return !decoder.decode(ByteBuffer.wrap(head), CharBuffer.allocate(head.size + 1), false).isError
+        }
 
         fun isImage(path: String): Boolean = path.substringAfterLast('.').lowercase() in IMAGES
 

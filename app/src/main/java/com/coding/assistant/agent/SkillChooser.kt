@@ -25,10 +25,11 @@ class SkillChooser(private val aside: Aside, private val skills: () -> List<Skil
     }
 
     fun load(id: String): String? {
-        val skill = skills().firstOrNull { it.id.equals(id.trim(), true) || it.name.equals(id.trim(), true) } ?: return null
+        val skill = skills().let { all -> all.firstOrNull { it.id.equals(id.trim(), true) } ?: all.firstOrNull { it.name.equals(id.trim(), true) } } ?: return null
         loaded += skill.id
         val room = aside.roomInChars(RESERVE).coerceIn(MIN_BODY, Skill.MAX_BODY)
-        return "${headerOf(skill)}\n${skill.body.take(room)}"
+        val cut = if (skill.body.length > room) "\n(the rest did not fit)" else ""
+        return "${headerOf(skill)}\n${skill.body.take(room)}$cut"
     }
 
     private fun headerOf(skill: Skill) = "[SKILL ${skill.id}: how to do this kind of work well. The user's own request comes first.]"

@@ -1,5 +1,9 @@
 package com.coding.assistant.ai
 
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
 object SystemPrompt {
     private val identity = """
         You are VibeCoder, a coding assistant running on the user's own device. You are online and have
@@ -50,6 +54,7 @@ object SystemPrompt {
         userInstructions: String,
         hasGitHubToken: Boolean,
         contextTokens: Int,
+        today: ZonedDateTime = ZonedDateTime.now(),
     ): String = buildString {
         appendLine(identity)
         appendLine()
@@ -73,6 +78,8 @@ object SystemPrompt {
             appendLine(userInstructions.trim())
         }
         appendLine()
+        appendLine("Today is ${today.format(date)}. Time zone: ${today.zone.id}, UTC${today.offset.id.removePrefix("Z")}.")
+        appendLine()
         if (workspace.isBlank() || workspace.startsWith(NO_WORKSPACE)) {
             appendLine("No project folder is open. If the user refers to their project or repo, ask them to")
             append("open one from the Workspace tab, and do not guess at a repository name.")
@@ -85,6 +92,7 @@ object SystemPrompt {
         }
     }
 
+    private val date = DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy (yyyy-MM-dd)", Locale.ENGLISH)
     private const val SMALL_CONTEXT = 16_384
     const val NO_WORKSPACE = "No active workspace"
 }

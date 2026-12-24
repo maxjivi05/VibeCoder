@@ -84,7 +84,7 @@ class ModelDownloadService : Service() {
             previous?.join()
             worker?.cancelAndJoin()
             current = null
-            worker = launch { drain() }
+            worker = scope.launch { drain() }
         }
     }
 

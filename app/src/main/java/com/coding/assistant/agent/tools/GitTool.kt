@@ -37,12 +37,16 @@ class GitTool(
     )
     override val timeoutSeconds = 300L
 
+    private fun actionOf(args: ToolArgs): String? =
+        args.word("action")?.lowercase()?.removePrefix("git ")?.trim()?.substringBefore(' ')?.takeIf { it.isNotEmpty() }
+
     override suspend fun review(args: ToolArgs): ApprovalRequest? {
-        if (args.word("action")?.lowercase() != "push") return null
+        if (actionOf(args) != "push") return null
         val dir = workspace.project ?: return null
         val root = git.findRoot(dir)?.path ?: return null
+        val target = git.pushUrl(dir)
         return ApprovalRequest(
-            ApprovalRequest.Kind.GIT, "git push ${GitInfo.branchOf(root)} → ${GitInfo.remoteOf(root)}",
+            ApprovalRequest.Kind.GIT, "git push ${GitInfo.branchOf(root)} → $target",
         )
     }
 
@@ -51,7 +55,7 @@ class GitTool(
         fun need(key: String) = args.word(key) ?: throw IllegalArgumentException("Missing required arg: $key")
         return try {
             ToolResult.Success(
-                when (val action = need("action").lowercase()) {
+                when (val action = actionOf(args) ?: need("action")) {
                     "status" -> git.status(dir)
                     "diff" -> git.diff(dir, args.word("path"), args.flag("staged"))
                     "log" -> git.log(dir, args.int("limit") ?: 10)
@@ -62,6 +66,7 @@ class GitTool(
                     "pull" -> git.pull(dir)
                     "push" -> git.push(dir)
                     "init" -> git.init(dir)
+                    "add", "stage" -> "Not needed: commit takes every change, or only path when you pass it."
                     else -> throw IllegalArgumentException("Unknown git action: $action")
                 },
             )

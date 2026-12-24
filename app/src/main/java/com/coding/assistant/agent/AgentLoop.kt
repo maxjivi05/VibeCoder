@@ -46,6 +46,7 @@ data class AgentState(
     val isCompressing: Boolean = false,
     val currentTool: String? = null,
     val runningCommand: String? = null,
+    val writing: Pair<String, Int>? = null,
     val streamingText: String = "",
     val thinkingText: String = "",
     val contextUtilization: Float = 0f,
@@ -100,6 +101,9 @@ class AgentLoop(
 
     @Volatile private var sawPrivateData = false
     @Volatile private var unattended = false
+    @Volatile private var homeProject = ""
+    @Volatile private var homeMissing = false
+    @Volatile private var failure: String? = null
     @Volatile private var effort = Effort.MEDIUM
     @Volatile private var turnJob: Job? = null
     @Volatile private var approval: CompletableDeferred<Boolean>? = null
@@ -148,13 +152,48 @@ class AgentLoop(
         }.invokeOnCompletion { if (!started) onNotSent() }
     }
 
-    fun runScheduled(task: ScheduledTask): Job = replaceTurn {
-        if (task.project != projectKey() && task.project.isNotEmpty()) openProject(task.project)
-        resetToNew()
-        _state.update { it.copy(sessionName = task.name) }
-        unattended = true
-        effort = task.effort
-        runTurn(task.prompt, emptyList())
+    inner class ScheduledRun(private val task: ScheduledTask) {
+        private val previousSession = sessionId
+        private val previousProject = projectKey()
+        @Volatile var session = ""
+            private set
+        @Volatile var failure: String? = null
+            private set
+
+        private val job = replaceTurn {
+            if (!enterProject(task.project)) {
+                failure = context.getString(R.string.project_missing, task.project.trimEnd('/').substringAfterLast('/'))
+                enterProject(previousProject)
+                return@replaceTurn
+            }
+            resetToNew()
+            _state.update { it.copy(sessionName = task.name) }
+            session = sessionId
+            unattended = true
+            effort = task.effort
+            failure = runTurn(task.prompt, emptyList())
+        }
+
+        suspend fun await() {
+            job.join()
+            if (job.isCancelled) failure = context.getString(R.string.schedule_stopped)
+        }
+
+        fun cancel() = job.cancel()
+
+        fun goBack() {
+            if (job.isCancelled || sessionId != session) return
+            replaceTurn {
+                val row = store.find(previousSession)
+                if (row != null) open(row)
+                else if (enterProject(previousProject)) resetToNew()
+            }
+        }
+    }
+
+    private suspend fun enterProject(key: String): Boolean {
+        homeProject = key
+        return key == projectKey() || openProject(key)
     }
 
     suspend fun stopAndWait() {
@@ -168,16 +207,16 @@ class AgentLoop(
         turnJob?.cancel()
     }
 
-    fun answerApproval(approved: Boolean) {
-        approval?.complete(approved)
+    fun answerApproval(id: Long, approved: Boolean) {
+        if (_state.value.pendingApproval?.id == id) approval?.complete(approved)
     }
 
     fun dismissNotice() = _state.update { it.copy(notice = null) }
 
-    private suspend fun runTurn(text: String, mediaPaths: List<String>) {
+    private suspend fun runTurn(text: String, mediaPaths: List<String>): String? {
+        failure = null
         if (!engine.isInitialized()) {
-            _state.update { it.copy(notice = context.getString(R.string.load_model_first)) }
-            return
+            return context.getString(R.string.load_model_first).also { reason -> _state.update { it.copy(notice = reason) } }
         }
         _state.update { it.copy(busy = true, streamingText = "", thinkingText = "", notice = null) }
         turnSources.clear()
@@ -194,11 +233,18 @@ class AgentLoop(
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "turn failed", e)
-            finish(context.getString(R.string.agent_failed, e.message ?: e.javaClass.simpleName))
+            giveUp(context.getString(R.string.agent_failed, e.message ?: e.javaClass.simpleName))
         } finally {
             withContext(NonCancellable) { endTurn(text) }
         }
         if (!unattended) tidyWhileIdle()
+        return failure
+    }
+
+    private suspend fun giveUp(reason: String): Boolean {
+        failure = reason
+        finish(reason)
+        return false
     }
 
     private fun tidyWhileIdle() {
@@ -226,7 +272,7 @@ class AgentLoop(
             sessionId = sessionId,
             displayName = name,
             linkedWorkspace = _state.value.linkedWorkspace,
-            workspacePath = projectKey(),
+            workspacePath = homeProject,
         )
     }
 
@@ -313,7 +359,7 @@ class AgentLoop(
         val rereads = RereadGuard(workspace)
         refreshContext()
         compressIfNeeded(force = false)
-        val smallTalk = aside.isSmallTalk()
+        val smallTalk = aside.isSmallTalk(request)
         if (!smallTalk) {
             showSide(SKILL)
             chooser.choose(effort.skills)?.let { note(it) }
@@ -336,8 +382,7 @@ class AgentLoop(
                     record(session.addNote("Your last reply was empty. Answer the user, or call one tool."))
                     continue
                 }
-                finish(context.getString(R.string.agent_empty, result.error ?: context.getString(R.string.agent_no_text)))
-                return false
+                return giveUp(context.getString(R.string.agent_empty, result.error ?: context.getString(R.string.agent_no_text)))
             }
             when (val parsed = interpreter.read(output)) {
                 is FunctionCallingInterpreter.ParseResult.TextOnly -> {
@@ -350,10 +395,7 @@ class AgentLoop(
                 is FunctionCallingInterpreter.ParseResult.Malformed -> {
                     record(session.addAssistantMessage(parsed.prose))
                     record(session.addToolResult("", MALFORMED))
-                    if (++repeats >= MAX_REPEATS) {
-                        finish(context.getString(R.string.agent_repeating))
-                        return false
-                    }
+                    if (++repeats >= MAX_REPEATS) return giveUp(context.getString(R.string.agent_repeating))
                 }
                 is FunctionCallingInterpreter.ParseResult.FunctionCallDetected -> {
                     val signature = parsed.calls.joinToString(";") { "${it.name}(${it.arguments})" }
@@ -369,11 +411,7 @@ class AgentLoop(
                         quality.alongTheWay()?.let { note(withResearch(it)) } ?: pace.enoughGathered()?.let { note(it) }
                     }
                     if (repeats >= MAX_REPEATS || stale >= MAX_STALE) {
-                        val wayOut = pace.wayOut()
-                        if (wayOut == null) {
-                            finish(context.getString(R.string.agent_repeating))
-                            return false
-                        }
+                        val wayOut = pace.wayOut() ?: return giveUp(context.getString(R.string.agent_repeating))
                         val problem = session.getHistory().lastOrNull { it.role == MessageRole.TOOL }?.content.orEmpty().take(MAX_PROBLEM)
                         compressIfNeeded(force = true)
                         seen.clear()
@@ -385,8 +423,7 @@ class AgentLoop(
                 }
             }
         }
-        finish(context.getString(R.string.agent_step_limit, pace.taken))
-        return false
+        return giveUp(context.getString(R.string.agent_step_limit, pace.taken))
     }
 
     private fun overResearched(call: ToolRegistry.Call): String? =
@@ -413,7 +450,9 @@ class AgentLoop(
             keepHeadTokens = session.systemTokenCount(),
             onPartial = { reply ->
                 structured = true
-                showProgress(reply.content, reply.calls.lastOrNull()?.name, joinThinking(earlierThinking, reply.thinking))
+                val call = reply.calls.lastOrNull()
+                showProgress(reply.content, call?.name, joinThinking(earlierThinking, reply.thinking))
+                _state.update { it.copy(writing = call?.takeIf { it.name == CutOffWrite.TOOL }?.let { CutOffWrite.progress(it.arguments) }) }
             },
         ) { piece ->
             if (structured) return@generate
@@ -424,7 +463,7 @@ class AgentLoop(
                 val output = ModelOutput.parse(partial.toString())
                 showProgress(output.answer, null, joinThinking(earlierThinking, output.thinking))
             }
-        }.also { _state.update { it.copy(thinkingText = earlierThinking, currentTool = null) } }
+        }.also { _state.update { it.copy(thinkingText = earlierThinking, currentTool = null, writing = null) } }
     }
 
     private fun showProgress(text: String, tool: String?, thinking: String) = _state.update {
@@ -457,7 +496,7 @@ class AgentLoop(
         val text = when (result) {
             is ToolResult.Success -> result.output
             is ToolResult.Error -> "Error: ${result.message}"
-        }
+        }.let(git::redact)
         val repeat = seen.check(call.name, args?.toSortedMap()?.toString() ?: call.arguments, text)
         val fresh = repeat == null
         val message = session.addToolResult(call.id, if (fresh) text else "$text\n$repeat")
@@ -590,6 +629,7 @@ class AgentLoop(
     private suspend fun open(row: SessionEntity) {
         val loaded = store.load(row.sessionId)
         useSession(row.sessionId)
+        homeProject = row.workspacePath
         workspace.checkpoints.beginTurn()
         workspace.memory.value = TaskMemory.decode(row.taskMemory)
         sawPrivateData = loaded.messages.any { message -> message.toolCalls.any { it.name == CONNECTOR } }
@@ -605,7 +645,8 @@ class AgentLoop(
                 streamingText = "", notice = null, contextUtilization = session.getContextUtilization(),
             )
         }
-        if (row.workspacePath != projectKey() && !openProject(row.workspacePath)) {
+        homeMissing = !enterProject(row.workspacePath)
+        if (homeMissing) {
             _state.update { it.copy(notice = context.getString(R.string.project_missing, row.linkedWorkspace)) }
         }
     }
@@ -616,6 +657,8 @@ class AgentLoop(
 
     private fun resetToNew() {
         useSession(newId())
+        homeProject = projectKey()
+        homeMissing = false
         session.reset()
         workspace.memory.value = TaskMemory()
         workspace.checkpoints.beginTurn()
@@ -668,10 +711,24 @@ class AgentLoop(
     }
 
     fun onProjectChanged() {
-        linkCurrentProject()
         scope.launch {
-            store.setWorkspace(sessionId, _state.value.linkedWorkspace, projectKey())
+            turnMutex.withLock {
+                val key = projectKey()
+                when {
+                    key == homeProject -> linkCurrentProject()
+                    key.isEmpty() && homeMissing -> Unit
+                    homeProject.isEmpty() || messages.value.none { it.role == MessageRole.USER } -> adoptProject()
+                    else -> resetToNew()
+                }
+            }
         }
+    }
+
+    suspend fun adoptProject() {
+        homeProject = projectKey()
+        homeMissing = false
+        linkCurrentProject()
+        store.setWorkspace(sessionId, _state.value.linkedWorkspace, homeProject)
     }
 
     private companion object {

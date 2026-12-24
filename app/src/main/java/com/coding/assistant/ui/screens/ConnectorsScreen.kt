@@ -10,13 +10,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Login
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material3.AlertDialog
@@ -29,10 +32,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,15 +46,16 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.coding.assistant.MainApplication
 import com.coding.assistant.R
 import com.coding.assistant.agent.AgentService
+import com.coding.assistant.connectors.Attempt
 import com.coding.assistant.connectors.Auth
 import com.coding.assistant.connectors.Connector
 import com.coding.assistant.connectors.ConnectorCatalog
 import com.coding.assistant.connectors.ConnectorError
 import com.coding.assistant.connectors.ConnectorManager
-import com.coding.assistant.connectors.McpClient
 import com.coding.assistant.ui.components.AppButton
 import com.coding.assistant.ui.components.AppCard
 import com.coding.assistant.ui.components.AppSwitch
+import com.coding.assistant.ui.components.ConfirmDialog
 import com.coding.assistant.ui.components.IconTile
 import com.coding.assistant.ui.components.MessageBanner
 import com.coding.assistant.ui.components.ScreenHeader
@@ -65,14 +67,7 @@ import com.coding.assistant.ui.theme.TextPrimary
 import com.coding.assistant.ui.theme.TextSecondary
 import com.coding.assistant.ui.theme.TextTertiary
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
-private sealed interface Attempt {
-    data object Running : Attempt
-    data class Failed(val message: String) : Attempt
-}
 
 @Composable
 fun ConnectorsScreen(app: MainApplication, onBack: () -> Unit) {
@@ -81,37 +76,30 @@ fun ConnectorsScreen(app: MainApplication, onBack: () -> Unit) {
     val signedInPage = signedInPage()
     var googleFor by remember { mutableStateOf<Connector?>(null) }
     val connectors by manager.connectors.collectAsStateWithLifecycle()
-    val scope = rememberCoroutineScope()
-    val attempts = remember { mutableStateMapOf<String, Attempt>() }
-    val jobs = remember { HashMap<String, Job>() }
+    val attempts by manager.attempts.collectAsStateWithLifecycle()
+    val accounts by manager.accountChanges.collectAsStateWithLifecycle()
+    var removing by remember { mutableStateOf<Connector?>(null) }
     var tokenFor by remember { mutableStateOf<Connector?>(null) }
     var adding by remember { mutableStateOf(false) }
+
+    val openPage: suspend (String) -> Unit = { url ->
+        withContext(Dispatchers.Main) {
+            app.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
 
     fun signIn(connector: Connector) {
         if (connector.auth == Auth.GOOGLE && manager.googleClientId == null) {
             googleFor = connector
             return
         }
-        attempts.filterValues { it == Attempt.Running }.keys.toList().forEach { jobs.remove(it)?.cancel(); attempts.remove(it) }
-        attempts[connector.id] = Attempt.Running
+        manager.signIn(connector.id, signedInPage, openPage)
         AgentService.start(app)
-        jobs[connector.id] = scope.launch {
-            val error = manager.signIn(connector.id, signedInPage) { url ->
-                withContext(Dispatchers.Main) { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-            }.exceptionOrNull()
-            if (error == null) attempts.remove(connector.id) else attempts[connector.id] = Attempt.Failed(error.message ?: error.javaClass.simpleName)
-        }
     }
 
-    fun enable(id: String) {
-        attempts[id] = Attempt.Running
-        scope.launch {
-            val result = manager.enable(id)
-            val error = result.exceptionOrNull()
-            val connector = manager.connectors.value.firstOrNull { it.id == id }
-            if (error is McpClient.Refused && connector != null && !manager.hasToken(id)) signIn(connector)
-            else if (error == null) attempts.remove(id) else attempts[id] = Attempt.Failed(error.message ?: error.javaClass.simpleName)
-        }
+    fun enable(id: String) = manager.connect(id, signedInPage) { url ->
+        AgentService.start(app)
+        openPage(url)
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -127,16 +115,18 @@ fun ConnectorsScreen(app: MainApplication, onBack: () -> Unit) {
                     onToggle = { on ->
                         when {
                             !on -> manager.disable(connector.id)
-                            manager.hasToken(connector.id) || manager.signedIn(connector.id) -> enable(connector.id)
+                            manager.hasAccount(connector.id) || !connector.needsAccount -> enable(connector.id)
                             connector.auth == Auth.TOKEN -> tokenFor = connector
-                            connector.auth != Auth.NONE -> signIn(connector)
-                            else -> enable(connector.id)
+                            else -> signIn(connector)
                         }
                     },
-                    signedIn = manager.signedIn(connector.id),
+                    signedIn = remember(accounts, connector.id) { manager.signedIn(connector.id) },
+                    hasAccount = remember(accounts, connector.id) { manager.hasAccount(connector.id) },
+                    onSignIn = { signIn(connector) },
+                    onCancel = { manager.cancel(connector.id) },
                     onToken = { if (connector.auth == Auth.GOOGLE) googleFor = connector else tokenFor = connector },
                     onSignOut = { manager.signOut(connector.id) },
-                    onRemove = { manager.remove(connector.id) },
+                    onRemove = { removing = connector },
                     modifier = Modifier.animateItem(),
                 )
             }
@@ -168,6 +158,12 @@ fun ConnectorsScreen(app: MainApplication, onBack: () -> Unit) {
             onDismiss = { googleFor = null },
         )
     }
+    removing?.let { connector ->
+        ConfirmDialog(
+            stringResource(R.string.delete_named, connector.name), stringResource(R.string.delete),
+            onConfirm = { manager.remove(connector.id) }, onDismiss = { removing = null },
+        )
+    }
     if (adding) AddConnectorDialog(manager, onAdded = ::enable, onDismiss = { adding = false })
 }
 
@@ -176,6 +172,9 @@ private fun ConnectorRow(
     connector: Connector,
     attempt: Attempt?,
     signedIn: Boolean,
+    hasAccount: Boolean,
+    onSignIn: () -> Unit,
+    onCancel: () -> Unit,
     onToggle: (Boolean) -> Unit,
     onToken: () -> Unit,
     onSignOut: () -> Unit,
@@ -190,7 +189,9 @@ private fun ConnectorRow(
                     Text(
                         connector.summary.replaceFirstChar(Char::titlecase).ifBlank { connector.url }, style = MaterialTheme.typography.bodySmall, color = TextSecondary,
                     )
-                    if (connector.enabled) {
+                    if (connector.enabled && connector.needsAccount && !hasAccount) {
+                        Text(stringResource(R.string.signed_out), style = MaterialTheme.typography.labelMedium, color = Danger)
+                    } else if (connector.enabled) {
                         val count = connector.toolNames.size
                         Text(
                             pluralStringResource(R.plurals.connector_tools, count, count),
@@ -199,9 +200,16 @@ private fun ConnectorRow(
                     }
                 }
                 if (signedIn) RowButton(Icons.AutoMirrored.Filled.Logout, R.string.sign_out, onSignOut)
-                else if (connector.auth != Auth.NONE || connector.custom) RowButton(Icons.Default.Key, R.string.connector_token, onToken)
+                else {
+                    val offersSignIn = connector.auth == Auth.OPTIONAL || connector.enabled && connector.needsAccount && connector.auth != Auth.TOKEN
+                    if (offersSignIn && !hasAccount) RowButton(Icons.AutoMirrored.Filled.Login, R.string.sign_in, onSignIn)
+                    if (connector.needsAccount || connector.custom) RowButton(Icons.Default.Key, R.string.connector_token, onToken)
+                }
                 if (connector.custom) RowButton(Icons.Default.Delete, R.string.delete, onRemove)
-                if (attempt == Attempt.Running) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                if (attempt is Attempt.Running) IconButton(onCancel, Modifier.width(52.dp)) {
+                    CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.dp)
+                    Icon(Icons.Default.Close, stringResource(R.string.cancel), tint = TextSecondary, modifier = Modifier.size(14.dp))
+                }
                 else AppSwitch(connector.enabled, onToggle)
             }
             if (attempt is Attempt.Failed) MessageBanner(stringResource(R.string.connector_failed, attempt.message))

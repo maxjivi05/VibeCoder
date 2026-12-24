@@ -57,7 +57,6 @@ class LlamaEngine(
         private set
 
     private val producedTokens = AtomicLong(0)
-    val tokensProduced: Long get() = producedTokens.get()
 
     @Volatile var projectorFor: (String) -> File? = { null }
 
