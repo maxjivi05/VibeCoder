@@ -234,6 +234,10 @@ class MainApplication : Application() {
             }
         }
         scope.launch {
+            combine(ModelDownloadService.state.map { it.fileName }.distinctUntilChanged(), agent.state.map { it.busy to it.sessionId }.distinctUntilChanged(), ::Pair)
+                .collect { agent.continueIfReady(getString(R.string.media_finish)) }
+        }
+        scope.launch {
             engine.perf.filter { it.tokens >= MIN_TIMED_TOKENS && it.decodeTps > 0f }.collect(::recordSpeed)
         }
         scope.launch {
