@@ -58,6 +58,11 @@ class SkillTest {
         assertFalse(shell("ls -la") || shell("python3 main.py"))
         assertTrue(RiskPolicy.sendsOut("execute_web_research", mapOf("query" to "x")))
         assertFalse(RiskPolicy.sendsOut("read_file", mapOf("filePath" to "x")))
+        fun connector(id: String, vararg more: Pair<String, String>) =
+            RiskPolicy.sendsOut("use_connector", mapOf("connector" to id, *more)) { it == "gmail" }
+        assertTrue(connector("grep", "tool" to "searchGitHub"))
+        assertFalse(connector("grep"))
+        assertFalse(connector("gmail", "tool" to "search_threads"))
     }
 
     @Test

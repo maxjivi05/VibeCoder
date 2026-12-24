@@ -353,7 +353,7 @@
     <string name="signed_in">Signed in</string>
     <string name="back_to_app">Back to VibeCoder</string>
     <string name="google_setup">Connect Google</string>
-    <string name="google_setup_steps">Google needs a free access key of your own, once for all Google services.\n\n1. Open Google\u0027s setup page and sign in.\n2. Create a project, keep Desktop app selected and continue.\n3. Copy the client ID and client secret into the fields below.</string>
+    <string name="google_setup_steps">Use a free access key of your own, once for all Google services.\n\n1. Open Google\u0027s setup page and sign in.\n2. Create a project, keep Desktop app selected and continue.\n3. Copy the client ID and client secret into the fields below.</string>
     <string name="google_setup_open">Open Google\u0027s setup page</string>
     <string name="google_client_id">Client ID</string>
     <string name="google_client_secret">Client secret</string>

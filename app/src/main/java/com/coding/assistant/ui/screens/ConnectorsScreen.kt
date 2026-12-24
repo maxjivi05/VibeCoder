@@ -2,6 +2,9 @@ package com.coding.assistant.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -31,6 +34,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -82,6 +86,14 @@ fun ConnectorsScreen(app: MainApplication, onBack: () -> Unit) {
     var tokenFor by remember { mutableStateOf<Connector?>(null) }
     var adding by remember { mutableStateOf(false) }
 
+    val consent = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { manager.google.answered(it.data) }
+
+    LaunchedEffect(attempts) {
+        val id = attempts.entries.firstOrNull { it.value == Attempt.OwnKey }?.key ?: return@LaunchedEffect
+        googleFor = connectors.firstOrNull { it.id == id }
+        manager.cancel(id)
+    }
+
     val openPage: suspend (String) -> Unit = { url ->
         withContext(Dispatchers.Main) {
             app.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -90,7 +102,9 @@ fun ConnectorsScreen(app: MainApplication, onBack: () -> Unit) {
 
     fun signIn(connector: Connector) {
         if (connector.auth == Auth.GOOGLE && manager.googleClientId == null) {
-            googleFor = connector
+            manager.signInWithGoogle(connector.id) { ask ->
+                withContext(Dispatchers.Main) { consent.launch(IntentSenderRequest.Builder(ask.intentSender).build()) }
+            }
             return
         }
         manager.signIn(connector.id, signedInPage, openPage)
@@ -149,6 +163,7 @@ fun ConnectorsScreen(app: MainApplication, onBack: () -> Unit) {
     }
     googleFor?.let { connector ->
         GoogleSetup(
+            hasKey = manager.googleClientId != null,
             onOpen = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(ConnectorCatalog.GOOGLE_SETUP))) },
             onSave = { id, secret ->
                 manager.setGoogleClient(id, secret)
@@ -235,7 +250,7 @@ private fun signedInPage(): String {
 }
 
 @Composable
-private fun GoogleSetup(onOpen: () -> Unit, onSave: (id: String, secret: String) -> Unit, onDismiss: () -> Unit) {
+private fun GoogleSetup(hasKey: Boolean, onOpen: () -> Unit, onSave: (id: String, secret: String) -> Unit, onDismiss: () -> Unit) {
     var id by remember { mutableStateOf("") }
     var secret by remember { mutableStateOf("") }
     AlertDialog(
@@ -254,7 +269,7 @@ private fun GoogleSetup(onOpen: () -> Unit, onSave: (id: String, secret: String)
             }
         },
         confirmButton = {
-            TextButton(onClick = { onSave(id, secret) }, enabled = id.endsWith(GOOGLE_CLIENT) && secret.isNotEmpty()) { Text(stringResource(R.string.sign_in)) }
+            TextButton(onClick = { onSave(id, secret) }, enabled = id.endsWith(GOOGLE_CLIENT) && secret.isNotEmpty() || hasKey && id.isEmpty() && secret.isEmpty()) { Text(stringResource(R.string.sign_in)) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
     )

@@ -526,8 +526,9 @@ class AgentLoop(
         } catch (e: Exception) {
             return ToolResult.Error("${call.tool.name} could not be checked: ${e.message}")
         }
-        val outgoing = if (request == null && sawPrivateData && RiskPolicy.sendsOut(call.tool.name, call.args)) {
-            ApprovalRequest(ApprovalRequest.Kind.ONLINE, call.args.word("query", "command").orEmpty())
+        val outgoing = if (request == null && sawPrivateData && RiskPolicy.sendsOut(call.tool.name, call.args, isPrivate)) {
+            val detail = if (call.tool.name == CONNECTOR) call.args.entries.joinToString("\n") { (key, value) -> "$key: $value" } else null
+            ApprovalRequest(ApprovalRequest.Kind.ONLINE, detail ?: call.args.word("query", "command").orEmpty())
         } else null
         if (outgoing != null && !askUser(outgoing)) return ToolResult.Error(DECLINED)
         if (request != null && (request.mandatory || settings.value.askBeforeEdits) && !askUser(request)) {
