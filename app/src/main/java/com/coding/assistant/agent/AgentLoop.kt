@@ -385,9 +385,10 @@ class AgentLoop(
         val rereads = RereadGuard(workspace)
         refreshContext()
         compressIfNeeded(force = false)
-        val smallTalk = resumed || aside.isSmallTalk(request)
+        val wanted = if (resumed) null else MediaIntent.only(request)?.takeIf { it in media.kinds }
+        val smallTalk = resumed || wanted == null && aside.isSmallTalk(request)
         var reminded = resumed
-        if (!smallTalk) {
+        if (!smallTalk && wanted == null) {
             showSide(SKILL)
             chooser.choose(effort.skills)?.let { note(it) }
         }
@@ -396,6 +397,7 @@ class AgentLoop(
         val found = if (researches) research.begin(effort, request) else null
         workspace.memory.update { if (found == null) it.without(TaskKind.RESEARCH) else it.mark(TaskKind.RESEARCH, TaskStep.DONE) }
         if (found != null) note(found)
+        if (wanted != null) return createOnly(wanted, request)
         while (pace.next()) {
             refreshContext()
             if (compressIfNeeded(force = false)) {
@@ -489,6 +491,22 @@ class AgentLoop(
         val problems = makeMedia(ready)
         unmade += problems.keys
         return reviewOf(ready, problems)
+    }
+
+    private suspend fun createOnly(kind: MediaKind, request: String): Boolean {
+        refreshContext()
+        compressIfNeeded(force = false)
+        showSide(MEDIA)
+        val prompt = aside.ask(MediaIntent.question(kind), "", PROMPT_TOKENS).trim().trim('"')
+        val step = MediaIntent.request(kind, request, prompt).let { TaskStep(it.path, kind = TaskKind.MEDIA, media = it) }
+        workspace.memory.update { it.with(step) }
+        if (missingModel(step)) {
+            continueWhenReady()
+            finish(context.getString(if (media.recommended(kind) == null) R.string.media_cannot else R.string.media_needs_model))
+            return true
+        }
+        val problem = makeMedia(listOf(step)).values.firstOrNull() ?: return true
+        return giveUp(context.getString(R.string.media_failed, problem))
     }
 
     private fun reviewOf(steps: List<TaskStep>, problems: Map<String, String>): String? {
@@ -903,6 +921,7 @@ class AgentLoop(
         const val WEB = "execute_web_research"
         const val CHECK = "quality_check"
         const val MEDIA = "create_media"
+        const val PROMPT_TOKENS = 260
         const val SKILL = "use_skill"
         const val CONNECTOR = "use_connector"
         const val UNATTENDED_WAIT_MS = 15L * 60L * 1000L

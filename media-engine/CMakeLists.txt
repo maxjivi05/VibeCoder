@@ -46,6 +46,14 @@ endif ()
 
 add_subdirectory(${SOURCE} engine EXCLUDE_FROM_ALL)
 
+if (PART STREQUAL "pictures")
+    get_target_property(ENGINE_SOURCES stable-diffusion SOURCES)
+    list(FILTER ENGINE_SOURCES EXCLUDE REGEX "tokenizers/vocab/vocab\\.cpp$")
+    set_target_properties(stable-diffusion PROPERTIES SOURCES "${ENGINE_SOURCES}")
+    target_sources(stable-diffusion PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/vocabulary.cpp)
+    target_include_directories(stable-diffusion PRIVATE ${SOURCE}/src/tokenizers/vocab)
+endif ()
+
 if (ANDROID)
     add_library(media_${PART} SHARED media_jni.cpp ${ENGINE})
     target_link_libraries(media_${PART} PRIVATE ${LIBRARIES} log dl)

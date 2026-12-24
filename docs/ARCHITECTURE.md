@@ -37,6 +37,8 @@ rank lower. Models that need a newer runtime are counted but not offered.
 
 - The context window is sized from free memory and the model's own dimensions. Settings can cap it, or raise it to 64K where
   the model and the free memory allow.
+- On the NPU, a model that would only just fit in free memory is loaded with less to spare instead of getting a short context.
+  Everything together stays below half of the memory.
 - A model that does not fit comfortably is read from storage on demand and runs on the CPU, slower.
 - An app cannot create a zRAM device. While idle, the engine hands its cold memory to the one Android
   already has with `MADV_PAGEOUT`.
@@ -79,6 +81,8 @@ model can only change its own steps and tick off the user's. It is reminded of o
   the graphics chip first where the model supports it, then the processor, and remembers a combination that failed.
 - If no suitable model is downloaded, the chat offers the recommended one. Each file is created as soon as its model has
   arrived, and the chat model that was in use is loaded again.
+- A request that is only for a file, such as "make an image of a fox", skips the agent. The chat model just describes what to
+  create, after researching it if the effort asks for that, and the app does the rest.
 - `agent/MediaIntent.kt` notices a request for a new file. If the chat model finishes without making one, it is reminded once.
 - `libmedia_pictures.so` is stable-diffusion.cpp for Snapdragon, commit `1204a2d`, on the processor and Adreno OpenCL.
   `libmedia_audio.so` is audio.cpp `v0.9.9`, on the processor. Both are built from `media-engine/`; see

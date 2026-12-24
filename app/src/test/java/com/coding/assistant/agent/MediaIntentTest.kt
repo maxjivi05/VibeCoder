@@ -30,6 +30,25 @@ class MediaIntentTest {
     }
 
     @Test
+    fun `a plain request for a file is handled by the app itself`() {
+        mapOf(
+            "make a image of DroidDeck running on a phone." to MediaKind.IMAGE,
+            "Can you please create a high quality photo of a cat" to MediaKind.IMAGE,
+            "generate a 10 second song about rain" to MediaKind.MUSIC,
+            "Make me a video of waves at sunset" to MediaKind.VIDEO,
+            "create a sound effect of a door closing" to MediaKind.EFFECT,
+        ).forEach { (request, kind) -> assertEquals(request, kind, MediaIntent.only(request)) }
+        listOf(
+            "Build a landing page and add a hero picture", "make an svg image of a star", "Create an image gallery component", "How do I create an image in Python?",
+            "create an image of a fox and add it to index.html", "Fix the login form", "The build fails when I create an image",
+        ).forEach { assertNull(it, MediaIntent.only(it)) }
+        val song = MediaIntent.request(MediaKind.MUSIC, "generate a 10 second song about rain", "")
+        assertEquals(10, song.seconds)
+        assertEquals("generate a 10 second song about rain", song.prompt)
+        assertTrue(MediaIntent.request(MediaKind.IMAGE, "make a wide image of DroidDeck", "x").let { it.width > it.height && "droiddeck" in it.path })
+    }
+
+    @Test
     fun `the model is told it can create media only when it can`() {
         fun prompt(creates: Boolean) = SystemPrompt.build(null, "", "", false, 8_192, creates)
         assertTrue("create_media" in prompt(true))

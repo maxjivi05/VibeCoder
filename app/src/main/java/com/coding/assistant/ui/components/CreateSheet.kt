@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.coding.assistant.R
+import com.coding.assistant.agent.MediaIntent
 import com.coding.assistant.agent.MediaKind
 import com.coding.assistant.agent.MediaRequest
 import com.coding.assistant.media.MediaModel
@@ -55,7 +56,7 @@ fun CreateSheet(
             )
             if (kind == MediaKind.IMAGE) SegmentedControl(Shape.entries, shape, label = { stringResource(it.label) }, onSelect = { shape = it })
             val sized = kind == MediaKind.IMAGE
-            val request = { MediaRequest(kind, prompt.trim(), pathFor(prompt, kind), if (sized) shape.width else 0, if (sized) shape.height else 0) }
+            val request = { MediaRequest(kind, prompt.trim(), MediaIntent.pathFor(prompt, kind), if (sized) shape.width else 0, if (sized) shape.height else 0) }
             val model = suggestion(kind)
             if (model != null) {
                 AppButton(
@@ -76,9 +77,4 @@ fun CreateSheet(
             }
         }
     }
-}
-
-private fun pathFor(prompt: String, kind: MediaKind): String {
-    val words = Regex("[a-z0-9]+").findAll(prompt.lowercase()).map { it.value }.take(5).joinToString("-").take(40)
-    return "assets/${words.ifEmpty { kind.name.lowercase() }}-${System.currentTimeMillis() / 1000 % 100_000}.${kind.extension}"
 }

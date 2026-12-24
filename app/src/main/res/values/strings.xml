@@ -142,6 +142,8 @@
     <string name="media_download_create">Download %1$s and create</string>
     <string name="media_other_models">Other models</string>
     <string name="media_finish">Create the waiting files</string>
+    <string name="media_needs_model">This needs one more model. Download it below and I will finish it by myself.</string>
+    <string name="media_cannot">This device does not have enough memory for that.</string>
     <string name="media_wait">Wait until the files are created</string>
     <string name="tool_media">Creating</string>
     <string name="models_coding">Coding</string>
