@@ -1,8 +1,10 @@
 #include "media_engine.h"
 
 #include <cstdlib>
+#include <exception>
 #include <vector>
 
+#include "ggml.h"
 #include "stable-diffusion.h"
 
 namespace {
@@ -33,6 +35,11 @@ private:
 
 std::string last_error;
 int sampling_steps = 0;
+const MediaEvents* listener = nullptr;
+
+void on_abort(const char* line) {
+    if (listener) listener->log(line);
+}
 
 void on_log(sd_log_level_t level, const char* line, void* data) {
     if (level < SD_LOG_INFO) return;
@@ -69,9 +76,9 @@ std::string media_devices() {
     return text.data();
 }
 
-std::string media_generate(const MediaOptions& options, const MediaEvents& events) {
+namespace {
+std::string create(const MediaOptions& options, const MediaEvents& events) {
     const Reader read(options);
-    last_error.clear();
     sd_set_log_callback(on_log, const_cast<MediaEvents*>(&events));
     sd_set_progress_callback(on_progress, const_cast<MediaEvents*>(&events));
 
@@ -133,4 +140,16 @@ std::string media_generate(const MediaOptions& options, const MediaEvents& event
     }
     free_sd_ctx(context);
     return done ? "" : last_error.empty() ? "nothing was created" : last_error;
+}
+}
+
+std::string media_generate(const MediaOptions& options, const MediaEvents& events) {
+    last_error.clear();
+    listener = &events;
+    ggml_set_abort_callback(on_abort);
+    try {
+        return create(options, events);
+    } catch (const std::exception& problem) {
+        return problem.what();
+    }
 }
