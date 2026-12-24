@@ -35,3 +35,22 @@ installs an update signed with the same key. Without them, the Build workflow us
 `targetSdk` is pinned to 28 deliberately: it places the app in the `untrusted_app_27` SELinux
 domain, which is what allows binaries in app storage to `exec`. Raising it breaks the bundled shell
 toolchain.
+
+## Media engines
+
+The two media libraries in `app/src/main/jniLibs/arm64-v8a/` are built with NDK 27.3.13750724 from these sources, including their
+submodules:
+
+- https://github.com/happyyzy/stable-diffusion.cpp at `1204a2d4cdebe9aae012d1e06a61e5e0a978e1c1`
+- https://github.com/0xShug0/audio.cpp at `488cdc6f4b2e16ce01f000c5d93e717e70c0ff76`
+
+`HEADERS` is a folder that contains the Khronos `CL/` headers.
+
+```bash
+cmake -G Ninja -S media-engine -B build-pictures -DPART=pictures -DSOURCE=PATH_TO_STABLE_DIFFUSION -DOpenCL_INCLUDE_DIR=HEADERS -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-27 -DANDROID_STL=c++_static -DCMAKE_BUILD_TYPE=Release
+ninja -C build-pictures media_pictures
+cmake -G Ninja -S media-engine -B build-audio -DPART=audio -DSOURCE=PATH_TO_AUDIO -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-27 -DANDROID_STL=c++_static -DCMAKE_BUILD_TYPE=Release
+ninja -C build-audio media_audio
+```
+
+Without the Android options the same folder builds `media_probe`, which creates files on a PC.
