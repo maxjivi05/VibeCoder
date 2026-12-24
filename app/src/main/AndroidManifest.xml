@@ -119,8 +119,14 @@
             android:foregroundServiceType="dataSync"
             android:exported="false" />
 
+        <service
+            android:name=".media.MediaService"
+            android:process=":media"
+            android:exported="false" />
+
         <!-- FastRPC client for the Hexagon NPU (public vendor lib on Snapdragon). -->
         <uses-native-library android:name="libcdsprpc.so" android:required="false" />
+        <uses-native-library android:name="libOpenCL.so" android:required="false" />
 
     </application>
 

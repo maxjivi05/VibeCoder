@@ -63,6 +63,23 @@ stored for that chat until the task is done.
 | High | Two searches, one more when stuck | Twice at the end |
 | Very high | Three searches, up to three more when stuck | During the work and three times at the end |
 
+## Tasks
+
+`agent/TaskMemory.kt` holds one ordered list: research, the model's own steps, tasks the user added, files to create, and the
+quality check. The check is there by default from Medium effort up; removing it skips it, and adding it at Low turns it on. The
+model can only change its own steps and tick off the user's. It is reminded of open user tasks before it may finish.
+
+## Creating images, video and audio
+
+- The model calls `create_media`, which only adds a task. When its other work is done, `agent/AgentLoop.kt` unloads the chat
+  model, makes every waiting file, loads the chat model again and lets it check the project.
+- `media/MediaCatalog.kt` lists the models with their files, licence and memory need. `media/MediaRanking.kt` sorts them by
+  quality, waiting time and memory. Times measured on the phone replace the estimates.
+- Each file is made in a separate process (`media/MediaService.kt`), so running out of memory does not close the app. It tries
+  the graphics chip first where the model supports it, then the processor, and remembers a combination that failed.
+- If no suitable model is downloaded, the task stays open with a button that leads to the right models.
+- The engines are built from `media-engine/`. A category is shown only when its engine library is in the APK.
+
 ## Skills
 
 Short instructions for a kind of work, such as web design, debugging or study guides. Before a task the model is asked which of
@@ -108,6 +125,7 @@ Paths are relative to `app/src/main/`.
 | `java/.../ai/` | Engine, memory planner, prompt building, output parsing |
 | `java/.../agent/` | Agent loop, task memory, compression, checkpoints, approvals |
 | `java/.../agent/tools/` | The tools the model can call |
+| `java/.../media/` | Creating images, video and audio: models, ranking, the separate process, file writers |
 | `java/.../connectors/` | MCP client, sign-in and connector presets |
 | `java/.../voice/` | Recording, reading sound and pictures out of media files, transcribing |
 | `java/.../schedule/` | Scheduled tasks |

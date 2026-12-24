@@ -43,6 +43,15 @@ class ToolWorkspace {
         }
     }
 
+    fun writeBytes(path: String, content: ByteArray): Result<Unit> {
+        val existed = files.exists(path)
+        checkpoints.capture(files, path).onFailure { return Result.failure(it) }
+        return files.writeAll(path, content).onSuccess {
+            advance()
+            memory.update { it.withFile(relative(path), if (existed) "edited" else "created") }
+        }
+    }
+
     fun unreadBeside(read: List<String>): List<String> {
         val known = (read + memory.value.files.keys).mapNotNull { files.fileFor(it) }.toSet()
         return read.mapNotNull { files.fileFor(it) }.groupBy { it.parentFile }

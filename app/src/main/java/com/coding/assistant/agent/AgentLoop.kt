@@ -15,6 +15,7 @@ import com.coding.assistant.ai.ModelReply
 import com.coding.assistant.db.ContextSnapshotEntity
 import com.coding.assistant.db.SessionEntity
 import com.coding.assistant.db.ToolLogEntity
+import com.coding.assistant.media.MediaStudio
 import com.coding.assistant.schedule.ScheduledTask
 import com.coding.assistant.skills.SkillStore
 import com.coding.assistant.workspace.GitService
@@ -74,6 +75,7 @@ class AgentLoop(
     researchDir: File,
     private val skills: SkillStore,
     private val isPrivate: (connector: String) -> Boolean,
+    private val media: MediaStudio,
 ) {
     private val compressor = ContextCompressor(CompactionTiming { engine.perf.value.prefillTps }, workspace::unreadBeside)
     private val power = SparePower(context)
@@ -196,10 +198,12 @@ class AgentLoop(
         return key == projectKey() || openProject(key)
     }
 
-    suspend fun stopAndWait() {
+    suspend fun stopAndWait(exiting: Boolean = false) {
+        leaving = exiting
         val job = turnJob
         cancelGeneration()
         job?.join()
+        leaving = false
     }
 
     fun cancelGeneration() {
@@ -223,11 +227,12 @@ class AgentLoop(
         longPages.clear()
         shell.returnToBase()
         workspace.checkpoints.beginTurn()
+        workspace.memory.update { it.beginTurn() }
         try {
             if (_state.value.linkedWorkspace.isBlank() && session.getHistory().size <= 1) linkCurrentProject()
             store.create(currentRow(text))
             record(session.addUserMessage(text, mediaPaths))
-            if (runSteps(text) && workspace.memory.value.let { it.doneSteps == it.steps.size }) research.delete(sessionId)
+            if (runSteps(text) && workspace.memory.value.agentSteps.none { it.open }) research.delete(sessionId)
         } catch (e: CancellationException) {
             withContext(NonCancellable) { keepPartial() }
             throw e
@@ -240,6 +245,8 @@ class AgentLoop(
         if (!unattended) tidyWhileIdle()
         return failure
     }
+
+    @Volatile private var leaving = false
 
     private suspend fun giveUp(reason: String): Boolean {
         failure = reason
@@ -294,6 +301,9 @@ class AgentLoop(
 
     private suspend fun endTurn(request: String) {
         workspace.checkpoints.publish()
+        workspace.memory.update { memory ->
+            memory.copy(steps = memory.steps.filterNot { it.status == TaskStep.ACTIVE && (it.kind == TaskKind.CHECK || it.kind == TaskKind.RESEARCH) })
+        }
         store.setMemory(sessionId, workspace.memory.value)
         store.setMessageCount(sessionId, session.messages.value.size)
         if (settings.value.autoCommit) autoCommit(request)
@@ -349,7 +359,11 @@ class AgentLoop(
         listOfNotNull(problem, lookUp(problem)).joinToString("\n\n")
 
     private suspend fun runSteps(request: String): Boolean {
-        val quality = QualityCheck(workspace, effort, aside, request) { showSide(CHECK) }
+        val quality = QualityCheck(workspace, effort, aside, request, ::reviews) {
+            workspace.memory.update { it.with(TaskStep(CHECK, TaskStep.ACTIVE, TaskKind.CHECK)) }
+            showSide(CHECK)
+        }
+        val unmade = HashSet<String>()
         var lastSignature = ""
         var repeats = 0
         var emptyReplies = 0
@@ -364,7 +378,10 @@ class AgentLoop(
             showSide(SKILL)
             chooser.choose(effort.skills)?.let { note(it) }
         }
-        val found = if (smallTalk || sawPrivateData) null else research.begin(effort, request)
+        val researches = !smallTalk && !sawPrivateData
+        if (researches) workspace.memory.update { it.with(TaskStep(WEB, TaskStep.ACTIVE, TaskKind.RESEARCH)) }
+        val found = if (researches) research.begin(effort, request) else null
+        workspace.memory.update { if (found == null) it.without(TaskKind.RESEARCH) else it.mark(TaskKind.RESEARCH, TaskStep.DONE) }
         if (found != null) note(found)
         while (pace.next()) {
             refreshContext()
@@ -388,8 +405,9 @@ class AgentLoop(
                 is FunctionCallingInterpreter.ParseResult.TextOnly -> {
                     finish(output.content.trim())
                     val more = pace.reasonToGoOn(output.content, result.cutOff)
+                        ?: createOpenMedia(unmade)
                         ?: quality.beforeFinish(output.content, found != null)?.let { withResearch(it) }
-                        ?: return !output.content.trimEnd().endsWith('?')
+                        ?: return !output.content.trimEnd().endsWith('?').also { closeCheck(quality.checked) }
                     note(more)
                 }
                 is FunctionCallingInterpreter.ParseResult.Malformed -> {
@@ -405,6 +423,7 @@ class AgentLoop(
                     _state.update { it.copy(streamingText = "") }
                     if (repeats < MAX_REPEATS) {
                         val fresh = parsed.calls.count { runCall(it, seen, rereads) }
+                        planCheck()
                         stale = if (fresh == 0) stale + 1 else 0
                         condensePages()
                         parsed.calls.forEach { quality.afterCall(it.name) }
@@ -425,6 +444,105 @@ class AgentLoop(
         }
         return giveUp(context.getString(R.string.agent_step_limit, pace.taken))
     }
+
+    private fun reviews(): Int = if (workspace.memory.value.checks(effort.reviews > 0)) maxOf(effort.reviews, 1) else 0
+
+    private fun planCheck() {
+        val memory = workspace.memory.value
+        val worthIt = memory.agentSteps.isNotEmpty() || memory.openMedia.isNotEmpty() || workspace.checkpoints.diffs().isNotEmpty()
+        if (reviews() > 0 && worthIt && memory.steps.none { it.kind == TaskKind.CHECK }) {
+            workspace.memory.update { it.with(TaskStep(CHECK, kind = TaskKind.CHECK)) }
+        }
+    }
+
+    private fun closeCheck(checked: Boolean) =
+        workspace.memory.update { if (checked) it.mark(TaskKind.CHECK, TaskStep.DONE) else it.without(TaskKind.CHECK) }
+
+    private suspend fun createOpenMedia(unmade: MutableSet<String>): String? {
+        val waiting = workspace.memory.value.openMedia.filter { it.key !in unmade }
+        val (ready, blocked) = waiting.partition { step -> step.media?.let { media.choose(it.kind) } != null }
+        if (blocked.isNotEmpty()) {
+            unmade += blocked.map { it.key }
+            _state.update { it.copy(notice = context.resources.getQuantityString(R.plurals.media_waiting, blocked.size, blocked.size)) }
+        }
+        if (ready.isEmpty()) return null
+        val problems = makeMedia(ready)
+        unmade += problems.keys
+        val made = ready.filter { it.key !in problems }.mapNotNull { it.media?.path }
+        return listOfNotNull(
+            made.takeIf { it.isNotEmpty() }?.let { "The app created these files: ${it.joinToString()}. Check that the project uses them with exactly these paths." },
+            problems.values.takeIf { it.isNotEmpty() }?.let { "These files could not be created: ${it.joinToString("; ")}. Make sure the project still works without them." },
+            "Fix only what is needed, then finish with a short answer.",
+        ).joinToString("\n")
+    }
+
+    private suspend fun makeMedia(steps: List<TaskStep>): Map<String, String> {
+        val chatModel = engine.currentModelPath.takeIf { engine.isInitialized() }
+        val problems = LinkedHashMap<String, String>()
+        val made = ArrayList<String>()
+        try {
+            if (chatModel != null) engine.release()
+            for (step in steps.sortedBy { it.media?.kind }) {
+                val request = step.media ?: continue
+                showSide(MEDIA, request.path)
+                workspace.memory.update { it.mark(step, TaskStep.ACTIVE) }
+                try {
+                    val file = media.create(request)
+                    try {
+                        workspace.writeBytes(request.path, withContext(Dispatchers.IO) { file.readBytes() }).getOrThrow()
+                    } finally {
+                        file.delete()
+                    }
+                    workspace.memory.update { it.mark(step, TaskStep.DONE) }
+                    made += "![${request.path.substringAfterLast('/')}](${request.path})"
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "media failed", e)
+                    workspace.memory.update { it.mark(step, TaskStep.PENDING) }
+                    problems[step.key] = "${request.path} (${e.message})"
+                }
+            }
+        } finally {
+            withContext(NonCancellable) {
+                workspace.memory.update { memory -> memory.openMedia.fold(memory) { now, step -> now.mark(step, TaskStep.PENDING) } }
+                store.setMemory(sessionId, workspace.memory.value)
+                if (made.isNotEmpty()) finish(made.joinToString("\n"))
+                _state.update { it.copy(currentTool = null, runningCommand = null) }
+                if (chatModel != null && !leaving) engine.switchModel(chatModel).getOrThrow()
+            }
+        }
+        return problems
+    }
+
+    fun createNow(request: MediaRequest, title: String) = mediaTurn(title) { workspace.memory.update { it.with(TaskStep(request.path, kind = TaskKind.MEDIA, media = request)) } }
+
+    fun createWaiting(title: String) = mediaTurn(title) {}
+
+    private fun mediaTurn(title: String, prepare: () -> Unit) {
+        replaceTurn {
+            _state.update { it.copy(busy = true, streamingText = "", thinkingText = "", notice = null) }
+            workspace.checkpoints.beginTurn()
+            try {
+                prepare()
+                if (_state.value.linkedWorkspace.isBlank() && session.getHistory().size <= 1) linkCurrentProject()
+                store.create(currentRow(title))
+                record(session.addUserMessage(title, emptyList()))
+                val open = workspace.memory.value.openMedia.filter { step -> step.media?.let { media.choose(it.kind) } != null }
+                val problems = makeMedia(open)
+                if (problems.isNotEmpty()) finish(context.getString(R.string.media_failed, problems.values.joinToString("\n")))
+            } finally {
+                withContext(NonCancellable) { endTurn(title) }
+            }
+        }
+    }
+
+    fun changeTasks(change: (TaskMemory) -> TaskMemory) {
+        workspace.memory.update(change)
+        scope.launch { store.setMemory(sessionId, workspace.memory.value) }
+    }
+
+    fun addCheck() = changeTasks { it.with(TaskStep(CHECK, kind = TaskKind.CHECK)).copy(check = true) }
 
     private fun overResearched(call: ToolRegistry.Call): String? =
         if (call.tool.name == WEB) research.refusal(effort) else null
@@ -736,6 +854,7 @@ class AgentLoop(
         const val IDLE_MS = 20_000L
         const val WEB = "execute_web_research"
         const val CHECK = "quality_check"
+        const val MEDIA = "create_media"
         const val SKILL = "use_skill"
         const val CONNECTOR = "use_connector"
         const val UNATTENDED_WAIT_MS = 15L * 60L * 1000L

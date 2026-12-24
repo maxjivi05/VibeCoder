@@ -10,6 +10,7 @@ import com.coding.assistant.agent.ToolWorkspace
 import com.coding.assistant.agent.WorkspaceFiles
 import com.coding.assistant.agent.tools.BusyBoxManager
 import com.coding.assistant.agent.tools.CloneRepository
+import com.coding.assistant.agent.tools.CreateMedia
 import com.coding.assistant.agent.tools.EditWorkspaceFile
 import com.coding.assistant.agent.tools.GitHubTool
 import com.coding.assistant.agent.tools.GitTool
@@ -43,6 +44,7 @@ import com.coding.assistant.monitor.ResourceMonitor
 import com.coding.assistant.net.Web
 import com.coding.assistant.permissions.PermissionManager
 import com.coding.assistant.ui.TaskGuard
+import com.coding.assistant.media.MediaStudio
 import com.coding.assistant.voice.Transcriber
 import com.coding.assistant.workspace.GitCredentialManager
 import com.coding.assistant.workspace.GitService
@@ -104,10 +106,13 @@ class MainApplication : Application() {
 
     lateinit var transcriber: Transcriber
         private set
+    lateinit var media: MediaStudio
+        private set
 
     override fun onCreate() {
         super.onCreate()
         installCrashLogger()
+        if (File("/proc/self/cmdline").readText().substringBefore('\u0000').endsWith(MEDIA_PROCESS)) return
         Notifications.createChannels(this)
         settings = AppSettings(this)
         permissionManager = PermissionManager(this)
@@ -125,6 +130,7 @@ class MainApplication : Application() {
         )
 
         transcriber = Transcriber(this, settings, modelManager.modelsDir)
+        media = MediaStudio(this, modelManager.modelsDir) { device.totalRamMb }
 
         val git = GitService(gitCredentialManager::getGitHubToken)
         shell = SimpleShell(filesDir, cacheDir, packages = BusyBoxManager(this))
@@ -162,6 +168,7 @@ class MainApplication : Application() {
                 WebResearchTool(web, workspace, token),
                 UseConnector(connectors) { workspace.resultLimit },
                 UseSkill({ skills.enabled }) { agent.chooser.load(it) },
+                CreateMedia(workspace) { media.kinds },
             ),
         )
         return AgentLoop(
@@ -181,6 +188,7 @@ class MainApplication : Application() {
             researchDir = File(filesDir, RESEARCH),
             skills = skills,
             isPrivate = connectors::isPrivate,
+            media = media,
         )
     }
 
@@ -330,6 +338,7 @@ class MainApplication : Application() {
     private companion object {
         private const val MIN_TIMED_TOKENS = 32L
         const val RESEARCH = "research"
+        const val MEDIA_PROCESS = ":media"
         const val MAX_CRASH_LOG = 512 * 1024L
     }
 }
