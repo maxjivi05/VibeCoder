@@ -122,7 +122,7 @@ class LlamaEngine(
                 _state.value = EngineState.Loading
 
                 if (tryNpu) guard.enter(NpuGuard.Stage.LOAD)
-                val hexDir = extractHexagonLibs()
+                val hexDir = HexagonArchive.install(context, "hexagon")
                 nativeInit(hexDir.absolutePath, MAX_HTP_SESSIONS)
                 npuDeviceCount = nativeNpuDeviceCount()
                 val ndev = computeNdev(modelFile.length())
@@ -235,7 +235,7 @@ class LlamaEngine(
         if (!CpuFeatures.supported || !guard.allowed || !engineMutex.tryLock()) return@withContext null
         guard.enter(NpuGuard.Stage.LOAD)
         try {
-            nativeInit(extractHexagonLibs().absolutePath, MAX_HTP_SESSIONS)
+            nativeInit(HexagonArchive.install(context, "hexagon").absolutePath, MAX_HTP_SESSIONS)
             nativeNpuDeviceCount().also { npuDeviceCount = it } > 0
         } catch (e: IOException) {
             Log.w(TAG, "could not look for the NPU", e)
@@ -389,17 +389,6 @@ class LlamaEngine(
         supportsTools = false
         loadedContext = 0
         runCatching { nativeFree(h, powerDown) }
-    }
-
-    private fun extractHexagonLibs(): File {
-        val dir = File(context.filesDir, "hexagon").apply { mkdirs() }
-        val stamp = File(dir, "installed")
-        val build = context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime.toString()
-        if (stamp.isFile && stamp.readText() == build) return dir
-        dir.listFiles().orEmpty().filter { it.isFile }.forEach { it.delete() }
-        HexagonArchive.unpack(context.assets.open("hexagon.zip.xz"), dir)
-        stamp.writeText(build)
-        return dir
     }
 
     private external fun nativeInit(hexLibDir: String, ndev: Int)

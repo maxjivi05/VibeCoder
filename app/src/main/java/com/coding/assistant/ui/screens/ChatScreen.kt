@@ -159,7 +159,10 @@ fun ChatScreen(app: MainApplication, onOpenModels: (ModelCategory) -> Unit, onEx
         ThinkingCard(
             busy = state.busy,
             activity = stringResource(activityOf(state.currentTool)),
-            progress = made?.let { if (it.steps > 0) stringResource(R.string.media_progress, it.name, it.step, it.steps) else it.name }
+            progress = made?.let {
+                val name = listOfNotNull(it.name, it.processor).joinToString(" · ")
+                if (it.steps > 0) stringResource(R.string.media_progress, name, it.step, it.steps) else name
+            }
                 ?: state.writing?.let { (file, lines) -> pluralStringResource(R.plurals.writing_lines, lines, file, lines) }.orEmpty(),
             details = state.thinkingText,
             compact = typing,

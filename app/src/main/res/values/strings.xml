@@ -126,6 +126,7 @@
     <string name="media_no_model">No model for this is downloaded</string>
     <string name="media_get_model">Get model</string>
     <string name="media_stopped">The model ran out of memory or stopped</string>
+    <string name="media_blank">The picture came out blank</string>
     <string name="media_failed">Not created:\n%1$s</string>
     <string name="media_progress">%1$s, step %2$d of %3$d</string>
     <string name="media_download_one">Download %1$s to create %2$s</string>

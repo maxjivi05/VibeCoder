@@ -13,6 +13,8 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 object MediaWriter {
+    fun isBlank(colors: IntArray): Boolean = colors.all { it == colors[0] }
+
     fun argb(width: Int, height: Int, channels: Int, pixels: ByteArray): IntArray = IntArray(width * height) { i ->
         val at = i * channels
         fun value(offset: Int) = pixels[at + offset].toInt() and 0xFF

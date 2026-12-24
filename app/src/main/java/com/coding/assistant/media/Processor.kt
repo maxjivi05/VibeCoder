@@ -1,19 +1,31 @@
 package com.coding.assistant.media
 
 enum class Processor {
-    GPU, CPU;
+    NPU, GPU, CPU;
 
-    fun options(devices: List<String>): Map<String, String>? {
-        if (this == CPU) return mapOf("backend" to "cpu")
-        val name = devices.firstNotNullOfOrNull { opencl.find(it)?.value } ?: return null
-        return mapOf("backend" to "diffusion=$name,te=cpu,vae=$name")
+    fun options(devices: List<String>): Map<String, String>? = when (this) {
+        NPU -> devices.named(hexagon)?.let { mapOf("backend" to "diffusion=$it,te=$it,vae=$it", "vae_direct" to "1") }
+        GPU -> devices.named(opencl)?.let { mapOf("backend" to "diffusion=$it,te=cpu,vae=$it") }
+        CPU -> mapOf("backend" to "cpu")
     }
 
+    fun side(model: MediaModel, ramMb: Int): Int = if (this == NPU && ramMb >= LARGE_PICTURE_RAM_MB) model.npuSide else model.side
+
     companion object {
+        private const val LARGE_PICTURE_RAM_MB = 14_000
+        private val hexagon = Regex("^HTP\\d+")
         private val opencl = Regex("^(?:GPUOpenCL|OpenCL)\\d*", RegexOption.IGNORE_CASE)
 
-        fun order(model: MediaModel, failed: Set<String>): List<Processor> =
-            entries.filter { it == CPU || model.gpu && key(model, it) !in failed }
+        private fun List<String>.named(pattern: Regex) = firstNotNullOfOrNull { pattern.find(it)?.value }
+
+        fun order(model: MediaModel, failed: Set<String>, allowNpu: Boolean): List<Processor> = entries.filter {
+            val usable = when (it) {
+                NPU -> allowNpu && model.npuSide > 0
+                GPU -> model.gpu
+                CPU -> return@filter true
+            }
+            usable && key(model, it) !in failed
+        }
 
         fun key(model: MediaModel, processor: Processor) = "${model.id}:${processor.name}"
     }

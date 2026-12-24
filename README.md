@@ -146,7 +146,7 @@ You can also import a GGUF file of your own.
 <br>
 
 On supported Snapdragon chips, models that fit run on the NPU (Hexagon v73, v75, v79, v81 and v85). Everything else runs on the
-CPU, and the app switches to the CPU by itself if the NPU fails. An idle model is unloaded from the NPU after ten minutes in
+CPU, and the app switches to the CPU by itself if the NPU fails. FLUX.2 klein 4B and Z-Image Turbo also create pictures on the NPU. An idle model is unloaded from the NPU after ten minutes in
 the background.
 
 </details>

@@ -75,11 +75,40 @@ class MediaTest {
     @Test
     fun `the graphics chip is used when present and skipped after a crash`() {
         val image = model("sdxs-512")
-        assertEquals(listOf(Processor.GPU, Processor.CPU), Processor.order(image, emptySet()))
-        assertEquals(listOf(Processor.CPU), Processor.order(image, setOf(Processor.key(image, Processor.GPU))))
-        assertEquals(listOf(Processor.CPU), Processor.order(model("supertonic-3"), emptySet()))
+        assertEquals(listOf(Processor.GPU, Processor.CPU), Processor.order(image, emptySet(), true))
+        assertEquals(listOf(Processor.CPU), Processor.order(image, setOf(Processor.key(image, Processor.GPU)), true))
+        assertEquals(listOf(Processor.CPU), Processor.order(model("supertonic-3"), emptySet(), true))
         assertNull(Processor.GPU.options(listOf("CPU\tARM")))
         assertEquals("diffusion=GPUOpenCL,te=cpu,vae=GPUOpenCL", Processor.GPU.options(listOf("CPU", "GPUOpenCL\tAdreno"))?.get("backend"))
+    }
+
+    @Test
+    fun `the npu goes first for models it can run unless it is off or failed`() {
+        val image = model("flux2-klein-4b")
+        val others = listOf(Processor.GPU, Processor.CPU)
+        assertEquals(listOf(Processor.NPU) + others, Processor.order(image, emptySet(), true))
+        assertEquals(others, Processor.order(image, emptySet(), false))
+        assertEquals(others, Processor.order(image, setOf(Processor.key(image, Processor.NPU)), true))
+        assertNull(Processor.NPU.options(listOf("CPU\tARM", "GPUOpenCL\tAdreno")))
+        val options = Processor.NPU.options(listOf("GPUOpenCL\tAdreno", "HTP0\tHexagon", "CPU\tARM"))
+        assertEquals("diffusion=HTP0,te=HTP0,vae=HTP0", options?.get("backend"))
+        assertEquals("1", options?.get("vae_direct"))
+    }
+
+    @Test
+    fun `the npu makes larger pictures where there is memory for them`() {
+        val image = model("z-image-turbo")
+        fun width(processor: Processor, ram: Int) =
+            MediaPlan.of(image, MediaRequest(MediaKind.IMAGE, "x", "x.png"), emptyMap(), processor.side(image, ram)).options["width"]
+        assertEquals("1024", width(Processor.NPU, 15_500))
+        assertEquals("512", width(Processor.NPU, 11_500))
+        assertEquals("512", width(Processor.GPU, 15_500))
+    }
+
+    @Test
+    fun `a picture of one colour counts as blank`() {
+        assertTrue(MediaWriter.isBlank(IntArray(9) { Colors.pack(0, 0, 0) }))
+        assertFalse(MediaWriter.isBlank(IntArray(9) { Colors.pack(0, 0, it) }))
     }
 
     @Test

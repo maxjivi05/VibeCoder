@@ -27,21 +27,32 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 
-data class MediaProgress(val name: String, val step: Int = 0, val steps: Int = 0)
+data class MediaProgress(val name: String, val processor: Processor? = null, val step: Int = 0, val steps: Int = 0)
 
-data class MediaChoices(val preferred: Map<MediaKind, String> = emptyMap(), val seconds: Map<String, Double> = emptyMap())
+data class MediaChoices(
+    val preferred: Map<MediaKind, String> = emptyMap(), val seconds: Map<String, Double> = emptyMap(),
+    val processors: Map<String, Processor> = emptyMap(), val npuProblems: Map<String, String> = emptyMap(),
+)
 
-class MediaStudio(private val context: Context, private val modelsDir: File, private val ramMb: () -> Int) {
+class MediaStudio(private val context: Context, private val modelsDir: File, private val allowNpu: () -> Boolean, private val ramMb: () -> Int) {
     private val prefs = context.getSharedPreferences("media", Context.MODE_PRIVATE)
     private val libraries = File(context.applicationInfo.nativeLibraryDir)
 
     private val _progress = MutableStateFlow<MediaProgress?>(null)
     val progress: StateFlow<MediaProgress?> = _progress
 
+    init {
+        val build = context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
+        if (prefs.getLong(BUILD, 0) != build) forget { true }
+        prefs.edit().putLong(BUILD, build).apply()
+    }
+
     private val _choices = MutableStateFlow(
         MediaChoices(
             MediaKind.entries.mapNotNull { kind -> prefs.getString(kind.name, null)?.let { kind to it } }.toMap(),
             MediaCatalog.models.mapNotNull { model -> prefs.getFloat(SECONDS + model.id, 0f).takeIf { it > 0 }?.let { model.id to it.toDouble() } }.toMap(),
+            MediaCatalog.models.mapNotNull { model -> prefs.getString(RAN_ON + model.id, null)?.let { model.id to Processor.valueOf(it) } }.toMap(),
+            npuProblems(),
         ),
     )
     val choices: StateFlow<MediaChoices> = _choices
@@ -85,29 +96,49 @@ class MediaStudio(private val context: Context, private val modelsDir: File, pri
             fileOf(it).delete()
             File(modelsDir, "${it.name}.part").delete()
         }
-        prefs.edit().putStringSet(BROKEN, broken().filterNot { it.startsWith("${model.id}:") }.toSet()).apply()
+        forget { it.startsWith("${model.id}:") }
+        _choices.update { it.copy(npuProblems = npuProblems()) }
     }
 
-    private fun broken(): Set<String> = prefs.getStringSet(BROKEN, null).orEmpty()
+    fun retryNpu() {
+        forget { it.endsWith(":${Processor.NPU.name}") }
+        _choices.update { it.copy(npuProblems = npuProblems()) }
+    }
+
+    private fun broken(): Set<String> = prefs.all.keys.filter { it.startsWith(BROKEN) }.map { it.removePrefix(BROKEN) }.toSet()
+
+    private fun forget(which: (String) -> Boolean) {
+        val edit = prefs.edit()
+        broken().filter(which).forEach { edit.remove(BROKEN + it) }
+        edit.apply()
+    }
+
+    private fun npuProblems(): Map<String, String> =
+        MediaCatalog.models.mapNotNull { model -> prefs.getString(BROKEN + Processor.key(model, Processor.NPU), null)?.let { model.id to it } }.toMap()
 
     suspend fun create(request: MediaRequest): File {
         val model = choose(request.kind) ?: throw IOException(context.getString(R.string.media_no_model))
         val file = File(context.cacheDir, "media-${System.nanoTime()}.${request.kind.extension}")
-        val plan = MediaPlan.of(model, request, model.files.associate { it.option to fileOf(it).path })
+        val paths = model.files.associate { it.option to fileOf(it).path }
         var problem = context.getString(R.string.media_stopped)
         _progress.value = MediaProgress(model.name)
         try {
-            for (processor in Processor.order(model, broken())) {
+            for (processor in Processor.order(model, broken(), allowNpu())) {
+                _progress.value = MediaProgress(model.name, processor)
+                val plan = MediaPlan.of(model, request, paths, processor.side(model, ramMb()))
                 val started = System.currentTimeMillis()
                 when (val outcome = run(model, plan, processor, file)) {
                     Outcome.Done -> {
-                        remember(model, (System.currentTimeMillis() - started) / 1000.0)
+                        remember(model, processor, (System.currentTimeMillis() - started) / 1000.0)
                         return file
                     }
                     Outcome.Missing -> Unit
                     is Outcome.Failed -> {
                         problem = outcome.reason
-                        if (processor != Processor.CPU) prefs.edit().putStringSet(BROKEN, broken() + Processor.key(model, processor)).apply()
+                        if (processor != Processor.CPU) {
+                            prefs.edit().putString(BROKEN + Processor.key(model, processor), listOf(problem, outcome.lastLine).filter { it.isNotEmpty() }.joinToString("\n")).apply()
+                            _choices.update { it.copy(npuProblems = npuProblems()) }
+                        }
                     }
                 }
             }
@@ -120,23 +151,25 @@ class MediaStudio(private val context: Context, private val modelsDir: File, pri
         }
     }
 
-    private fun remember(model: MediaModel, seconds: Double) {
-        prefs.edit().putFloat(SECONDS + model.id, seconds.toFloat()).apply()
-        _choices.update { it.copy(seconds = it.seconds + (model.id to seconds)) }
+    private fun remember(model: MediaModel, processor: Processor, seconds: Double) {
+        prefs.edit().putFloat(SECONDS + model.id, seconds.toFloat()).putString(RAN_ON + model.id, processor.name).apply()
+        _choices.update { it.copy(seconds = it.seconds + (model.id to seconds), processors = it.processors + (model.id to processor)) }
     }
 
     private sealed interface Outcome {
         data object Done : Outcome
         data object Missing : Outcome
-        data class Failed(val reason: String) : Outcome
+        data class Failed(val reason: String, val lastLine: String = "") : Outcome
     }
 
     private suspend fun run(model: MediaModel, plan: MediaPlan, processor: Processor, file: File): Outcome = withContext(Dispatchers.Main) {
         val result = CompletableDeferred<Outcome>()
+        var lastLine = ""
         val answers = Messenger(
             Handler(Looper.getMainLooper()) { message ->
                 when (message.what) {
-                    MediaService.PROGRESS -> _progress.value = MediaProgress(model.name, message.arg1, message.arg2)
+                    MediaService.PROGRESS -> _progress.value = MediaProgress(model.name, processor, message.arg1, message.arg2)
+                    MediaService.LOG -> lastLine = message.data.getString(MediaService.TEXT).orEmpty()
                     MediaService.DONE -> result.complete(Outcome.Done)
                     MediaService.MISSING -> result.complete(Outcome.Missing)
                     else -> result.complete(Outcome.Failed(message.data.getString(MediaService.TEXT).orEmpty()))
@@ -169,7 +202,7 @@ class MediaStudio(private val context: Context, private val modelsDir: File, pri
             override fun onBindingDied(name: ComponentName) = stopped()
 
             private fun stopped() {
-                result.complete(Outcome.Failed(context.getString(R.string.media_stopped)))
+                result.complete(Outcome.Failed(context.getString(R.string.media_stopped), lastLine))
             }
         }
         val flags = Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT
@@ -189,7 +222,9 @@ class MediaStudio(private val context: Context, private val modelsDir: File, pri
 
     private companion object {
         const val SECONDS = "seconds:"
-        const val BROKEN = "broken"
+        const val RAN_ON = "ran_on:"
+        const val BROKEN = "failed:"
+        const val BUILD = "build"
         const val GONE_CHECKS = 30
         const val GONE_WAIT_MS = 100L
     }

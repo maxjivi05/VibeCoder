@@ -23,6 +23,7 @@ data class MediaModel(
     val options: Map<String, String>,
     val side: Int = 0,
     val gpu: Boolean = false,
+    val npuSide: Int = 0,
 ) {
     val totalBytes: Long get() = files.sumOf { it.bytes }
     val library: String get() = if (kinds.any { it == IMAGE || it == VIDEO }) "media_pictures" else "media_audio"
@@ -63,7 +64,7 @@ object MediaCatalog {
             minRamMb = 10_240, license = APACHE, licenseUrl = "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B",
             quality = 7.0, effort = 12.0,
             options = mapOf("steps" to "4", "cfg" to "1", "sampler" to "euler", "flash" to "1", "params_backend" to "te=disk"),
-            side = 512, gpu = true,
+            side = 512, gpu = true, npuSide = 1_024,
         ),
         MediaModel(
             id = "z-image-turbo", name = "Z-Image Turbo", description = "The most detailed and realistic pictures.", kinds = listOf(IMAGE),
@@ -75,7 +76,7 @@ object MediaCatalog {
             minRamMb = 11_264, license = APACHE, licenseUrl = "https://huggingface.co/Tongyi-MAI/Z-Image-Turbo",
             quality = 8.0, effort = 28.0,
             options = mapOf("steps" to "8", "cfg" to "1", "sampler" to "euler", "flash" to "1", "params_backend" to "te=disk"),
-            side = 512, gpu = true,
+            side = 512, gpu = true, npuSide = 1_024,
         ),
         MediaModel(
             id = "fastwan-1.3b", name = "FastWan 2.1 1.3B", description = "Short, small clips in a few steps.", kinds = listOf(VIDEO),

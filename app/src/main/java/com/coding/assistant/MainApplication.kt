@@ -130,7 +130,7 @@ class MainApplication : Application() {
         )
 
         transcriber = Transcriber(this, settings, modelManager.modelsDir)
-        media = MediaStudio(this, modelManager.modelsDir) { device.totalRamMb }
+        media = MediaStudio(this, modelManager.modelsDir, { device.isSnapdragon && settings.value.allowNpu }) { device.totalRamMb }
 
         val git = GitService(gitCredentialManager::getGitHubToken)
         shell = SimpleShell(filesDir, cacheDir, packages = BusyBoxManager(this))
