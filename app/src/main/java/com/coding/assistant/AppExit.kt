@@ -35,7 +35,7 @@ class AppExit(private val app: MainApplication) {
         app.stopService(Intent(app, ModelDownloadService::class.java))
         activities.appTasks.forEach { it.finishAndRemoveTask() }
         app.scope.launch {
-            val teardown = listOf(launch { app.agent.stopAndWait() }, launch { app.engine.release() })
+            val teardown = listOf(launch { app.agent.stopAndWait(exiting = true) }, launch { app.engine.release() })
             withTimeoutOrNull(TEARDOWN_MS) { teardown.joinAll() }
             app.stopService(Intent(app, AgentService::class.java))
             killChildren()

@@ -41,7 +41,7 @@ class UpdatePlan(private val workspace: ToolWorkspace) : AgentTool {
         val before = workspace.memory.value
         val done = before.doneSteps
         val now = before.withPlan(goal, steps, note)
-        val next = now.steps.firstOrNull { it.status != TaskStep.DONE }?.let { "Now do this step with another tool: ${it.text}" }.orEmpty()
+        val next = now.agentSteps.firstOrNull { it.status != TaskStep.DONE }?.let { "Now do this step with another tool: ${it.text}" }.orEmpty()
         if (now == before) return ToolResult.Error("The plan already says exactly this, so nothing changed. Do not send it again. $next".trim())
         workspace.memory.update { it.withPlan(goal, steps, note) }
         if (workspace.memory.value.doneSteps > done) workspace.advance()

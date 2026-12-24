@@ -1,5 +1,9 @@
 package com.coding.assistant.ui.components
 
+import com.coding.assistant.ui.theme.TextPrimary
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Movie
+import java.io.File
 import android.text.format.DateUtils
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -44,7 +48,7 @@ import com.coding.assistant.ui.theme.TextTertiary
 import java.net.URI
 
 @Composable
-fun MessageBubble(message: ChatMessage, modifier: Modifier = Modifier) {
+fun MessageBubble(message: ChatMessage, fileOf: (String) -> File?, onOpen: (String) -> Unit, modifier: Modifier = Modifier) {
     val isUser = message.role == MessageRole.USER
     Column(modifier.fillMaxWidth(), horizontalAlignment = if (isUser) Alignment.End else Alignment.Start) {
         if (isUser) {
@@ -52,20 +56,25 @@ fun MessageBubble(message: ChatMessage, modifier: Modifier = Modifier) {
                 Modifier.padding(start = 48.dp).clip(UserShape).background(Accent.copy(alpha = 0.16f))
                     .border(1.dp, Accent.copy(alpha = 0.25f), UserShape).padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) { MessageBody(message) }
+            ) { MessageBody(message, fileOf, onOpen) }
         } else {
-            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) { MessageBody(message) }
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) { MessageBody(message, fileOf, onOpen) }
         }
         MessageFooter(message)
     }
 }
 
+private val madeFile = Regex("(?m)^!\\[[^\\]\\n]*]\\((?!https?:)([^)\\n]+\\.(?:png|mp4|wav))\\)$")
+
 private val UserShape = RoundedCornerShape(18.dp, 18.dp, 6.dp, 18.dp)
 
 @Composable
-private fun MessageBody(message: ChatMessage) {
+private fun MessageBody(message: ChatMessage, fileOf: (String) -> File?, onOpen: (String) -> Unit) {
     message.mediaPaths.forEach { MessageMedia(it) }
-    if (message.content.isNotBlank()) SelectionContainer { MarkdownText(message.content) }
+    val made = remember(message) { if (message.role == MessageRole.ASSISTANT) madeFile.findAll(message.content).map { it.groupValues[1] }.toList() else emptyList() }
+    val text = remember(message) { if (made.isEmpty()) message.content else message.content.replace(madeFile, "").trim() }
+    made.forEach { MadeFile(it, fileOf, onOpen) }
+    if (text.isNotBlank()) SelectionContainer { MarkdownText(text) }
     if (message.sources.isNotEmpty()) Sources(message.sources)
 }
 
@@ -92,6 +101,22 @@ private fun MessageFooter(message: ChatMessage) {
                 Icons.Default.ContentCopy, contentDescription = stringResource(R.string.copy),
                 tint = TextTertiary, modifier = Modifier.size(14.dp),
             )
+        }
+    }
+}
+
+@Composable
+private fun MadeFile(path: String, fileOf: (String) -> File?, onOpen: (String) -> Unit) {
+    val image = remember(path) { fileOf(path)?.path?.takeIf { path.endsWith(".png") } }
+    if (image != null) {
+        MediaImage(image, 1024, ContentScale.Fit, Modifier.heightIn(max = 280.dp).clip(ControlShape).clickable { onOpen(path) })
+        return
+    }
+    AppCard(onClick = { onOpen(path) }) {
+        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            val icon = if (path.endsWith(".wav")) Icons.Default.AudioFile else if (path.endsWith(".mp4")) Icons.Default.Movie else Icons.Default.Image
+            Icon(icon, contentDescription = null, tint = Accent, modifier = Modifier.size(22.dp))
+            Text(path.substringAfterLast('/'), style = MaterialTheme.typography.titleSmall, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
