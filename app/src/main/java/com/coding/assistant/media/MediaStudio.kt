@@ -61,6 +61,10 @@ class MediaStudio(private val context: Context, private val modelsDir: File, pri
 
     fun fits(model: MediaModel): Boolean = MediaRanking.fits(model, ramMb())
 
+    fun recommended(kind: MediaKind): MediaModel? = sorted(kind, RankGoal.BEST).firstOrNull(::fits)
+
+    fun bytesLeft(models: List<MediaModel>): Long = models.flatMap(::missing).distinctBy { it.name }.sumOf { it.bytes }
+
     fun choose(kind: MediaKind): MediaModel? = choices.value.let { MediaRanking.choose(kind, ramMb(), ::installed, it.preferred[kind], it.seconds) }
 
     fun prefer(kind: MediaKind, model: MediaModel) {

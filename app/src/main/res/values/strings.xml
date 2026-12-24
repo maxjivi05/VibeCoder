@@ -128,10 +128,20 @@
     <string name="media_stopped">The model ran out of memory or stopped</string>
     <string name="media_failed">Not created:\n%1$s</string>
     <string name="media_progress">%1$s, step %2$d of %3$d</string>
-    <plurals name="media_waiting">
-        <item quantity="one">%1$d file needs a model. Open Tasks to get it.</item>
-        <item quantity="other">%1$d files need a model. Open Tasks to get it.</item>
+    <string name="media_download_one">Download %1$s to create %2$s</string>
+    <plurals name="media_download_many">
+        <item quantity="one">Download %2$s to create %1$d file</item>
+        <item quantity="other">Download %2$s to create %1$d files</item>
     </plurals>
+    <plurals name="media_ready">
+        <item quantity="one">%1$d file is waiting to be created</item>
+        <item quantity="other">%1$d files are waiting to be created</item>
+    </plurals>
+    <string name="media_too_little_memory">This device does not have enough memory to create: %1$s</string>
+    <string name="media_download_size">Download %1$s</string>
+    <string name="media_download_create">Download %1$s and create</string>
+    <string name="media_other_models">Other models</string>
+    <string name="media_finish">Create the waiting files</string>
     <string name="media_wait">Wait until the files are created</string>
     <string name="tool_media">Creating</string>
     <string name="models_coding">Coding</string>

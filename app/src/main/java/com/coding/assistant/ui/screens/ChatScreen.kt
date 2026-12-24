@@ -1,6 +1,7 @@
 package com.coding.assistant.ui.screens
 
 import com.coding.assistant.ui.components.CreateSheet
+import com.coding.assistant.ui.components.MediaOffer
 import com.coding.assistant.ui.components.TaskSheet
 import com.coding.assistant.ui.components.ModelCategory
 import com.coding.assistant.agent.TaskStep
@@ -191,6 +192,9 @@ fun ChatScreen(app: MainApplication, onOpenModels: (ModelCategory) -> Unit, onEx
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp),
             )
         }
+        AnimatedVisibility(visible = memory.openMedia.isNotEmpty() && !state.busy && !typing) {
+            MediaOffer(app, memory.openMedia, getModel, Modifier.padding(horizontal = 16.dp, vertical = 5.dp))
+        }
         AnimatedVisibility(visible = changed.isNotEmpty() && !state.busy) {
             Row(
                 Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically,
@@ -249,7 +253,7 @@ fun ChatScreen(app: MainApplication, onOpenModels: (ModelCategory) -> Unit, onEx
             needsModel = needsModel, onGetModel = { showTasks = false; getModel(it) },
             onStart = {
                 when {
-                    memory.agentSteps.none { it.open } -> agent.createWaiting(startTasks)
+                    memory.agentSteps.none { it.open } -> agent.finishMedia(startTasks)
                     engineState is LlamaEngine.EngineState.Ready -> agent.processUserMessage(startTasks)
                     else -> askForModel = true
                 }
@@ -258,7 +262,16 @@ fun ChatScreen(app: MainApplication, onOpenModels: (ModelCategory) -> Unit, onEx
         )
     }
     if (creating) {
-        CreateSheet(app.media.kinds, needsModel, getModel, onCreate = { agent.createNow(it, it.prompt) }, onDismiss = { creating = false })
+        CreateSheet(
+            app.media.kinds, { app.media.recommended(it).takeIf { _ -> needsModel(it) } }, needsModel, getModel, app.media::bytesLeft,
+            onCreate = { agent.createNow(it, it.prompt) },
+            onDownload = { request, chosen ->
+                agent.waitForModels()
+                agent.addMedia(request)
+                app.media.download(chosen)
+            },
+            onDismiss = { creating = false },
+        )
     }
     if (model.speechPrompt != null) {
         ConfirmDialog(

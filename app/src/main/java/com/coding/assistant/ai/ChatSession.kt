@@ -111,6 +111,7 @@ class ChatSession(
         val systemIdx = _messages.indexOfFirst { it.role == MessageRole.SYSTEM }
         val systemPrompt = SystemPrompt.build(
             toolDescriptions.takeUnless { usesModelTools() }, workspaceContext, userInstructions, hasGitHubToken, contextWindow,
+            createsMedia = "create_media" in toolDescriptions,
         )
         val sysMsg = ChatMessage(role = MessageRole.SYSTEM, content = systemPrompt, tokenCount = countTokens(systemPrompt))
         if (systemIdx != -1) {

@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import com.coding.assistant.R
 import com.coding.assistant.agent.MediaKind
 import com.coding.assistant.agent.MediaRequest
+import com.coding.assistant.media.MediaModel
 import com.coding.assistant.ui.theme.ControlShape
 import com.coding.assistant.ui.theme.TextPrimary
 import com.coding.assistant.ui.theme.TextTertiary
@@ -36,8 +37,8 @@ private enum class Shape(val label: Int, val width: Int, val height: Int) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CreateSheet(
-    kinds: List<MediaKind>, needsModel: (MediaKind) -> Boolean, onGetModel: (MediaKind) -> Unit,
-    onCreate: (MediaRequest) -> Unit, onDismiss: () -> Unit,
+    kinds: List<MediaKind>, suggestion: (MediaKind) -> MediaModel?, needsModel: (MediaKind) -> Boolean, onGetModel: (MediaKind) -> Unit,
+    bytesLeft: (List<MediaModel>) -> Long, onCreate: (MediaRequest) -> Unit, onDownload: (MediaRequest, MediaModel) -> Unit, onDismiss: () -> Unit,
 ) {
     var kind by rememberSaveable { mutableStateOf(kinds.first()) }
     var prompt by rememberSaveable { mutableStateOf("") }
@@ -53,16 +54,23 @@ fun CreateSheet(
                 placeholder = { Text(stringResource(if (kind == MediaKind.SPEECH) R.string.media_say else R.string.media_describe), color = TextTertiary) },
             )
             if (kind == MediaKind.IMAGE) SegmentedControl(Shape.entries, shape, label = { stringResource(it.label) }, onSelect = { shape = it })
-            if (needsModel(kind)) {
+            val sized = kind == MediaKind.IMAGE
+            val request = { MediaRequest(kind, prompt.trim(), pathFor(prompt, kind), if (sized) shape.width else 0, if (sized) shape.height else 0) }
+            val model = suggestion(kind)
+            if (model != null) {
+                AppButton(
+                    stringResource(R.string.media_download_create, model.name), { onDownload(request(), model); onDismiss() },
+                    Modifier.fillMaxWidth(), enabled = prompt.isNotBlank(), icon = Icons.Default.Download,
+                )
+                Text(
+                    "${fileSize(bytesLeft(listOf(model)))}  ·  ${model.license}", style = MaterialTheme.typography.bodySmall, color = TextTertiary,
+                )
+            } else if (needsModel(kind)) {
                 AppButton(stringResource(R.string.media_get_model), { onDismiss(); onGetModel(kind) }, Modifier.fillMaxWidth(), icon = Icons.Default.Download)
             } else {
                 AppButton(
                     stringResource(R.string.media_create),
-                    {
-                        val sized = kind == MediaKind.IMAGE
-                        onCreate(MediaRequest(kind, prompt.trim(), pathFor(prompt, kind), if (sized) shape.width else 0, if (sized) shape.height else 0))
-                        onDismiss()
-                    },
+                    { onCreate(request()); onDismiss() },
                     Modifier.fillMaxWidth(), enabled = prompt.isNotBlank(), icon = Icons.Default.AutoAwesome,
                 )
             }

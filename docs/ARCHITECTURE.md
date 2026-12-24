@@ -77,7 +77,9 @@ model can only change its own steps and tick off the user's. It is reminded of o
   quality, waiting time and memory. Times measured on the phone replace the estimates.
 - Each file is made in a separate process (`media/MediaService.kt`), so running out of memory does not close the app. It tries
   the graphics chip first where the model supports it, then the processor, and remembers a combination that failed.
-- If no suitable model is downloaded, the task stays open with a button that leads to the right models.
+- If no suitable model is downloaded, the chat offers the recommended one. Each file is created as soon as its model has
+  arrived, and the chat model that was in use is loaded again.
+- `agent/MediaIntent.kt` notices a request for a new file. If the chat model finishes without making one, it is reminded once.
 - The engines are built from `media-engine/`. A category is shown only when its engine library is in the APK.
 
 ## Skills

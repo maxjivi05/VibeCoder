@@ -24,6 +24,11 @@ object SystemPrompt {
         app or project.
     """.trimIndent()
 
+    private val mediaUse = """
+        When the user wants an image, video, voice, music or sound made, or your project needs one, call
+        create_media. You can make them this way, so never say that you can't and never leave a placeholder.
+    """.trimIndent()
+
     private val format = """
         TOOL CALLS
         To call a tool, write one line of plain JSON after any reply text, then stop:
@@ -54,11 +59,13 @@ object SystemPrompt {
         userInstructions: String,
         hasGitHubToken: Boolean,
         contextTokens: Int,
+        createsMedia: Boolean = false,
         today: ZonedDateTime = ZonedDateTime.now(),
     ): String = buildString {
         appendLine(identity)
         appendLine()
         appendLine(toolUse)
+        if (createsMedia) appendLine(mediaUse)
         appendLine()
         if (tools != null) {
             appendLine("TOOLS")
