@@ -5,6 +5,7 @@ class QualityCheck(
     private val effort: Effort,
     private val aside: Aside,
     private val request: String,
+    private val allowed: () -> Int = { effort.reviews },
     private val onCheck: () -> Unit = {},
 ) {
     private var reviews = 0
@@ -13,13 +14,15 @@ class QualityCheck(
     private var ranAt = workspace.changes
     private var reviewedAt = workspace.changes
     private var answerChecked = false
+    var checked = false
+        private set
 
     fun afterCall(tool: String) {
         if (tool == SHELL) ranAt = workspace.changes
     }
 
     suspend fun alongTheWay(): String? {
-        if (effort.checkEvery == 0 || midway >= MAX_MIDWAY || workspace.changes - reviewedAt < effort.checkEvery) return null
+        if (effort.checkEvery == 0 || allowed() == 0 || midway >= MAX_MIDWAY || workspace.changes - reviewedAt < effort.checkEvery) return null
         midway++
         if (workspace.checkpoints.diffs().none { it.filePath.substringAfterLast('.').lowercase() in runnable }) return review(MIDWAY, setOf(WRONG))
         reviewedAt = workspace.changes
@@ -27,10 +30,10 @@ class QualityCheck(
     }
 
     suspend fun beforeFinish(reply: String, researched: Boolean): String? {
-        if (effort.reviews == 0 || reply.trimEnd().endsWith('?')) return null
+        if (allowed() == 0 || reply.trimEnd().endsWith('?')) return null
         if (workspace.checkpoints.diffs().isEmpty()) return checkAnswer(researched)
         if (effort.mustRun && ranAt < workspace.changes && runReminders++ < MAX_RUN_REMINDERS) return RUN_IT
-        if (reviews >= effort.reviews || (reviews > 0 && reviewedAt == workspace.changes)) return null
+        if (reviews >= allowed() || (reviews > 0 && reviewedAt == workspace.changes)) return null
         reviews++
         return review(FINAL, setOf(WRONG, MISSING))
     }
@@ -65,6 +68,7 @@ class QualityCheck(
     }
 
     private suspend fun verdict(question: String, marks: Set<String>): String {
+        checked = true
         onCheck()
         return problemsIn(aside.ask(question, "", REPLY_TOKENS), marks)
     }

@@ -15,10 +15,10 @@ object Wav {
 
     fun durationMs(file: File): Long = samples(file) * 1000 / SPEECH_RATE
 
-    fun header(dataBytes: Long, sampleRate: Int): ByteArray = ByteBuffer.allocate(HEADER.toInt()).order(ByteOrder.LITTLE_ENDIAN)
+    fun header(dataBytes: Long, sampleRate: Int, channels: Int = 1): ByteArray = ByteBuffer.allocate(HEADER.toInt()).order(ByteOrder.LITTLE_ENDIAN)
         .put("RIFF".toByteArray()).putInt((HEADER - 8 + dataBytes).toInt()).put("WAVEfmt ".toByteArray())
-        .putInt(16).putShort(1).putShort(1).putInt(sampleRate).putInt(sampleRate * SAMPLE_BYTES)
-        .putShort(SAMPLE_BYTES.toShort()).putShort((SAMPLE_BYTES * 8).toShort())
+        .putInt(16).putShort(1).putShort(channels.toShort()).putInt(sampleRate).putInt(sampleRate * channels * SAMPLE_BYTES)
+        .putShort((channels * SAMPLE_BYTES).toShort()).putShort((SAMPLE_BYTES * 8).toShort())
         .put("data".toByteArray()).putInt(dataBytes.toInt()).array()
 }
 

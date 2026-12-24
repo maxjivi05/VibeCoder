@@ -1,7 +1,7 @@
 package com.coding.assistant.agent
 
 class StepLimit(private val workspace: ToolWorkspace) {
-    private val planBefore = workspace.memory.value.steps
+    private val planBefore = workspace.memory.value.agentSteps
     private var limit = FIRST
     private var progressAtCheck = workspace.progress
     private var reminded = false
@@ -41,9 +41,10 @@ class StepLimit(private val workspace: ToolWorkspace) {
     }
 
     private fun unfinished(reply: String): String? {
-        val steps = workspace.memory.value.steps
-        val open = steps.filter { it.status != TaskStep.DONE }
-        if (reminded || open.isEmpty() || steps == planBefore || reply.trimEnd().endsWith('?')) return null
+        val steps = workspace.memory.value.agentSteps
+        val open = steps.filter { it.open }
+        val untouched = steps == planBefore && open.none { it.kind == TaskKind.USER }
+        if (reminded || open.isEmpty() || untouched || reply.trimEnd().endsWith('?')) return null
         reminded = true
         return "Your plan still has unfinished steps:\n${open.joinToString("\n") { "- ${it.text}" }}\n" +
             "Do them now. If they are already done, mark them with update_plan and finish."

@@ -9,6 +9,14 @@
     public void onLimit();
 }
 
+-keepclasseswithmembernames class com.coding.assistant.media.MediaEngine {
+    native <methods>;
+}
+-keep interface com.coding.assistant.media.MediaEngine$Sink { *; }
+-keepclassmembers class * implements com.coding.assistant.media.MediaEngine$Sink {
+    public void on*(...);
+}
+
 -dontobfuscate
 -keepattributes SourceFile,LineNumberTable
 -keep class org.eclipse.jgit.** { *; }

@@ -18,6 +18,7 @@ object MemoryPlanner {
     private const val CONTEXT_STEP = 1024
     private const val RECLAIMABLE_PERCENT = 65
     private const val MIN_SHARED_LAYERS_PERCENT = 25
+    private const val APP_SHARE_PERCENT = 50
     private const val TIGHT_CONTEXT = 8192
     private const val LONG_CONTEXT = 32768
     private const val LONG_CONTEXT_RAM_SHARE = 24
@@ -27,9 +28,9 @@ object MemoryPlanner {
     fun contextCeiling(totalRam: Long): Int {
         val gb = totalRam / (1024L * MB)
         return when {
-            gb >= 15 -> 16384
-            gb >= 11 -> 12288
-            gb >= 7 -> 8192
+            gb >= 14 -> 16384
+            gb >= 10 -> 12288
+            gb >= 6 -> 8192
             else -> MIN_CONTEXT
         }
     }
@@ -50,16 +51,18 @@ object MemoryPlanner {
         val reserve = maxOf(MIN_RESERVE, totalRam / 12)
 
         val residentRoom = availableRam - reserve - COMPUTE_OVERHEAD - modelBytes
-        if (residentRoom >= floor * perToken) {
-            return MemoryPlan(MemoryFit.COMFORTABLE, contextFor(residentRoom, perToken, floor, ceiling), if (npuAllowed) ALL_LAYERS else 0)
-        }
+        val comfortable = if (residentRoom < floor * perToken) null
+        else MemoryPlan(MemoryFit.COMFORTABLE, contextFor(residentRoom, perToken, floor, ceiling), if (npuAllowed) ALL_LAYERS else 0)
 
         val npuRoom = if (npuAllowed) maxOf(availableRam - reserve, totalRam * RECLAIMABLE_PERCENT / 100) - COMPUTE_OVERHEAD else 0L
         val npuContextRoom = npuRoom - modelBytes
         if (npuContextRoom >= floor * perToken) {
-            val tightCeiling = maxOf(floor, minOf(ceiling, maxOf(TIGHT_CONTEXT, affordable)))
-            return MemoryPlan(MemoryFit.TIGHT, contextFor(npuContextRoom, perToken, floor, tightCeiling), ALL_LAYERS)
+            val withinShare = ((totalRam * APP_SHARE_PERCENT / 100 - COMPUTE_OVERHEAD - modelBytes) / perToken).coerceIn(0, ceiling.toLong()).toInt()
+            val tightCeiling = maxOf(floor, minOf(ceiling, maxOf(TIGHT_CONTEXT, affordable, withinShare)))
+            val tight = MemoryPlan(MemoryFit.TIGHT, contextFor(npuContextRoom, perToken, floor, tightCeiling), ALL_LAYERS)
+            return if (comfortable != null && comfortable.contextTokens >= tight.contextTokens) comfortable else tight
         }
+        if (comfortable != null) return comfortable
 
         val pagedRoom = availableRam - reserve - COMPUTE_OVERHEAD
         val fits = modelBytes < totalRam * 9 / 10 && pagedRoom >= floor * perToken

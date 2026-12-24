@@ -37,6 +37,8 @@ rank lower. Models that need a newer runtime are counted but not offered.
 
 - The context window is sized from free memory and the model's own dimensions. Settings can cap it, or raise it to 64K where
   the model and the free memory allow.
+- On the NPU, a model that would only just fit in free memory is loaded with less to spare instead of getting a short context.
+  Everything together stays below half of the memory.
 - A model that does not fit comfortably is read from storage on demand and runs on the CPU, slower.
 - An app cannot create a zRAM device. While idle, the engine hands its cold memory to the one Android
   already has with `MADV_PAGEOUT`.
@@ -62,6 +64,29 @@ stored for that chat until the task is done.
 | Medium | One search | Once at the end |
 | High | Two searches, one more when stuck | Twice at the end |
 | Very high | Three searches, up to three more when stuck | During the work and three times at the end |
+
+## Tasks
+
+`agent/TaskMemory.kt` holds one ordered list: research, the model's own steps, tasks the user added, files to create, and the
+quality check. The check is there by default from Medium effort up; removing it skips it, and adding it at Low turns it on. The
+model can only change its own steps and tick off the user's. It is reminded of open user tasks before it may finish.
+
+## Creating images, video and audio
+
+- The model calls `create_media`, which only adds a task. When its other work is done, `agent/AgentLoop.kt` unloads the chat
+  model, makes every waiting file, loads the chat model again and lets it check the project.
+- `media/MediaCatalog.kt` lists the models with their files, licence and memory need. `media/MediaRanking.kt` sorts them by
+  quality, waiting time and memory. Times measured on the phone replace the estimates.
+- Each file is made in a separate process (`media/MediaService.kt`), so running out of memory does not close the app. It tries
+  the graphics chip first where the model supports it, then the processor, and remembers a combination that failed.
+- If no suitable model is downloaded, the chat offers the recommended one. Each file is created as soon as its model has
+  arrived, and the chat model that was in use is loaded again.
+- A request that is only for a file, such as "make an image of a fox", skips the agent. The chat model just describes what to
+  create, after researching it if the effort asks for that, and the app does the rest.
+- `agent/MediaIntent.kt` notices a request for a new file. If the chat model finishes without making one, it is reminded once.
+- `libmedia_pictures.so` is stable-diffusion.cpp for Snapdragon, commit `1204a2d`, on the processor and Adreno OpenCL.
+  `libmedia_audio.so` is audio.cpp `v0.9.9`, on the processor. Both are built from `media-engine/`; see
+  [Building](BUILDING.md). A category is shown only when its library is in the APK and the processor supports it.
 
 ## Skills
 
@@ -108,6 +133,7 @@ Paths are relative to `app/src/main/`.
 | `java/.../ai/` | Engine, memory planner, prompt building, output parsing |
 | `java/.../agent/` | Agent loop, task memory, compression, checkpoints, approvals |
 | `java/.../agent/tools/` | The tools the model can call |
+| `java/.../media/` | Creating images, video and audio: models, ranking, the separate process, file writers |
 | `java/.../connectors/` | MCP client, sign-in and connector presets |
 | `java/.../voice/` | Recording, reading sound and pictures out of media files, transcribing |
 | `java/.../schedule/` | Scheduled tasks |

@@ -1,5 +1,6 @@
 package com.coding.assistant.downloader
 
+import com.coding.assistant.media.MediaCatalog
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -55,7 +56,7 @@ class ModelManager(
     private fun scanImported(): List<CatalogModel> {
         val known = catalogFiles()
         return modelsDir.listFiles().orEmpty()
-            .filter { it.isFile && it.extension.equals("gguf", true) && it.name !in known && !ModelCatalog.isProjector(it.name) }
+            .filter { it.isFile && it.extension.equals("gguf", true) && it.name !in known && it.name !in MediaCatalog.fileNames && !ModelCatalog.isProjector(it.name) }
             .sortedBy { it.name.lowercase() }
             .map { file ->
                 val projector = getModelFile(ModelCatalog.projectorName(file.name)).takeIf { it.isFile }

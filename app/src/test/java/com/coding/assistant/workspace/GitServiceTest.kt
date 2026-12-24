@@ -225,6 +225,20 @@ class GitServiceTest {
     }
 
     @Test
+    fun `the context stays long however much memory happens to be free`() {
+        val gb = 1024L * 1024 * 1024
+        val mimo = GgufMetadata("qwen35", "", 32, 4096, 16, 4, 256, 256, 262144, attentionInterval = 4)
+        val total = 152 * gb / 10
+        for (free in 40..120 step 2) {
+            val available = free * gb / 10
+            assertEquals("$free", 32768, MemoryPlanner.plan(5_482_829_344, mimo, total, available, true).contextTokens)
+            assertEquals("$free", 65536, MemoryPlanner.plan(5_482_829_344, mimo, total, available, true, 65536).contextTokens)
+        }
+        val heavy = MemoryPlanner.plan(5_482_829_344, mimo.copy(attentionInterval = 1), total, 7 * gb, true, 65536)
+        assertTrue(heavy.contextTokens * mimo.copy(attentionInterval = 1).kvBytesPerToken + 5_482_829_344 < total / 2)
+    }
+
+    @Test
     fun `thinking is separated from the answer`() {
         assertEquals(ModelOutput("hmm", "Done"), ModelOutput.parse("<think>hmm</think>Done<|im_end|>"))
         assertEquals(ModelOutput("still", ""), ModelOutput.parse("<think>still"))

@@ -58,7 +58,9 @@ import com.coding.assistant.ui.components.ConfirmDialog
 import com.coding.assistant.ui.components.DownloadProgress
 import com.coding.assistant.ui.components.EffortControl
 import com.coding.assistant.ui.components.IconTile
+import com.coding.assistant.ui.components.MediaModels
 import com.coding.assistant.ui.components.MessageBanner
+import com.coding.assistant.ui.components.ModelCategory
 import com.coding.assistant.ui.components.ModelStats
 import com.coding.assistant.ui.components.ScreenHeader
 import com.coding.assistant.ui.components.SectionLabel
@@ -76,7 +78,9 @@ import com.coding.assistant.ui.theme.Warning
 import kotlinx.coroutines.launch
 
 @Composable
-fun ModelPickerScreen(app: MainApplication, onBack: () -> Unit, onChosen: () -> Unit) {
+fun ModelPickerScreen(
+    app: MainApplication, category: ModelCategory, onCategory: (ModelCategory) -> Unit, onBack: () -> Unit, onChosen: () -> Unit,
+) {
     val engineState by app.engine.state.collectAsStateWithLifecycle()
     val manager = app.modelManager
     val imported by manager.imported.collectAsStateWithLifecycle()
@@ -119,6 +123,7 @@ fun ModelPickerScreen(app: MainApplication, onBack: () -> Unit, onChosen: () -> 
 
     Column(Modifier.fillMaxSize()) {
         ScreenHeader(stringResource(R.string.models_title), onBack) {
+            if (category != ModelCategory.CODING) return@ScreenHeader
             if (scanning) {
                 CircularProgressIndicator(Modifier.padding(12.dp).size(24.dp), strokeWidth = 2.dp)
             } else {
@@ -126,16 +131,25 @@ fun ModelPickerScreen(app: MainApplication, onBack: () -> Unit, onChosen: () -> 
             }
             IconTile(Icons.Default.FileOpen, stringResource(R.string.model_import), { importer.launch(arrayOf("*/*")) })
         }
-        OutlinedTextField(
-            value = query, onValueChange = { query = it; list.requestScrollToItem(0) }, singleLine = true,
-            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = TextTertiary) },
-            placeholder = { Text(stringResource(R.string.models_search), color = TextTertiary) },
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-        )
-        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            item { FilterChip(family == null, { family = null; list.requestScrollToItem(0) }, { Text(stringResource(R.string.models_all)) }) }
-            items(catalog.models.map { it.family }.distinct()) { name ->
-                FilterChip(family == name, { family = if (family == name) null else name; list.requestScrollToItem(0) }, { Text(name) })
+        val categories = remember { ModelCategory.available(app.media.kinds) }
+        if (categories.size > 1) {
+            SegmentedControl(
+                categories, category, label = { stringResource(it.label) }, onSelect = onCategory,
+                modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 10.dp),
+            )
+        }
+        if (category == ModelCategory.CODING) {
+            OutlinedTextField(
+                value = query, onValueChange = { query = it; list.requestScrollToItem(0) }, singleLine = true,
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = TextTertiary) },
+                placeholder = { Text(stringResource(R.string.models_search), color = TextTertiary) },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            )
+            LazyRow(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item { FilterChip(family == null, { family = null; list.requestScrollToItem(0) }, { Text(stringResource(R.string.models_all)) }) }
+                items(catalog.models.map { it.family }.distinct()) { name ->
+                    FilterChip(family == name, { family = if (family == name) null else name; list.requestScrollToItem(0) }, { Text(name) })
+                }
             }
         }
         SegmentedControl(
@@ -152,6 +166,10 @@ fun ModelPickerScreen(app: MainApplication, onBack: () -> Unit, onChosen: () -> 
             onSelect = { goal = it; list.requestScrollToItem(0) }, modifier = Modifier.padding(horizontal = 16.dp),
         )
         DownloadProgress(app, Modifier.padding(horizontal = 16.dp))
+        if (category != ModelCategory.CODING) {
+            MediaModels(app, category.kinds.filter(app.media::supports), goal)
+            return@Column
+        }
         LazyColumn(state = list, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -167,7 +185,7 @@ fun ModelPickerScreen(app: MainApplication, onBack: () -> Unit, onChosen: () -> 
             items(imported + models, key = { it.id }) { model ->
                 val present = remember(model, download, revision, importing.isImporting) { manager.isModelDownloaded(model.fileName) }
                 val partial = remember(model, download, revision) { manager.hasPartialFiles(model) }
-                val downloading = download.active && download.repo == model.hfRepo && download.fileName in listOf(model.fileName, model.mmprojFile)
+                val downloading = download.active && download.group == model.hfRepo && download.fileName in listOf(model.fileName, model.mmprojFile)
                 val open = app.engine.currentModelPath == manager.getModelFile(model.fileName).absolutePath
                 ModelRow(
                     model = model,

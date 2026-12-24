@@ -1,5 +1,13 @@
 package com.coding.assistant.ui.screens
 
+import com.coding.assistant.ui.components.CreateSheet
+import com.coding.assistant.ui.components.MediaOffer
+import com.coding.assistant.ui.components.TaskSheet
+import com.coding.assistant.ui.components.ModelCategory
+import com.coding.assistant.agent.TaskStep
+import com.coding.assistant.agent.TaskKind
+import com.coding.assistant.agent.MediaKind
+import java.io.File
 import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -112,7 +120,7 @@ import com.coding.assistant.ui.theme.Warning
 import kotlinx.coroutines.launch
 
 @Composable
-fun ChatScreen(app: MainApplication, onOpenModels: () -> Unit, onExit: () -> Unit, modifier: Modifier = Modifier) {
+fun ChatScreen(app: MainApplication, onOpenModels: (ModelCategory) -> Unit, onExit: () -> Unit, modifier: Modifier = Modifier) {
     val agent = app.agent
     val model: ChatViewModel = viewModel()
     val state by agent.state.collectAsStateWithLifecycle()
@@ -125,6 +133,11 @@ fun ChatScreen(app: MainApplication, onOpenModels: () -> Unit, onExit: () -> Uni
     val entries = remember(log, state.sessionId) { log.filter { it.sessionId == state.sessionId } }
     var showShell by rememberSaveable { mutableStateOf(false) }
     var askForModel by remember { mutableStateOf(false) }
+    var showTasks by rememberSaveable { mutableStateOf(false) }
+    var creating by rememberSaveable { mutableStateOf(false) }
+    val made by app.media.progress.collectAsStateWithLifecycle()
+    val needsModel = { kind: MediaKind -> app.media.choose(kind) == null }
+    val getModel = { kind: MediaKind -> onOpenModels(ModelCategory.of(kind)) }
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
 
@@ -146,12 +159,13 @@ fun ChatScreen(app: MainApplication, onOpenModels: () -> Unit, onExit: () -> Uni
         ThinkingCard(
             busy = state.busy,
             activity = stringResource(activityOf(state.currentTool)),
-            progress = state.writing?.let { (file, lines) -> pluralStringResource(R.plurals.writing_lines, lines, file, lines) }.orEmpty(),
+            progress = made?.let { if (it.steps > 0) stringResource(R.string.media_progress, it.name, it.step, it.steps) else it.name }
+                ?: state.writing?.let { (file, lines) -> pluralStringResource(R.plurals.writing_lines, lines, file, lines) }.orEmpty(),
             details = state.thinkingText,
             compact = typing,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp),
         )
-        TaskPanel(memory, typing, Modifier.padding(horizontal = 16.dp, vertical = 5.dp))
+        if (!typing) TaskPanel(memory, { showTasks = true }, Modifier.padding(horizontal = 16.dp, vertical = 5.dp))
         AnimatedContent(
             showShell, Modifier.weight(1f), label = "view",
             transitionSpec = {
@@ -165,7 +179,9 @@ fun ChatScreen(app: MainApplication, onOpenModels: () -> Unit, onExit: () -> Uni
                     onClear = { app.shell.clearLog(state.sessionId) },
                 )
             } else {
-                MessageList(messages, state, list) { EmptyChat(app, engineState, onOpenModels, onStarter = { model.draft = it }) }
+                MessageList(messages, state, list, agent.workspace.files::fileFor, onOpen = { opened = it to false }) {
+                    EmptyChat(app, engineState, { onOpenModels(ModelCategory.CODING) }, onStarter = { model.draft = it })
+                }
             }
         }
         val notice = model.error ?: state.notice
@@ -175,6 +191,9 @@ fun ChatScreen(app: MainApplication, onOpenModels: () -> Unit, onExit: () -> Uni
                 onDismiss = { model.error = null; agent.dismissNotice() },
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp),
             )
+        }
+        AnimatedVisibility(visible = memory.openMedia.isNotEmpty() && !state.busy && !typing) {
+            MediaOffer(app, memory.openMedia, getModel, Modifier.padding(horizontal = 16.dp, vertical = 5.dp))
         }
         AnimatedVisibility(visible = changed.isNotEmpty() && !state.busy) {
             Row(
@@ -191,12 +210,17 @@ fun ChatScreen(app: MainApplication, onOpenModels: () -> Unit, onExit: () -> Uni
             }
         }
         val loading = stringResource(R.string.chat_loading)
+        val working = stringResource(R.string.media_wait)
+        val creatingNow = state.busy && engineState !is LlamaEngine.EngineState.Ready
         MessageInput(
             model = model,
-            hint = stringResource(if (state.busy) R.string.chat_hint_busy else R.string.chat_hint),
+            hint = if (creatingNow) working else stringResource(if (state.busy) R.string.chat_hint_busy else R.string.chat_hint),
             busy = state.busy,
             effort = settings.effort,
             onEffort = { effort -> app.settings.update { it.copy(effort = effort) } },
+            onTasks = { showTasks = true },
+            kinds = app.media.kinds,
+            onCreate = { creating = true },
             onRecord = { kind ->
                 wanted = kind
                 val granted = ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO)
@@ -212,13 +236,43 @@ fun ChatScreen(app: MainApplication, onOpenModels: () -> Unit, onExit: () -> Uni
                         scope.launch { list.scrollToItem(0) }
                     }
                     is LlamaEngine.EngineState.Loading -> model.error = loading
-                    else -> askForModel = true
+                    else -> if (creatingNow) model.error = working else askForModel = true
                 }
             },
         )
     }
     if (changes.isNotEmpty()) ChangesSheet(changes, onOpen = { path, folder -> opened = path to folder }) { changes = emptyList() }
     opened?.let { (path, folder) -> FileSheet(agent.workspace.files, path, folder) { opened = null } }
+    if (showTasks) {
+        val startTasks = stringResource(R.string.tasks_start_prompt)
+        TaskSheet(
+            memory, state.busy, memory.checks(settings.effort.reviews > 0),
+            onAdd = { text -> agent.changeTasks { it.with(TaskStep(text, kind = TaskKind.USER)) } },
+            onAddCheck = agent::addCheck,
+            onRemove = { step -> agent.changeTasks { it.without(step) } },
+            needsModel = needsModel, onGetModel = { showTasks = false; getModel(it) },
+            onStart = {
+                when {
+                    memory.agentSteps.none { it.open } -> agent.finishMedia(startTasks)
+                    engineState is LlamaEngine.EngineState.Ready -> agent.processUserMessage(startTasks)
+                    else -> askForModel = true
+                }
+            },
+            onDismiss = { showTasks = false },
+        )
+    }
+    if (creating) {
+        CreateSheet(
+            app.media.kinds, { app.media.recommended(it).takeIf { _ -> needsModel(it) } }, needsModel, getModel, app.media::bytesLeft,
+            onCreate = { agent.createNow(it, it.prompt) },
+            onDownload = { request, chosen ->
+                agent.waitForModels()
+                agent.addMedia(request)
+                app.media.download(chosen)
+            },
+            onDismiss = { creating = false },
+        )
+    }
     if (model.speechPrompt != null) {
         ConfirmDialog(
             stringResource(R.string.speech_prompt, fileSize(settings.speechModel.bytes)), stringResource(R.string.model_download),
@@ -228,7 +282,7 @@ fun ChatScreen(app: MainApplication, onOpenModels: () -> Unit, onExit: () -> Uni
     if (askForModel) {
         ConfirmDialog(
             stringResource(R.string.load_model_first), stringResource(R.string.choose_model),
-            onConfirm = onOpenModels, onDismiss = { askForModel = false }, color = Accent,
+            onConfirm = { onOpenModels(ModelCategory.CODING) }, onDismiss = { askForModel = false }, color = Accent,
         )
     }
 }
@@ -240,6 +294,8 @@ private fun MessageList(
     messages: List<ChatMessage>,
     state: AgentState,
     list: androidx.compose.foundation.lazy.LazyListState,
+    fileOf: (String) -> File?,
+    onOpen: (String) -> Unit,
     empty: @Composable () -> Unit,
 ) {
     if (messages.isEmpty() && !state.busy) {
@@ -269,7 +325,7 @@ private fun MessageList(
             verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Top),
         ) {
             if (streaming) item(key = STREAMING) { StreamingBubble(state.streamingText) }
-            items(messages.asReversed(), key = { it.id }) { MessageBubble(it, Modifier.animateItem()) }
+            items(messages.asReversed(), key = { it.id }) { MessageBubble(it, fileOf, onOpen, Modifier.animateItem()) }
         }
         AnimatedVisibility(
             visible = !following,
@@ -295,6 +351,7 @@ private fun activityOf(tool: String?): Int = when (tool) {
     "clone_github_repository" -> R.string.tool_clone
     "use_skill" -> R.string.tool_skill
     "quality_check" -> R.string.tool_check
+    "create_media" -> R.string.tool_media
     "execute_web_research" -> R.string.tool_web
     "use_connector" -> R.string.tool_connector
     else -> R.string.thinking

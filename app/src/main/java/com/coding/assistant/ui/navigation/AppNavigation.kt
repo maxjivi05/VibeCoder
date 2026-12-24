@@ -81,6 +81,7 @@ import com.coding.assistant.R
 import com.coding.assistant.downloader.ModelDownloadService
 import com.coding.assistant.ui.components.ApprovalSheet
 import com.coding.assistant.ui.components.ConfirmDialog
+import com.coding.assistant.ui.components.ModelCategory
 import com.coding.assistant.ui.screens.ChatScreen
 import com.coding.assistant.ui.screens.ConnectorsScreen
 import com.coding.assistant.ui.screens.ModelPickerScreen
@@ -202,6 +203,7 @@ private fun DrawScope.drawGlow() {
 @Composable
 private fun Screens(app: MainApplication, route: Route, modelsFrom: Route, onRoute: (Route) -> Unit, onExit: () -> Unit) {
     val holder = rememberSaveableStateHolder()
+    var category by rememberSaveable { mutableStateOf(ModelCategory.CODING) }
     AnimatedContent(
         targetState = route,
         label = "route",
@@ -213,15 +215,15 @@ private fun Screens(app: MainApplication, route: Route, modelsFrom: Route, onRou
     ) { target ->
         holder.SaveableStateProvider(target) {
             when (target) {
-                Route.CHAT -> ChatScreen(app, onOpenModels = { onRoute(Route.MODELS) }, onExit = onExit)
+                Route.CHAT -> ChatScreen(app, onOpenModels = { category = it; onRoute(Route.MODELS) }, onExit = onExit)
                 Route.WORKSPACE -> WorkspaceScreen(app, onOpened = { onRoute(Route.CHAT) })
                 Route.SCHEDULE -> ScheduleScreen(app, onOpenChat = { onRoute(Route.CHAT) })
                 Route.SKILLS -> SkillsScreen(app)
                 Route.SETTINGS -> SettingsScreen(
-                    app, onOpenModels = { onRoute(Route.MODELS) }, onOpenConnectors = { onRoute(Route.CONNECTORS) },
+                    app, onOpenModels = { category = ModelCategory.CODING; onRoute(Route.MODELS) }, onOpenConnectors = { onRoute(Route.CONNECTORS) },
                 )
                 Route.MODELS -> ModelPickerScreen(
-                    app, onBack = { onRoute(modelsFrom) }, onChosen = { if (modelsFrom == Route.CHAT) onRoute(Route.CHAT) },
+                    app, category, { category = it }, onBack = { onRoute(modelsFrom) }, onChosen = { if (modelsFrom == Route.CHAT) onRoute(Route.CHAT) },
                 )
                 Route.CONNECTORS -> ConnectorsScreen(app, onBack = { onRoute(Route.SETTINGS) })
             }

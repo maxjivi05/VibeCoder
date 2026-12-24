@@ -1,5 +1,7 @@
 package com.coding.assistant.ui.components
 
+import com.coding.assistant.ui.theme.Line
+import com.coding.assistant.agent.MediaKind
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -28,6 +30,7 @@ import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Mic
@@ -38,6 +41,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
@@ -82,6 +86,9 @@ fun MessageInput(
     busy: Boolean,
     effort: Effort,
     onEffort: (Effort) -> Unit,
+    onTasks: () -> Unit,
+    onCreate: (MediaKind) -> Unit,
+    kinds: List<MediaKind>,
     onRecord: (Recording) -> Unit,
     onStop: () -> Unit,
     onSend: () -> Unit,
@@ -103,7 +110,7 @@ fun MessageInput(
                         colors = IconButtonDefaults.filledIconButtonColors(containerColor = Danger, contentColor = AppBackground),
                     ) { Icon(Icons.Default.Stop, contentDescription = stringResource(R.string.stop_recording)) }
                 } else {
-                    AttachButton(model, onRecord)
+                    AttachButton(model, kinds, onCreate, onRecord)
                 }
                 TextField(
                     value = model.draft,
@@ -153,7 +160,10 @@ fun MessageInput(
                     }
                 }
             }
-            EffortChip(effort, onEffort, Modifier.padding(start = 14.dp))
+            Row(Modifier.padding(start = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                EffortChip(effort, onEffort)
+                TaskChip(onTasks)
+            }
         }
     }
 }
@@ -161,7 +171,7 @@ fun MessageInput(
 private val InputShape = RoundedCornerShape(26.dp)
 
 @Composable
-private fun AttachButton(model: ChatViewModel, onRecord: (Recording) -> Unit) {
+private fun AttachButton(model: ChatViewModel, kinds: List<MediaKind>, onCreate: (MediaKind) -> Unit, onRecord: (Recording) -> Unit) {
     var open by remember { mutableStateOf(false) }
     val photo = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { it?.let(model::import) }
     val file = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { it?.let(model::import) }
@@ -184,6 +194,10 @@ private fun AttachButton(model: ChatViewModel, onRecord: (Recording) -> Unit) {
             Entry(R.string.attach_file, Icons.AutoMirrored.Filled.InsertDriveFile) { file.launch("*/*") }
             Entry(R.string.attach_audio, Icons.Default.AudioFile) { file.launch("audio/*") }
             Entry(R.string.attach_record, Icons.Default.Mic) { onRecord(Recording.ATTACHMENT) }
+            if (kinds.isNotEmpty()) {
+                HorizontalDivider(color = Line)
+                Entry(R.string.media_create, Icons.Default.AutoAwesome) { onCreate(kinds.first()) }
+            }
         }
     }
 }
