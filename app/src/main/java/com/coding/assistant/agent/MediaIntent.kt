@@ -19,9 +19,12 @@ object MediaIntent {
 
     fun of(request: String): MediaKind? = nouns.firstOrNull { (_, words) -> words.containsMatchIn(request) }?.first
 
-    private val opening = Regex(
+    private const val ASKING =
         "^\\W*(?:(?:hey|hi|ok|okay|now|please|can you|could you|would you|will you|i want you to|i'd like you to|go ahead and)\\W+)*" +
-            "(?:$MAKE)\\b\\s*(?:me\\s+|us\\s+)?(?:(?:a|an|the|some|another|one|new)\\s+)*(?:[\\w-]+\\s+){0,3}?(?:$NOUNS)\\b(?!\\s+(?:$NOT_A_FILE)\\b)",
+            "(?:$MAKE)\\b\\s*(?:me\\s+|us\\s+)?"
+    private val asking = Regex(ASKING, RegexOption.IGNORE_CASE)
+    private val opening = Regex(
+        "$ASKING(?:(?:a|an|the|some|another|one|new)\\s+)*(?:[\\w-]+\\s+){0,3}?(?:$NOUNS)\\b(?!\\s+(?:$NOT_A_FILE)\\b)",
         RegexOption.IGNORE_CASE,
     )
     private val otherWork = Regex(
@@ -51,8 +54,14 @@ object MediaIntent {
             else -> 0 to 0
         }
         val seconds = if (kind == MediaKind.IMAGE || kind == MediaKind.SPEECH) 0 else length.find(request)?.groupValues?.get(1)?.toInt() ?: 0
-        return MediaRequest(kind, prompt.ifBlank { request }.take(MAX_PROMPT), pathFor(request, kind), width, height, seconds)
+        val shown = kind == MediaKind.IMAGE || kind == MediaKind.VIDEO
+        val full = if (shown) listOf(subject(request), prompt).filter { it.isNotBlank() }.joinToString(". ") else prompt.ifBlank { request }
+        return MediaRequest(kind, full.take(MAX_PROMPT), pathFor(request, kind), width, height, seconds)
     }
+
+    private fun subject(request: String) = request.replace(asking, "").trim().trimEnd('.', '!', '?').take(MAX_SUBJECT)
+
+    fun shown(request: MediaRequest) = "![${request.prompt.replace(Regex("[\\[\\]\\s]+"), " ").trim()}](${request.path})"
 
     fun pathFor(text: String, kind: MediaKind): String {
         val words = Regex("[a-z0-9]+").findAll(text.lowercase()).map { it.value }.filterNot { it in FILLER }.take(5).joinToString("-").take(40)
@@ -60,6 +69,7 @@ object MediaIntent {
     }
 
     private const val MAX_PROMPT = 1_200
+    private const val MAX_SUBJECT = 400
     private val FILLER = setOf("a", "an", "the", "of", "me", "make", "create", "generate", "draw", "please", "can", "you", "image", "picture", "video", "on", "in")
 
     fun reminder(kindName: String): String =

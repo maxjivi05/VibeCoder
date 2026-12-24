@@ -91,7 +91,7 @@ class MediaTest {
         assertEquals(others, Processor.order(image, setOf(Processor.key(image, Processor.NPU)), true))
         assertNull(Processor.NPU.options(listOf("CPU\tARM", "GPUOpenCL\tAdreno")))
         val options = Processor.NPU.options(listOf("GPUOpenCL\tAdreno", "HTP0\tHexagon", "CPU\tARM"))
-        assertEquals("diffusion=HTP0,te=HTP0,vae=HTP0", options?.get("backend"))
+        assertEquals("diffusion=HTP0,te=cpu,vae=HTP0", options?.get("backend"))
         assertEquals("1", options?.get("vae_direct"))
     }
 

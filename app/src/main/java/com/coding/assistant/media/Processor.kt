@@ -4,8 +4,8 @@ enum class Processor {
     NPU, GPU, CPU;
 
     fun options(devices: List<String>): Map<String, String>? = when (this) {
-        NPU -> devices.named(hexagon)?.let { mapOf("backend" to "diffusion=$it,te=$it,vae=$it", "vae_direct" to "1") }
-        GPU -> devices.named(opencl)?.let { mapOf("backend" to "diffusion=$it,te=cpu,vae=$it") }
+        NPU -> devices.named(hexagon)?.let { drawOn(it) + ("vae_direct" to "1") }
+        GPU -> devices.named(opencl)?.let(::drawOn)
         CPU -> mapOf("backend" to "cpu")
     }
 
@@ -15,6 +15,8 @@ enum class Processor {
         private const val LARGE_PICTURE_RAM_MB = 14_000
         private val hexagon = Regex("^HTP\\d+")
         private val opencl = Regex("^(?:GPUOpenCL|OpenCL)\\d*", RegexOption.IGNORE_CASE)
+
+        private fun drawOn(device: String) = mapOf("backend" to "diffusion=$device,te=cpu,vae=$device")
 
         private fun List<String>.named(pattern: Regex) = firstNotNullOfOrNull { pattern.find(it)?.value }
 

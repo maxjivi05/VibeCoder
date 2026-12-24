@@ -80,7 +80,8 @@ model can only change its own steps and tick off the user's. It is reminded of o
 - Each file is made in a separate process (`media/MediaService.kt`), so running out of memory does not close the app. It tries
   the NPU, then the graphics chip, then the processor, as far as the model supports them. A combination that failed is skipped
   until the app is updated or **Use the NPU** is turned on again. The Models screen shows why the NPU failed.
-- FLUX.2 klein 4B and Z-Image Turbo run on the NPU, and make 1024 pixel pictures there on phones with 16 GB. Video, the smaller
+- FLUX.2 klein 4B and Z-Image Turbo run on the NPU, and make 1024 pixel pictures there on phones with 16 GB. The part that
+  reads the prompt always runs on the processor, because the NPU was only proven for another format of that file. Video, the smaller
   picture models and audio do not use it.
 - If no suitable model is downloaded, the chat offers the recommended one. Each file is created as soon as its model has
   arrived, and the chat model that was in use is loaded again.

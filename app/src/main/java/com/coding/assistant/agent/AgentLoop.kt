@@ -554,7 +554,7 @@ class AgentLoop(
                     }
                     workspace.memory.update { it.mark(step, TaskStep.DONE) }
                     failedMedia -= step.key
-                    made += "![${request.path.substringAfterLast('/')}](${request.path})"
+                    made += MediaIntent.shown(request)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {

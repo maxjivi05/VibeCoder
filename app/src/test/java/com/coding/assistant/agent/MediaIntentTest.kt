@@ -49,6 +49,15 @@ class MediaIntentTest {
     }
 
     @Test
+    fun `the picture is asked for in the user's own words first`() {
+        fun prompt(request: String, described: String) = MediaIntent.request(MediaKind.IMAGE, request, described).prompt
+        assertEquals("a photo of a game running on a phone. Two hands hold it.", prompt("make a photo of a game running on a phone.", "Two hands hold it."))
+        assertEquals("an image of a red fox", prompt("Can you please create me an image of a red fox!", ""))
+        val made = MediaIntent.request(MediaKind.IMAGE, "draw a [big]\nfox", "").copy(path = "assets/a.png")
+        assertEquals("![a big fox](assets/a.png)", MediaIntent.shown(made))
+    }
+
+    @Test
     fun `the model is told it can create media only when it can`() {
         fun prompt(creates: Boolean) = SystemPrompt.build(null, "", "", false, 8_192, creates)
         assertTrue("create_media" in prompt(true))
