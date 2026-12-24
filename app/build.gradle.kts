@@ -13,7 +13,7 @@ val releasedVersions = providers.exec {
 }.standardOutput.asText
 
 val appVersion = providers.gradleProperty("appVersion").orNull
-    ?: releasedVersions.get().lines().firstOrNull { it.isNotBlank() }?.removePrefix("v")
+    ?: releasedVersions.get().lines().firstOrNull { Regex("""v\d+\.\d+\.\d+""").matches(it) }?.removePrefix("v")
     ?: "1.0.0"
 
 val appVersionCode = Regex("""(\d{1,3})\.(\d{1,3})\.(\d{1,3})""").matchEntire(appVersion)
