@@ -1,5 +1,6 @@
 package com.coding.assistant.connectors
 
+import android.app.PendingIntent
 import android.content.Context
 import com.coding.assistant.SecretStore
 import kotlinx.coroutines.CancellationException
@@ -42,6 +43,7 @@ enum class Auth { NONE, OPTIONAL, TOKEN, SIGN_IN, GOOGLE }
 sealed interface Attempt {
     data class Running(val signingIn: Boolean) : Attempt
     data class Failed(val message: String) : Attempt
+    data object OwnKey : Attempt
 }
 
 enum class ConnectorError { INVALID_URL, DUPLICATE }
@@ -56,6 +58,7 @@ class ConnectorManager(context: Context, private val scope: CoroutineScope, priv
 
     private val http = McpClient.defaultHttp
     private val oauth = OAuth(http)
+    val google = GoogleAccess(context)
     private val refreshing = Mutex()
     private val jobs = ConcurrentHashMap<String, Job>()
     private val _attempts = MutableStateFlow<Map<String, Attempt>>(emptyMap())
@@ -98,6 +101,14 @@ class ConnectorManager(context: Context, private val scope: CoroutineScope, priv
         secrets[GOOGLE_SECRET] = secret
     }
 
+    fun signInWithGoogle(id: String, ask: suspend (PendingIntent) -> Unit) {
+        cancelSignIn()
+        work(id, signingIn = true) {
+            save(id, google.signIn(find(id).scope.orEmpty(), ask))
+            enable(id)
+        }
+    }
+
     fun signIn(id: String, page: String, open: suspend (url: String) -> Unit) {
         cancelSignIn()
         work(id, signingIn = true) {
@@ -124,7 +135,12 @@ class ConnectorManager(context: Context, private val scope: CoroutineScope, priv
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val failure = attempt { block() }.exceptionOrNull()
             if (jobs[id] !== coroutineContext[Job]) return@launch
-            _attempts.update { if (failure == null) it - id else it + (id to Attempt.Failed(failure.message ?: failure.javaClass.simpleName)) }
+            val outcome = when (failure) {
+                null, is SignInCancelled -> null
+                is OwnKeyNeeded -> Attempt.OwnKey
+                else -> Attempt.Failed(failure.message ?: failure.javaClass.simpleName)
+            }
+            _attempts.update { if (outcome == null) it - id else it + (id to outcome) }
         }
         jobs[id] = job
         job.start()
@@ -158,7 +174,9 @@ class ConnectorManager(context: Context, private val scope: CoroutineScope, priv
         val grant = secrets["$id$GRANT"]?.let { runCatching { json.decodeFromString(OAuthGrant.serializer(), it) }.getOrNull() } ?: return@withLock null
         if (!grant.expired() && grant.access != refused) return@withLock grant.access
         try {
-            oauth.refresh(grant).also { save(id, it) }.access
+            val fresh = if (grant.client.id == ConnectorCatalog.GOOGLE) google.renew(grant) else oauth.refresh(grant)
+            save(id, fresh)
+            fresh.access
         } catch (e: SignInNeeded) {
             setGrant(id, null)
             throw e

@@ -27,8 +27,9 @@ object RiskPolicy {
 
     private val online = Regex("""https?://|\b(?:curl|wget|nc|ncat|telnet|ssh|scp|ftp|ping|nslookup|dig)\b|\b(?:requests|urllib|http\.client|socket|fetch)\b""")
 
-    fun sendsOut(tool: String, args: ToolArgs): Boolean = when (tool) {
+    fun sendsOut(tool: String, args: ToolArgs, isPrivate: (connector: String) -> Boolean = { true }): Boolean = when (tool) {
         "execute_web_research" -> true
+        "use_connector" -> args.word("tool") != null && !isPrivate(args.word("connector").orEmpty())
         "run_shell_command" -> online.containsMatchIn(args.word("command").orEmpty())
         else -> false
     }
