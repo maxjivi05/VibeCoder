@@ -1,0 +1,49 @@
+name: Media engine
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["**"]
+    paths: ["media-engine/**", ".github/workflows/media-engine.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: media-engine-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pictures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    container: ghcr.io/snapdragon-toolchain/arm64-android:v0.7
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: Get the source
+        run: |
+          git init -q engine
+          git -C engine fetch -q --depth 1 https://github.com/happyyzy/stable-diffusion.cpp 1204a2d4cdebe9aae012d1e06a61e5e0a978e1c1
+          git -C engine checkout -q FETCH_HEAD
+          git -C engine submodule update -q --init --recursive --depth 1
+      - name: Build
+        run: |
+          cmake -G Ninja -S media-engine -B build -DPART=pictures -DHEXAGON=ON -DSOURCE="$PWD/engine" \
+            -DOpenCL_INCLUDE_DIR="$OPENCL_SDK_ROOT/include" -DPREBUILT_LIB_DIR=android_aarch64 \
+            -DHEXAGON_SDK_ROOT="$HEXAGON_SDK_ROOT" -DHEXAGON_TOOLS_ROOT="$HEXAGON_TOOLS_ROOT" \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_ROOT/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-27 -DANDROID_STL=c++_static -DCMAKE_BUILD_TYPE=Release
+          ninja -C build media_pictures htp-v73 htp-v75 htp-v79 htp-v81
+          mkdir out
+          cp build/libmedia_pictures.so out/
+          find build -name 'libggml-htp-v*.so' -path '*ggml-hexagon/libggml*' -exec cp {} out/ \;
+          ls -l out
+      - uses: actions/upload-artifact@v7
+        with:
+          name: media-pictures
+          path: out
+          if-no-files-found: error
+          retention-days: 30
