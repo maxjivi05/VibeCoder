@@ -304,6 +304,8 @@ Language models are downloaded from [Hugging Face](https://huggingface.co) and k
 | Project | Used for | Licence |
 | --- | --- | --- |
 | [DroidDeck](https://github.com/Droid-Deck/DroidDeck) | The approach to idle memory, and the visual style | [GPL-3.0](https://github.com/Droid-Deck/DroidDeck/blob/main/LICENSE) |
+| [FastWan 2.2 GGUF](https://huggingface.co/PatiPix/FastWan2.2-TI2V-5B-GGUF) by PatiPix and [taew2_2](https://huggingface.co/Kijai/WanVideo_comfy) by Kijai | The files of the FastWan 2.2 video model, downloaded when chosen | [Apache-2.0](https://huggingface.co/FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers) |
+| [FastVideo](https://github.com/hao-ai-lab/FastVideo) | The noise levels that FastWan video models need | [Apache-2.0](https://github.com/hao-ai-lab/FastVideo/blob/main/LICENSE) |
 | [Superpowers](https://github.com/obra/superpowers) by Jesse Vincent | Ideas in the debugging, testing and planning skills | [MIT](https://github.com/obra/superpowers/blob/main/LICENSE) |
 | [Agent Skills](https://github.com/anthropics/skills) | The `SKILL.md` format and ideas in the web design skill | [Apache-2.0](https://github.com/anthropics/skills) |
 

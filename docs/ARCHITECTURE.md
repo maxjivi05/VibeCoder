@@ -92,6 +92,15 @@ model can only change its own steps and tick off the user's. It is reminded of o
   v81 code). Its NPU libraries are in `app/src/main/assets/hexagon-pictures.zip.xz`.
   `libmedia_audio.so` is audio.cpp `v0.9.9`, on the processor. Both are built from `media-engine/`; see
   [Building](BUILDING.md). A category is shown only when its library is in the APK and the processor supports it.
+- `ui/components/ClipPlayer.kt` plays sounds and videos in the chat and the file viewer. Only one plays at a time.
+
+## Logs
+
+- A log or log zip arrives from the attach button or from another app's Share menu (`Shared.kt`). `logs/LogArchive.kt` unpacks
+  zips, and `logs/LogReader.kt` scans every line.
+- `assets/logs/droiddeck.json` holds DroidDeck's known problems, start-up steps and harmless lines. The scan states a verdict and
+  how the session ended, so the chat model does not have to judge that alone.
+- A DroidDeck log always loads the DroidDeck skills. Other logs load the general log guide.
 
 ## Skills
 
