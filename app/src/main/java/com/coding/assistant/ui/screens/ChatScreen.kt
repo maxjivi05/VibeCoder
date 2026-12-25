@@ -492,7 +492,7 @@ private fun ChatHeader(app: MainApplication, state: AgentState, showShell: Boole
             }
         }
         StatusStrip(
-            state.contextUtilization, state.isCompressing, app.engine.contextTokens, usage,
+            state.contextUtilization, state.isCompressing, if (app.engine.knowsContext) app.engine.contextTokens else 0, usage,
             app.engine.activeBackend != "CPU", perf.decodeTps,
         )
     }

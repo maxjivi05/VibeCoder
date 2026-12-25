@@ -86,6 +86,8 @@ class LlamaEngine(
 
     val currentModelPath: String get() = activeModelPath
 
+    val knowsContext: Boolean get() = loadedContext > 0
+
     val contextTokens: Int get() = loadedContext.takeIf { it > 0 } ?: MemoryPlanner.MIN_CONTEXT
 
     val genTokens: Int

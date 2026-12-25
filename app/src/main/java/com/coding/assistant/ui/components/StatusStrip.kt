@@ -47,10 +47,11 @@ fun StatusStrip(
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         val bar = Modifier.fillMaxWidth().height(3.dp)
         if (isCompressing) LinearProgressIndicator(bar, color = Accent, trackColor = Line)
-        else LinearProgressIndicator({ fraction }, bar, color = color, trackColor = Line, gapSize = 0.dp, drawStopIndicator = {})
+        else LinearProgressIndicator({ if (contextWindow > 0) fraction else 0f }, bar, color = color, trackColor = Line, gapSize = 0.dp, drawStopIndicator = {})
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(
                 if (isCompressing) stringResource(R.string.compressing)
+                else if (contextWindow <= 0) ""
                 else stringResource(R.string.context_usage, (utilization * 100).toInt(), shortTokens(contextWindow)),
                 style = MaterialTheme.typography.labelSmall, color = TextTertiary, maxLines = 1,
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),

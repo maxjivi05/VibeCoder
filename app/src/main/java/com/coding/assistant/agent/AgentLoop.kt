@@ -367,7 +367,7 @@ class AgentLoop(
         return pasted.pack?.skills ?: listOf(LogReader.GENERAL)
     }
 
-    val logRoom: Int get() = (engine.contextTokens * LOG_SHARE).toInt().coerceIn(LOG_LEAST, LOG_MOST)
+    val logRoom: Int get() = if (!engine.knowsContext) LOG_USUAL else (engine.contextTokens * LOG_SHARE).toInt().coerceIn(LOG_LEAST, LOG_MOST)
 
     private suspend fun note(text: String) {
         appendThinking(text.take(MAX_SHOWN_RESULT))
@@ -948,6 +948,7 @@ class AgentLoop(
         const val PROMPT_TOKENS = 260
         const val LOG_SHARE = 0.6
         const val LOG_LEAST = 3_000
+        const val LOG_USUAL = 8_000
         const val LOG_MOST = 12_000
         const val SPEECH_TOKENS = 1_600
         const val LABEL_TOKENS = 8
