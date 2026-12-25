@@ -57,7 +57,7 @@
 - ✅ **Tasks**: see what is planned, add your own tasks, and keep or remove the quality check.
 
 - 🩺 **Log help**: share a log or log zip from an app to VibeCoder. It scans every line and explains the cause and the fix. DroidDeck
-  logs are recognised, with a guide to its known problems.
+  logs are recognised, compared with its known problems and matched to fixes on its GitHub.
 - 🧠 **Skills**: 19 included guides, from web design and debugging to study guides. Add your own.
 - ⏰ **Schedule**: run tasks once, daily, weekly or monthly, also while the app is closed.
 - 🔌 **Connectors**: Gmail, Calendar, Drive, Notion and more, or any MCP server.

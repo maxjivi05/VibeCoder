@@ -202,7 +202,8 @@
    "layer": "GPU driver",
    "meaning": "The chosen Turnip driver does not know this Adreno GPU.",
    "fix": "Graphics drivers: choose Auto, or a newer driver pair that lists this Adreno model.",
-   "severity": "fatal"
+   "severity": "fatal",
+   "search": "incompatible Turnip"
   },
   {
    "id": "driver-ignored",
@@ -226,7 +227,8 @@
    "layer": "GPU driver",
    "meaning": "The GPU driver was lost while gamescope was drawing (device lost).",
    "fix": "Turn off Zero-copy presentation, set a Frame limit, set Graphics drivers to Auto, then start again.",
-   "severity": "fatal"
+   "severity": "fatal",
+   "search": "device lost"
   },
   {
    "id": "vk-device-lost",
@@ -378,7 +380,8 @@
    "layer": "Steam client",
    "meaning": "A Chromium based window (Steam or a launcher) could not use the GPU and quit.",
    "fix": "Set Graphics drivers to Auto and restart the session.",
-   "severity": "problem"
+   "severity": "problem",
+   "search": "webhelper GPU process"
   },
   {
    "id": "no-system-bus",
@@ -416,9 +419,9 @@
    "id": "session-failed",
    "pattern": "\"event\"\\s*:\\s*\"session\\.failed\"",
    "layer": "app",
-   "meaning": "The app marked the session as failed. The code field says which part.",
+   "meaning": "The app marked the session as failed. This is the result, not the cause; the code field says which part.",
    "fix": "Read code and message on this line, then look at the end of session.log.",
-   "severity": "fatal"
+   "severity": "problem"
   },
   {
    "id": "runtime-failed",
@@ -442,7 +445,7 @@
    "layer": "network",
    "meaning": "Android could not confirm internet access. Often a Wi-Fi sign-in page.",
    "fix": "Open a browser and sign in to the Wi-Fi, or use another network.",
-   "severity": "problem"
+   "severity": "info"
   },
   {
    "id": "low-memory-exit",
@@ -458,7 +461,7 @@
    "layer": "app",
    "meaning": "The Android app itself crashed or hung in an earlier session.",
    "fix": "Update DroidDeck. Share the log of the session that crashed, with crash.log.",
-   "severity": "problem"
+   "severity": "info"
   },
   {
    "id": "app-crash-file",
@@ -474,7 +477,8 @@
    "layer": "app",
    "meaning": "The app was killed or crashed; it did not close normally.",
    "fix": "Look for LOW_MEMORY or CRASH in the next device.txt, and the last Memory line in app.log.",
-   "severity": "problem"
+   "severity": "problem",
+   "search": "session killed memory"
   },
   {
    "id": "zram-full",
@@ -490,7 +494,8 @@
    "layer": "Android",
    "meaning": "Android's low memory killer ended a game or Steam process.",
    "fix": "Lower textures, close other apps, lower Graphics memory limit in Settings > Performance.",
-   "severity": "fatal"
+   "severity": "fatal",
+   "search": "low memory kill"
   },
   {
    "id": "phantom-kill",
@@ -706,7 +711,8 @@
    "layer": "VKD3D-Proton",
    "meaning": "The game wants a DirectX 12 feature this GPU or driver does not offer.",
    "fix": "Update DroidDeck to 0.9.0 and use its newest DroidDeck-Proton (adds feature level 12_0 on Adreno 740 and older). Else pick DirectX 11 in the game.",
-   "severity": "fatal"
+   "severity": "fatal",
+   "search": "D3D12 feature level"
   },
   {
    "id": "dxvk-keyed-mutex",
@@ -730,7 +736,8 @@
    "layer": "Wine",
    "meaning": "A game video could not play. Fixed for DroidDeck-Proton in 0.6.9.",
    "fix": "Update the Linux runtime and DroidDeck-Proton.",
-   "severity": "problem"
+   "severity": "problem",
+   "search": "cutscenes videos"
   },
   {
    "id": "fex-missing",
@@ -762,7 +769,8 @@
    "layer": "anti-cheat",
    "meaning": "The game has anti-cheat, but a part it needs is missing. Online play will likely fail.",
    "fix": "Wait for the x86-64 DroidDeck-Proton and anti-cheat runtime downloads, then start the game again.",
-   "severity": "problem"
+   "severity": "problem",
+   "search": "anti-cheat"
   },
   {
    "id": "anticheat-module",
@@ -770,7 +778,8 @@
    "layer": "anti-cheat",
    "meaning": "Easy Anti-Cheat could not load.",
    "fix": "Update to 0.9.0 or newer and use x86-64 DroidDeck-Proton. Some games block Linux on purpose.",
-   "severity": "fatal"
+   "severity": "fatal",
+   "search": "Easy Anti-Cheat"
   },
   {
    "id": "vac-insecure",
@@ -784,17 +793,17 @@
    "id": "steam-other-session",
    "pattern": "waiting for user response to KickingOtherSession",
    "layer": "Steam client",
-   "meaning": "The same Steam account is in a game on another device.",
+   "meaning": "Steam asked whether to close the same account's game on another device. Only a problem if the launch stops there.",
    "fix": "Close the game there, or accept the prompt, or use Offline mode.",
-   "severity": "problem"
+   "severity": "info"
   },
   {
    "id": "steam-cloud-pending",
    "pattern": "pendingcloudsessions",
    "layer": "Steam client",
-   "meaning": "Another device has not finished uploading saves.",
+   "meaning": "Steam asked about cloud saves from another device. Only a problem if the launch stops there.",
    "fix": "Answer the cloud prompt in Steam, or let the other device sync first.",
-   "severity": "problem"
+   "severity": "info"
   },
   {
    "id": "steam-drm-55",
@@ -810,7 +819,8 @@
    "layer": "Steam client",
    "meaning": "Steam gave up on starting the game. The words after it name the step.",
    "fix": "Verify the game files in Steam and start again. Read the step name for the next clue.",
-   "severity": "fatal"
+   "severity": "problem",
+   "clearedBy": "LaunchApp changed task to Completed"
   },
   {
    "id": "steam-realm-mismatch",
@@ -843,6 +853,51 @@
    "meaning": "This device's kernel lacks the memory type Remote Play video uses, so it stays on loading.",
    "fix": "No setting fixes this. Report the device model and kernel version.",
    "severity": "problem"
+  },
+  {
+   "id": "gpu-not-adreno",
+   "pattern": "^GPU\\s.*Not an Adreno GPU",
+   "layer": "GPU driver",
+   "meaning": "This is not an Adreno GPU. The app version of the log had no driver for it.",
+   "fix": "Update DroidDeck: Mali support came with MaliBridge in 0.7.0. Then Options > Display > Graphics drivers: Auto.",
+   "severity": "problem",
+   "search": "MaliBridge Mali support"
+  },
+  {
+   "id": "flatpak-statx",
+   "pattern": "statx didn't return all required fields",
+   "layer": "desktop",
+   "meaning": "Flatpak cannot install apps, because this device's older kernel leaves out data it needs.",
+   "fix": "Update DroidDeck to 0.5.0 or newer, then install again.",
+   "severity": "problem",
+   "search": "flatpak statx"
+  },
+  {
+   "id": "runtime-library-missing",
+   "pattern": "(?:Failed to load plugin: '|error while loading shared libraries: )lib(?!decor)\\S+: cannot open shared object file",
+   "layer": "runtime",
+   "meaning": "A library is missing from the Linux runtime. Seen after a runtime or desktop install was interrupted, or with a faulty runtime version.",
+   "fix": "If a desktop install was started, open Desktop and let it finish. Then update DroidDeck, and use Settings > Overview > Linux runtime > Repair runtime.",
+   "severity": "problem",
+   "search": "missing library runtime"
+  },
+  {
+   "id": "vulkan-module",
+   "pattern": "Failed to load vulkan module|vkCreateInstance failed",
+   "layer": "gamescope",
+   "meaning": "Vulkan itself did not load, usually because a library is missing from the Linux runtime or the driver package is damaged.",
+   "fix": "Update DroidDeck, let an unfinished desktop install finish, then Repair runtime. Graphics drivers: Auto.",
+   "severity": "fatal",
+   "search": "vkCreateInstance runtime"
+  },
+  {
+   "id": "socket-path-long",
+   "pattern": "socket path .* exceeds 108 bytes|wayland socket: File name too long",
+   "layer": "gamescope",
+   "meaning": "The app is on adopted or external storage, and that makes a socket path too long, so gamescope cannot start.",
+   "fix": "Update DroidDeck to 0.3.0 or newer, or move the app to internal storage.",
+   "severity": "fatal",
+   "search": "adopted storage"
   }
  ],
  "detailLines": [
@@ -883,7 +938,8 @@
   "killed by the system leaves its trace",
   "No GL error checks",
   "\\bcrash\\.log$",
-  "setting env var"
+  "setting env var",
+  "ThreadGetProcessExitCode: no such process"
  ],
  "endings": [
   {
@@ -907,5 +963,242 @@
    "label": "Steam ended with an error code. The cause is above that line."
   }
  ],
- "openEnding": "The log was saved while the session was still running. A missing exit line is normal here and does not mean that anything was killed."
+ "openEnding": "The log was saved while the session was still running. A missing exit line is normal here and does not mean that anything was killed.",
+ "repository": "Droid-Deck/DroidDeck",
+ "version": "^Version\\s+(\\d+(?:\\.\\d+)+)",
+ "sessionFile": "session.log",
+ "started": "== droiddeck-session \\w+ (\\w{3}) +(\\d{1,2}) (\\d\\d:\\d\\d:\\d\\d) \\S+ (\\d{4})",
+ "closing": "== steam: the app asked for a clean exit",
+ "launches": {
+  "start": "Game process added : AppID (\\d+) \"(.*)",
+  "end": "Game process removed: AppID (\\d+)",
+  "step": "GameAction \\[AppID (\\d+), ActionID \\d+\\] : LaunchApp (.*)",
+  "runner": "droiddeck-proton: components: checked .* in (.+) for app (\\d+)",
+  "window": "== focused app: (\\d+)",
+  "ignored": [
+   "769",
+   "0"
+  ]
+ },
+ "topics": [
+  {
+   "pattern": "arc raiders|helldivers|fortnite|apex legends|battlefield|valorant|rust\\b|dayz|easy anti|\\beac\\b|battleye|anti.?cheat",
+   "words": [
+    "anti-cheat",
+    "EAC",
+    "BattlEye"
+   ]
+  },
+  {
+   "pattern": "mouse|cursor|pointer|camera",
+   "words": [
+    "mouse",
+    "cursor",
+    "pointer"
+   ]
+  },
+  {
+   "pattern": "controller|gamepad|joystick|trigger|button|\\bpad\\b|steam input",
+   "words": [
+    "gamepad",
+    "controller",
+    "input"
+   ]
+  },
+  {
+   "pattern": "rumble|vibrat",
+   "words": [
+    "rumble",
+    "vibration"
+   ]
+  },
+  {
+   "pattern": "touch",
+   "words": [
+    "touch",
+    "trackpad",
+    "pointer"
+   ]
+  },
+  {
+   "pattern": "keyboard|typing|text input",
+   "words": [
+    "keyboard",
+    "IBus",
+    "text"
+   ]
+  },
+  {
+   "pattern": "slow|lag|fps|performance|stutter|tank|choppy|frame ?rate|overheat|\\bhot\\b",
+   "words": [
+    "performance",
+    "lag",
+    "stutter"
+   ]
+  },
+  {
+   "pattern": "sound|audio|crackl|voice",
+   "words": [
+    "audio",
+    "sound",
+    "DirectAudio"
+   ]
+  },
+  {
+   "pattern": "cutscene|video|movie|intro",
+   "words": [
+    "cutscenes",
+    "videos",
+    "media"
+   ]
+  },
+  {
+   "pattern": "abrupt|suddenly|kicked|closes? (?:it|to home)|session (?:crash|end|kill)|random(?:ly)? (?:crash|clos)|low.?memory",
+   "words": [
+    "memory",
+    "killed",
+    "reclaim"
+   ]
+  },
+  {
+   "pattern": "behind|focus",
+   "words": [
+    "focus",
+    "focused",
+    "window"
+   ]
+  },
+  {
+   "pattern": "sd.?card|usb drive|external|storage|library folder|second library",
+   "words": [
+    "storage",
+    "card",
+    "library"
+   ]
+  },
+  {
+   "pattern": "flatpak",
+   "words": [
+    "flatpak",
+    "bubblewrap"
+   ]
+  },
+  {
+   "pattern": "desktop|kde|plasma",
+   "words": [
+    "desktop",
+    "KWin",
+    "KDE"
+   ]
+  },
+  {
+   "pattern": "x86|x64|\\bfex\\b",
+   "words": [
+    "x86-64",
+    "FEX",
+    "client"
+   ]
+  },
+  {
+   "pattern": "mali|dimensity|mediatek|exynos|xclipse|tensor",
+   "words": [
+    "Mali",
+    "MaliBridge",
+    "PanVK"
+   ]
+  },
+  {
+   "pattern": "turnip|driver|unsupported gpu|chip_id",
+   "words": [
+    "Turnip",
+    "driver",
+    "incompatible"
+   ]
+  },
+  {
+   "pattern": "ray ?tracing|directx ?12|dx12|d3d12",
+   "words": [
+    "D3D12",
+    "VKD3D",
+    "raytracing"
+   ]
+  },
+  {
+   "pattern": "flicker|corrupt|artifact|glitch",
+   "words": [
+    "flicker",
+    "corruption",
+    "UBWC"
+   ]
+  },
+  {
+   "pattern": "screen shar|stream|remote play|sunshine|moonlight|rdp|steam link",
+   "words": [
+    "stream",
+    "capture",
+    "PipeWire"
+   ]
+  },
+  {
+   "pattern": "epic|gog|xbox|game ?pass|amazon|itch|ubisoft|battle\\.?net|\\bea\\b|launcher",
+   "words": [
+    "store",
+    "launcher",
+    "sign-in"
+   ]
+  },
+  {
+   "pattern": "not (?:listed|show|appear)|missing games?|non.?steam|shortcut|added games?",
+   "words": [
+    "shortcut",
+    "library",
+    "account"
+   ]
+  },
+  {
+   "pattern": "\\bcores?\\b|affinity",
+   "words": [
+    "cores",
+    "affinity",
+    "topology"
+   ]
+  },
+  {
+   "pattern": "restart|loop",
+   "words": [
+    "restart",
+    "loop"
+   ]
+  },
+  {
+   "pattern": "download|install|update",
+   "words": [
+    "install",
+    "download",
+    "update"
+   ]
+  },
+  {
+   "pattern": "vr\\b|quest",
+   "words": [
+    "Quest",
+    "OpenXR",
+    "SteamVR"
+   ]
+  },
+  {
+   "pattern": "cloud|save",
+   "words": [
+    "cloud",
+    "saves"
+   ]
+  },
+  {
+   "pattern": "rotat|orientation|portrait|landscape",
+   "words": [
+    "orientation",
+    "rotation"
+   ]
+  }
+ ]
 }

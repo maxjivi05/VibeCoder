@@ -45,6 +45,7 @@ import com.coding.assistant.monitor.ResourceMonitor
 import com.coding.assistant.net.Web
 import com.coding.assistant.permissions.PermissionManager
 import com.coding.assistant.ui.TaskGuard
+import com.coding.assistant.logs.KnownReports
 import com.coding.assistant.logs.LogPack
 import com.coding.assistant.logs.LogReader
 import com.coding.assistant.media.MediaStudio
@@ -177,7 +178,7 @@ class MainApplication : Application() {
                 WebResearchTool(web, workspace, token),
                 UseConnector(connectors) { workspace.resultLimit },
                 UseSkill({ skills.enabled }) { agent.chooser.load(it) },
-                ReviewLog(workspace, logs) { agent.chooser.require(it) },
+                ReviewLog(workspace, logs, { agent.chooser.require(it) }) { agent.reportsFor(it) },
                 CreateMedia(workspace) { media.kinds },
             ),
         )
@@ -200,6 +201,7 @@ class MainApplication : Application() {
             isPrivate = connectors::isPrivate,
             media = media,
             logs = logs,
+            reports = KnownReports(web, token),
         )
     }
 

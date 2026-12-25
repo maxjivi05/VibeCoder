@@ -16,7 +16,9 @@ import com.coding.assistant.ai.ModelReply
 import com.coding.assistant.db.ContextSnapshotEntity
 import com.coding.assistant.db.SessionEntity
 import com.coding.assistant.db.ToolLogEntity
+import com.coding.assistant.logs.KnownReports
 import com.coding.assistant.logs.LogReader
+import com.coding.assistant.logs.LogResearch
 import com.coding.assistant.media.MediaStudio
 import com.coding.assistant.schedule.ScheduledTask
 import com.coding.assistant.skills.SkillStore
@@ -80,6 +82,7 @@ class AgentLoop(
     private val isPrivate: (connector: String) -> Boolean,
     private val media: MediaStudio,
     private val logs: LogReader,
+    reports: KnownReports,
 ) {
     private val compressor = ContextCompressor(CompactionTiming { engine.perf.value.prefillTps }, workspace::unreadBeside)
     private val power = SparePower(context)
@@ -88,6 +91,7 @@ class AgentLoop(
         val call = tools.resolve(WEB, mapOf("query" to query, "deep" to true)) ?: return@Research ToolResult.Error("No web access")
         tools.execute(call).also { if (it is ToolResult.Success) collectSources(call.args, it.output) }
     }
+    private val logResearch = LogResearch(aside, reports) { showSide(WEB, it) }
     val chooser = SkillChooser(aside) { skills.enabled }
     private val interpreter = FunctionCallingInterpreter()
     private val scope = CoroutineScope(
@@ -361,6 +365,17 @@ class AgentLoop(
         appendThinking("▸ $tool $detail".trim())
     }
 
+    suspend fun reportsFor(review: String): String? {
+        val pack = logs.packIn(review)?.takeIf { !sawPrivateData } ?: return null
+        return logResearch.look(pack, session.getHistory().lastOrNull { it.role == MessageRole.USER }?.content.orEmpty(), review)
+    }
+
+    private suspend fun lookUpLog(request: String): String? {
+        val pasted = session.getHistory().lastOrNull { LogReader.TITLE in it.content && it.role != MessageRole.USER }?.content?.takeIf { LogReader.TITLE !in request }
+        val pack = logs.packFor(pasted ?: request) ?: return research.begin(effort, request)
+        return logResearch.look(pack, request, pasted ?: request)
+    }
+
     private suspend fun logGuides(request: String): List<String> {
         val pasted = withContext(Dispatchers.IO) { logs.reviewPasted(request, logRoom, context.cacheDir) } ?: return logs.skillsFor(request)
         note(pasted.text)
@@ -391,21 +406,24 @@ class AgentLoop(
         var emptyReplies = 0
         var stale = 0
         val seen = SeenResults(workspace)
-        val pace = StepLimit(workspace)
         val rereads = RereadGuard(workspace)
         refreshContext()
         compressIfNeeded(force = false)
         val wanted = if (resumed) null else MediaIntent.only(request)?.let { judged(it, request) }?.takeIf { it in media.kinds }
+        val earlier = session.getHistory().size
         val guides = if (resumed || wanted != null) emptyList() else logGuides(request)
+        val sharedLog = LogReader.TITLE in request || session.getHistory().drop(earlier).any { LogReader.TITLE in it.content }
+        val inRepository = workspace.project?.let { File(it, ".git").exists() } == true
+        val pace = StepLimit(workspace, StepLimit.LOG_READS.takeIf { sharedLog && !inRepository })
         val smallTalk = resumed || wanted == null && guides.isEmpty() && aside.isSmallTalk(request)
         var reminded = resumed
         if (!smallTalk && wanted == null) {
             showSide(SKILL)
             if (guides.isEmpty()) chooser.choose(effort.skills)?.let { note(it) } else chooser.require(guides)?.let { note(it) }
         }
-        val researches = !smallTalk && !sawPrivateData && guides.isEmpty() && (wanted == null || MediaIntent.needsFacts(wanted, request))
+        val researches = !smallTalk && !sawPrivateData && (wanted == null || MediaIntent.needsFacts(wanted, request))
         if (researches) workspace.memory.update { it.with(TaskStep(WEB, TaskStep.ACTIVE, TaskKind.RESEARCH)) }
-        val found = if (researches) research.begin(effort, request) else null
+        val found = if (!researches) null else if (guides.isEmpty()) research.begin(effort, request) else lookUpLog(request)
         workspace.memory.update { if (found == null) it.without(TaskKind.RESEARCH) else it.mark(TaskKind.RESEARCH, TaskStep.DONE) }
         if (found != null) note(found)
         if (wanted != null) return createOnly(wanted, request)
@@ -417,7 +435,7 @@ class AgentLoop(
             }
             session.ensureFitsContext(engine.promptBudgetTokens)
 
-            val result = generate()
+            val result = if (pace.mustAnswer) generate(StepLimit.ANSWER_NOW, StepLimit.ANSWER_START) else generate()
             val output = result.reply ?: ModelOutput.parse(result.text).let { ModelReply(it.answer, it.thinking) }
             appendThinking(output.thinking)
             if (output.content.isBlank() && output.calls.isEmpty()) {
@@ -646,20 +664,20 @@ class AgentLoop(
         if (pages.isNotEmpty()) session.recountTokens()
     }
 
-    private suspend fun generate(): LlamaEngine.GenerationResult {
+    private suspend fun generate(note: String = "", start: String = ""): LlamaEngine.GenerationResult {
         _state.update { it.copy(streamingText = "") }
-        val partial = StringBuilder()
+        val partial = StringBuilder(start)
         val earlierThinking = _state.value.thinkingText
         var lastEmit = 0L
         var structured = false
         return engine.generate(
-            prompt = session.buildPrompt(),
+            prompt = session.buildPrompt(note, think = start.isEmpty(), replyStart = start),
             mediaPaths = session.collectMediaPaths(),
             keepHeadTokens = session.systemTokenCount(),
             onPartial = { reply ->
                 structured = true
                 val call = reply.calls.lastOrNull()
-                showProgress(reply.content, call?.name, joinThinking(earlierThinking, reply.thinking))
+                showProgress(start + reply.content, call?.name, joinThinking(earlierThinking, reply.thinking))
                 _state.update { it.copy(writing = call?.takeIf { it.name == CutOffWrite.TOOL }?.let { CutOffWrite.progress(it.arguments) }) }
             },
         ) { piece ->
@@ -671,7 +689,8 @@ class AgentLoop(
                 val output = ModelOutput.parse(partial.toString())
                 showProgress(output.answer, null, joinThinking(earlierThinking, output.thinking))
             }
-        }.also { _state.update { it.copy(thinkingText = earlierThinking, currentTool = null, writing = null) } }
+        }.let { StepLimit.withStart(it, start) }
+            .also { _state.update { it.copy(thinkingText = earlierThinking, currentTool = null, writing = null) } }
     }
 
     private fun showProgress(text: String, tool: String?, thinking: String) = _state.update {

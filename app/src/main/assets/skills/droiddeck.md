@@ -67,9 +67,28 @@ Exit codes: 0 ok, 2 bad use, 3 ADB, 4 session, 5 timeout, 6 file, 7 debugging to
 Use it to repeat a fault, change ONE thing, and compare logs.
 
 ## How to answer
-Start from the VERDICT and KNOWN PROBLEMS of the log review: they come from checked rules. Answer in the chat, short, without writing a file.
-1. What happened, in one or two sentences, with the log line (file and line number) that proves it.
-2. Why, marked as certain or likely.
-3. The fix as numbered steps, most likely first, with the exact setting names from this guide.
-4. What to send next if that doesn't help.
-If the review lists several problems, find the one that came first or stopped the launch; the later ones often follow from it. A healthy log is a valid answer: say so.
+Decide in this order:
+1. **What did the user say went wrong?** Answer that. Every log also has old, harmless or unrelated errors.
+2. **Known reports and fixes** (when given): one about the same game or the same symptom is the best evidence. If its fix is in a newer version than the log's, "update to version X" is step 1.
+3. **Verdict and known problems of the scan**: use one only if it explains what the user saw.
+4. **Game starts**: did a process start, how long did it run, did its window come to the front? "Window never came to the front" with sound means a focus problem, not a crash.
+5. Nothing fits: say plainly that the log does not show the cause, name the most useful next test, and ask for what is missing. That is a good answer; a guess sold as fact is not.
+
+The review already scanned every line: read at most two or three short parts of the log around the lines it names, then answer. The dev harness is for developers; do not send a normal user there.
+
+Good rules:
+- The user names an exact error and a report or fix has the same words: that is the answer, even if this log shows something else or came from another try.
+- "Killed" with an empty crash log during a heavy game on a phone with 12 GB or less: Android most likely freed memory. Say likely.
+- An online game with anti-cheat (Arc Raiders, Helldivers 2 and most online shooters) that starts and then closes or stays black: the anti-cheat is the first suspect, even without a line. It cannot run before 0.8.0. From 0.8.0 use x86-64 DroidDeck-Proton; some games still refuse Linux.
+- Two DroidDeck versions behave differently: name the newer fix, not a setting.
+- Never advise a new Android kernel, rooting or changing system files.
+
+Do not blame memory, heat, storage or the driver without such a reason. An old app version is a real finding: most reported faults are fixed in later ones.
+
+Write it in the chat, short, without a file:
+- **Cause**: one or two sentences, certain or likely, with the log line (file and number) or the report link. Or: "This log does not show the cause", plus what it does rule out.
+- **Fix**: at most four numbered steps, most likely first, with exact setting names from this guide. Never name a setting that this guide does not have. Updating comes first when the log's version is old. Only steps that fit this fault.
+- **If that doesn't help**: one thing to test or send.
+A process that ran a few seconds and ended is a crash or exit of the game, not a kill by Android, unless a line says so.
+`ThreadGetProcessExitCode: no such process N - 10` is in nearly every healthy log. The 10 is not a signal or an exit code, and the line does not mean anything was killed.
+Little free RAM in `device.txt` is not proof of a memory kill. Offer the memory settings, `Child-process limit` or closing apps only when the scan or a line names a kill.

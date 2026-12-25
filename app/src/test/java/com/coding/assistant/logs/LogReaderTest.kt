@@ -49,8 +49,8 @@ class LogReaderTest {
     @Test
     fun `the verdict names the cause and how the session ended`() {
         fun verdict(vararg lines: String) = reader.review("session.log", session(*lines), 8_000).text.substringAfter("VERDICT").substringBefore("KNOWN PROBLEMS")
-        verdict("== focused app: 769").let { assertTrue(it, "looks healthy" in it && "still running" in it) }
-        verdict("failed to find physical device", "== steam exited rc=0").let { assertTrue(it, "What went wrong" in it && "session.log:3" in it && "about Steam only" in it) }
+        verdict("== focused app: 769").let { assertTrue(it, "None of the known problems" in it && "still running" in it) }
+        verdict("failed to find physical device", "== steam exited rc=0").let { assertTrue(it, "Serious, stopped something" in it && "session.log:3" in it && "about Steam only" in it) }
         assertTrue("was killed" in verdict("This session's process ended without running its own teardown - killed by"))
     }
 
@@ -99,5 +99,61 @@ class LogReaderTest {
         assertEquals("steam exited rc=", LineRule.anchorOf("""steam exited rc=(?:1|2)\b"""))
         assertEquals("", LineRule.anchorOf("lost device|device lost"))
         assertTrue(LineRule("a[(]bc defgh").matches("A(bc defgh", "a(bc defgh"))
+    }
+
+    private fun folder(name: String, files: Map<String, String>): java.io.File {
+        val root = folder.newFolder(name)
+        files.forEach { (path, text) -> java.io.File(root, path).apply { parentFile!!.mkdirs(); writeText(text) } }
+        return root
+    }
+
+    private val header = "== droiddeck-session Tue Oct 20 20:55:29 EDT 2026 mode=steam"
+
+    @Test
+    fun `lines from earlier sessions are not blamed`() {
+        val old = "[2026-10-18 10:00:00] GameAction [AppID 5, ActionID 1] : LaunchApp changed task to Failed with \"\"\nundated line of that time, Too many open files"
+        val now = "[2026-10-20 20:56:00] GameAction [AppID 5, ActionID 2] : LaunchApp changed task to Failed with \"\""
+        val before = reader.review("DroidDeck-a.zip", folder("a", mapOf("session.log" to header, "steam/console_log.txt" to old)), 8_000).text
+        assertTrue(before, "Steam gave up" !in before && "file handles" !in before)
+        val current = reader.review("DroidDeck-b.zip", folder("b", mapOf("session.log" to header, "steam/console_log.txt" to "$old\n$now")), 8_000).text
+        assertTrue(current, "Steam gave up" in current)
+        val solved = "$now\n[2026-10-20 20:57:00] GameAction [AppID 5, ActionID 3] : LaunchApp changed task to Completed with \"\""
+        assertTrue("Steam gave up" !in reader.review("DroidDeck-c.zip", folder("c", mapOf("session.log" to header, "steam/console_log.txt" to solved)), 8_000).text)
+    }
+
+    @Test
+    fun `the newest session of a zip is reviewed`() {
+        val text = reader.review("DroidDeck-d.zip", folder("d", mapOf(
+            "2026-10-19-01-steam/session.log" to "== droiddeck-session Mon Oct 19 20:55:29 EDT 2026 mode=steam\nfailed to find physical device",
+            "2026-10-20-01-steam/session.log" to header,
+        )), 8_000).text
+        assertTrue(text, "covers the newest, 2026-10-20-01-steam" in text && "no usable Vulkan driver" !in text)
+    }
+
+    @Test
+    fun `game starts tell how long a game ran and whether it was seen`() {
+        val console = """
+            [2026-10-20 20:56:00] Game process added : AppID 77 "/root/reaper SteamLaunch AppId=77 -- '/root/.local/share/Steam/steamapps/common/Proton 11/proton' '/root/.local/share/Steam/steamapps/common/Slow Racer/racer.exe'"
+            [2026-10-20 20:56:01] Game process added : AppID 77 "child"
+            [2026-10-20 20:56:20] Game process removed: AppID 77 "child"
+            [2026-10-20 20:56:45] Game process removed: AppID 77 "/root/reaper"
+            [2026-10-20 20:57:00] GameAction [AppID 88, ActionID 1] : LaunchApp waiting for user response to ShowInterstitials ""
+        """.trimIndent()
+        val session = "$header\ndroiddeck-proton: components: checked 4 file(s) in DroidDeck-Proton 11 for app 77\n== focused app: 77 (touch mode unset)"
+        val text = reader.review("DroidDeck-e.zip", folder("e", mapOf("session.log" to session, "steam/console_log.txt" to console)), 8_000).text
+        assertTrue(text, "- Slow Racer (77) with DroidDeck-Proton 11: it ran 45 seconds, then ended; its window came to the front" in text)
+        assertTrue(text, "App 88: no game process was started; the last launch step was: waiting for user response to ShowInterstitials" in text)
+        assertEquals("Slow Racer", LogReader.lastGameIn(text))
+    }
+
+    @Test
+    fun `noise after a clean exit is not a problem`() {
+        val text = reader.review("session.log", session("== steam: the app asked for a clean exit", "== steam exited rc=134"), 8_000).text
+        assertTrue(text, "Steam aborted itself" !in text)
+    }
+
+    @Test
+    fun `the complaint is separated from the attached log`() {
+        assertEquals("My mouse is gone", LogReader.complaintIn("My mouse is gone\n\nAttached file /a/b.zip:\n```\nLOG REVIEW DroidDeck: x\nmore\n```"))
     }
 }

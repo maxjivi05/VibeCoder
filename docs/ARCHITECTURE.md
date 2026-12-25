@@ -100,7 +100,13 @@ model can only change its own steps and tick off the user's. It is reminded of o
   zips, and `logs/LogReader.kt` scans every line.
 - `assets/logs/droiddeck.json` holds DroidDeck's known problems, start-up steps and harmless lines. The scan states a verdict and
   how the session ended, so the chat model does not have to judge that alone.
+- Only the newest session of a zip is judged. Steam's own logs run over many days, so lines from before the session started are
+  skipped, and so is noise after a clean exit. The review also lists each game start: how long it ran and whether its window was seen.
 - A DroidDeck log always loads the DroidDeck skills. Other logs load the general log guide.
+- `logs/LogResearch.kt` then searches the app's own GitHub reports with single keywords, first in the weeks after the version of the log. `logs/KnownReports.kt` ranks them, leaves out
+  abandoned fixes, and works out which release first had each fix, so the answer can say which version to update to. Logs from
+  other apps use the normal web research.
+- After a shared log, `StepLimit` allows a few more file reads and then asks for the answer, unless a repository is open.
 
 ## Skills
 
