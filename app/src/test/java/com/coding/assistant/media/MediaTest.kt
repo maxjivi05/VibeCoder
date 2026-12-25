@@ -26,8 +26,9 @@ class MediaTest {
         assertEquals("z-image-turbo", top(MediaKind.IMAGE, 16_000, RankGoal.CAPABLE))
         assertEquals("sdxs-512", top(MediaKind.IMAGE, 16_000, RankGoal.FASTEST))
         assertEquals("dreamshaper-8-lcm", top(MediaKind.IMAGE, 7_400, RankGoal.CAPABLE))
-        assertEquals("fastwan-1.3b", top(MediaKind.VIDEO, 16_000, RankGoal.BEST))
-        assertEquals("wan2.2-5b", top(MediaKind.VIDEO, 24_000, RankGoal.CAPABLE))
+        assertEquals("fastwan-2.2-5b", top(MediaKind.VIDEO, 16_000, RankGoal.BEST))
+        assertEquals("fastwan-1.3b", top(MediaKind.VIDEO, 12_000, RankGoal.BEST))
+        assertEquals("fastwan-2.2-5b", top(MediaKind.VIDEO, 24_000, RankGoal.CAPABLE))
         assertEquals("supertonic-3", top(MediaKind.SPEECH, 7_400, RankGoal.BEST))
         assertEquals("ace-step-1.5", top(MediaKind.MUSIC, 16_000, RankGoal.CAPABLE))
         MediaKind.entries.forEach { kind -> assertTrue(kind.name, MediaCatalog.models.count { kind in it.kinds } >= 2) }
@@ -66,7 +67,7 @@ class MediaTest {
         assertEquals("/v", wide.options["vae"])
         val clip = MediaPlan.of(model("wan2.1-1.3b"), MediaRequest(MediaKind.VIDEO, "x", "x.mp4", seconds = 60), emptyMap())
         assertEquals("81", clip.options["frames"])
-        assertEquals(320 to 192, clip.width to clip.height)
+        assertEquals(576 to 352, clip.width to clip.height)
         val song = MediaPlan.of(model("ace-step-1.5"), MediaRequest(MediaKind.MUSIC, "x", "x.wav", seconds = 900), emptyMap())
         assertEquals("120", song.options["request.duration_sec"])
     }
@@ -95,8 +96,10 @@ class MediaTest {
     @Test
     fun `clips play at the speed their model was made for`() {
         fun clip(id: String) = MediaPlan.of(model(id), MediaRequest(MediaKind.VIDEO, "x", "x.mp4"), emptyMap())
-        assertEquals("49" to 24, clip("wan2.2-5b").let { it.options["frames"] to it.fps })
+        assertEquals("49" to 24, clip("fastwan-2.2-5b").let { it.options["frames"] to it.fps })
         assertEquals("33" to 16, clip("fastwan-1.3b").let { it.options["frames"] to it.fps })
+        assertEquals(704 to 416, clip("fastwan-2.2-5b").let { it.width to it.height })
+        assertEquals(576 to 352, clip("wan2.1-1.3b").let { it.width to it.height })
         assertEquals(448 to 256, clip("fastwan-1.3b").let { it.width to it.height })
     }
 

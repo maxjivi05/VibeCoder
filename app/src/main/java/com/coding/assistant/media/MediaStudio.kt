@@ -43,7 +43,10 @@ class MediaStudio(private val context: Context, private val modelsDir: File, pri
 
     init {
         val build = context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
-        if (prefs.getLong(BUILD, 0) != build) forget { true }
+        if (prefs.getLong(BUILD, 0) != build) {
+            forget { true }
+            MediaCatalog.replaced.forEach { File(modelsDir, it).delete(); File(modelsDir, "$it.part").delete() }
+        }
         prefs.edit().putLong(BUILD, build).apply()
     }
 

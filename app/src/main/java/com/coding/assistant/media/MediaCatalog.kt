@@ -46,6 +46,10 @@ object MediaCatalog {
         "色调艳丽，过曝，静态，细节模糊不清，字幕，风格，作品，画作，画面，静止，整体发灰，最差质量，低质量，JPEG压缩残留，丑陋的" +
             "，残缺的，多余的手指，画得不好的手部，画得不好的脸部，畸形的，毁容的，形态畸形的肢体，手指融合，静止不动的画面，杂乱的背景，三条腿，背景人很多，倒着走"
 
+    private val fastWan = mapOf(
+        "steps" to "3", "cfg" to "1", "sampler" to "lcm", "sigmas" to "1,0.757,0.522,0", "flash" to "1", "params_backend" to "te=disk",
+    )
+
     private val qwenEncoder = MediaFile("llm", "unsloth/Qwen3-4B-GGUF", "Qwen3-4B-Q4_0.gguf", 2_375_773_472L)
     private val wanEncoder = MediaFile("t5xxl", "city96/umt5-xxl-encoder-gguf", "umt5-xxl-encoder-Q4_K_S.gguf", 3_497_596_768L)
     private val wanDecoder = MediaFile("tae", "Kijai/WanVideo_comfy", "taew2_1.safetensors", 22_642_926L)
@@ -95,33 +99,28 @@ object MediaCatalog {
                 MediaFile("diffusion", "Kijai/WanVideo_comfy", "Wan2_1-T2V_FastWan_1_3B_bf16.safetensors", 2_979_733_736L), wanEncoder, wanDecoder,
             ),
             minRamMb = 10_240, license = APACHE, licenseUrl = "https://huggingface.co/FastVideo/FastWan2.1-T2V-1.3B-Diffusers",
-            quality = 5.0, effort = 8.0,
-            options = mapOf("steps" to "3", "cfg" to "1", "sampler" to "lcm", "sigmas" to "1,0.757,0.522,0", "flash" to "1", "params_backend" to "te=disk"),
+            quality = 5.0, effort = 11.0,
+            options = fastWan,
             side = 448, gpu = true,
         ),
         MediaModel(
-            id = "wan2.1-1.3b", name = "Wan 2.1 1.3B", description = "Steadier motion than FastWan. Much slower.", kinds = listOf(VIDEO),
+            id = "wan2.1-1.3b", name = "Wan 2.1 1.3B", description = "For phones with less memory. Very slow.", kinds = listOf(VIDEO),
             files = listOf(
                 MediaFile("diffusion", "samuelchristlie/Wan2.1-T2V-1.3B-GGUF", "Wan2.1-T2V-1.3B-Q4_0.gguf", 865_581_280L), wanEncoder, wanDecoder,
             ),
             minRamMb = 7_168, license = APACHE, licenseUrl = "https://huggingface.co/Wan-AI/Wan2.1-T2V-1.3B",
-            quality = 6.0, effort = 60.0,
+            quality = 6.0, effort = 200.0,
             options = mapOf("steps" to "20", "cfg" to "6", "sampler" to "euler", "shift" to "3", "negative" to WAN_AVOID, "flash" to "1", "params_backend" to "te=disk"),
-            side = 320, gpu = true,
+            side = 576, gpu = true,
         ),
         MediaModel(
-            id = "wan2.2-5b", name = "Wan 2.2 5B", description = "The best clips a phone can hold. Can take an hour.", kinds = listOf(VIDEO),
+            id = "fastwan-2.2-5b", name = "FastWan 2.2 5B", description = "The sharpest clips, in only a few steps.", kinds = listOf(VIDEO),
             files = listOf(
-                MediaFile("diffusion", "QuantStack/Wan2.2-TI2V-5B-GGUF", "Wan2.2-TI2V-5B-Q4_0.gguf", 3_029_086_560L), wanEncoder,
-                MediaFile("vae", "QuantStack/Wan2.2-TI2V-5B-GGUF", "VAE/Wan2.2_VAE.safetensors", 1_409_400_960L),
+                MediaFile("diffusion", "PatiPix/FastWan2.2-TI2V-5B-GGUF", "FastWan2.2-TI2V-5B-Q6_K.gguf", 4_141_808_800L), wanEncoder,
+                MediaFile("tae", "Kijai/WanVideo_comfy", "taew2_2.safetensors", 22_848_080L),
             ),
-            minRamMb = 14_336, license = APACHE, licenseUrl = "https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B",
-            quality = 8.0, effort = 160.0,
-            options = mapOf(
-                "steps" to "20", "cfg" to "5", "sampler" to "euler", "shift" to "5", "negative" to WAN_AVOID, "flash" to "1", "tiling" to "1",
-                "params_backend" to "te=disk",
-            ),
-            side = 480, gpu = true, fps = 24,
+            minRamMb = 14_336, license = APACHE, licenseUrl = "https://huggingface.co/FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers",
+            quality = 8.0, effort = 20.0, options = fastWan, side = 704, gpu = true, fps = 24,
         ),
         MediaModel(
             id = "supertonic-3", name = "Supertonic 3", description = "Quick, clear voices in 31 languages.", kinds = listOf(SPEECH),
@@ -171,4 +170,5 @@ object MediaCatalog {
     )
 
     val fileNames: Set<String> = models.flatMap { model -> model.files.map { it.name } }.toSet()
+    val replaced: Set<String> = setOf("Wan2.2-TI2V-5B-Q4_0.gguf", "Wan2.2_VAE.safetensors")
 }
