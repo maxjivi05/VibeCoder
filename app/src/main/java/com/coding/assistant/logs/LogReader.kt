@@ -1,11 +1,80 @@
 package com.coding.assistant.logs
 
 import java.io.File
+import java.time.Duration
+import java.time.LocalDateTime
 
 data class LogReview(val pack: LogPack?, val text: String)
 
 class LogReader(private val packs: () -> List<LogPack>) {
     private class Hit(val file: String, val line: Int, val text: String, var count: Int = 1, var last: Int = line)
+
+    private class Launch(val app: String, val name: String, val began: String, val at: String, var open: Int = 1, var ended: String? = null)
+
+    private class Launches(private val rules: LogLaunches) {
+        val runs = ArrayList<Launch>()
+        private val runners = HashMap<String, String>()
+        private val windows = HashSet<String>()
+        private val steps = LinkedHashMap<String, String>()
+
+        fun read(line: String, small: String, at: String) {
+            rules.windowRule.find(line, small)?.let { windows += it.groupValues[1] }
+            rules.runnerRule.find(line, small)?.let { runners[it.groupValues[2]] = it.groupValues[1] }
+            rules.stepRule.find(line, small)?.let { steps[it.groupValues[1]] = it.groupValues[2].trim() }
+            rules.startRule.find(line, small)?.let { found ->
+                val (app, command) = found.destructured
+                val running = runs.lastOrNull { it.app == app && it.open > 0 }
+                if (running != null) running.open++ else runs += Launch(app, nameOf(command), line.time(), at)
+            }
+            rules.endRule.find(line, small)?.let { found ->
+                val run = runs.lastOrNull { it.app == found.groupValues[1] } ?: return@let
+                run.open--
+                run.ended = line.time()
+            }
+        }
+
+        fun render(): List<String> {
+            val shown = runs.filter { it.app !in rules.ignored }.takeLast(MOST_RUNS).map { run ->
+                val lasted = run.ended?.takeIf { run.open <= 0 }?.let { seconds(run.began, it) }
+                val runner = runners[run.app]?.let { " with $it" }.orEmpty()
+                val window = if (run.app in windows) "its window came to the front" else "its window never came to the front"
+                val end = if (lasted == null) "it was still running when the log ends" else "it ran $lasted seconds, then ended"
+                "- ${run.name} (${run.app})$runner: $end; $window (${run.at})"
+            }
+            val stuck = steps.filter { (app, step) -> app !in rules.ignored && runs.none { it.app == app } && step.isNotEmpty() }
+                .map { (app, step) -> "- App $app: no game process was started; the last launch step was: ${step.take(90)}" }
+            return shown + stuck.takeLast(MOST_RUNS)
+        }
+
+        private fun String.time() = if (startsWith('[')) drop(1).take(TIME) else ""
+
+        private fun seconds(from: String, to: String): Long? =
+            runCatching { Duration.between(LocalDateTime.parse(from.replace(' ', 'T')), LocalDateTime.parse(to.replace(' ', 'T'))).seconds }.getOrNull()
+
+        private fun nameOf(command: String): String =
+            folder.find(command)?.groupValues?.get(1) ?: program.findAll(command).lastOrNull()?.groupValues?.get(1) ?: UNNAMED
+
+        private companion object {
+            const val MOST_RUNS = 5
+            const val UNNAMED = "A program"
+            val folder = Regex("""steamapps/common/((?!Proton|SteamLinuxRuntime|Steam Linux)[^/"']+)/""")
+            val program = Regex("""([^/\\"']+\.(?:exe|sh|x86_64|AppImage|bat))\b""", RegexOption.IGNORE_CASE)
+        }
+    }
+
+    private fun session(pack: LogPack?, files: List<File>): Triple<List<File>, String?, String?> {
+        if (pack == null || pack.sessionFile.isEmpty()) return Triple(files, null, null)
+        val main = files.filter { it.name == pack.sessionFile }.map { it to pack.startOf(it.head(HEADER_LINES)) }
+        val newest = main.maxByOrNull { it.second.orEmpty() } ?: return Triple(files, null, null)
+        val others = main.map { it.first.parentFile }.filter { it != newest.first.parentFile && !newest.first.path.startsWith("${it?.path}/") }
+        if (others.isEmpty()) return Triple(files, newest.second, null)
+        val kept = files.filterNot { file -> others.any { file.path.startsWith("${it?.path}/") } }
+        return Triple(kept, newest.second, "The zip has ${main.size} sessions. This review covers the newest, ${newest.first.parentFile?.name}. To check another, review its folder: ${others.take(4).joinToString { it?.name.orEmpty() }}.")
+    }
+
+    fun packIn(text: String): LogPack? = packs().firstOrNull { "$TITLE ${it.name}" in text }
+
+    fun packFor(request: String): LogPack? = packIn(request) ?: packMentioned(request)?.takeIf { TITLE !in request && broken.containsMatchIn(request) }
 
     fun packMentioned(text: String): LogPack? = packs().firstOrNull { it.isMentioned(text) }
 
@@ -39,8 +108,10 @@ class LogReader(private val packs: () -> List<LogPack>) {
     }
 
     fun review(title: String, source: File, limit: Int): LogReview {
-        val files = LogArchive.logs(source)
-        val pack = packs().firstOrNull { pack -> pack.ownsFile(title) || files.any { file -> pack.ownsFile(file.name) || file.head(PROBED).any(pack::ownsLine) } }
+        val every = LogArchive.logs(source)
+        val pack = packs().firstOrNull { pack -> pack.ownsFile(title) || every.any { file -> pack.ownsFile(file.name) || file.head(PROBED).any(pack::ownsLine) } }
+        val (files, began, note) = session(pack, every)
+        val launches = pack?.launches?.let { Launches(it) }
         val signs = LinkedHashMap<LogSign, Hit>()
         val reached = HashMap<LogMilestone, Hit>()
         val others = LinkedHashMap<String, Hit>()
@@ -53,23 +124,30 @@ class LogReader(private val packs: () -> List<LogPack>) {
             val name = if (!source.isDirectory) title else if (file.name in repeated) file.relativeTo(source).path else file.name
             val tail = ArrayDeque<String>()
             var number = 0
+            var old = false
+            var closing = false
             file.useText { raw ->
                 number++
+                if (began != null && raw.length > TIME && raw[0] == '[' && raw[1] == '2' && raw[5] == '-') old = raw.substring(1, TIME + 1) < began
+                if (old) return@useText
                 val line = raw.take(LONGEST).replace(colour, "").trimEnd()
                 if (line.isBlank()) return@useText
                 tail += line
                 if (tail.size > TAIL) tail.removeFirst()
                 val small = line.lowercase()
                 var known = false
+                launches?.read(line, small, "$name:$number")
+                if (!closing && pack?.closingRule?.matches(line, small) == true) closing = true
+                pack?.clearRules?.forEach { (sign, rule) -> if (sign in signs && rule.matches(line, small)) signs.remove(sign) }
                 pack?.signRules?.forEach { (sign, rule) ->
                     if (rule.matches(line, small)) {
                         known = true
-                        signs.getOrPut(sign) { Hit(name, number, line, 0) }.apply { count++; last = number }
+                        if (!closing) signs.getOrPut(sign) { Hit(name, number, line, 0) }.apply { count++; last = number }
                     }
                 }
                 pack?.milestoneRules?.forEach { (stone, rule) -> if (stone !in reached && rule.matches(line, small)) reached[stone] = Hit(name, number, line) }
                 pack?.endingRules?.forEach { (end, rule) -> if (end !in ends && rule.matches(line, small)) ends[end] = Hit(name, number, line) }
-                if (!known && SIGNS_OF_TROUBLE.any { it in small } && trouble.containsMatchIn(line) && pack?.isHarmless(line, small) != true) {
+                if (!known && !closing && SIGNS_OF_TROUBLE.any { it in small } && trouble.containsMatchIn(line) && pack?.isHarmless(line, small) != true) {
                     val key = line.replace(stamp, "").replace(digits, "#").take(KEY)
                     val hit = others[key]
                     if (hit != null) { hit.count++; hit.last = number } else if (others.size < MOST_KINDS) others[key] = Hit(name, number, line)
@@ -79,16 +157,17 @@ class LogReader(private val packs: () -> List<LogPack>) {
             if (pack != null && details.isEmpty() && pack.details.any { file.name.contains(it, ignoreCase = true) }) details = file.head(DETAILS).filter(pack::isDetail)
             if (tail.isNotEmpty()) endings += name to tail.toList()
         }
-        return LogReview(pack, render(title, pack, counts, details, verdict(pack, signs, ends), reached, signs, others.values, endings, limit))
+        return LogReview(pack, render(title, pack, counts, details, verdict(pack, signs, ends), launches?.render().orEmpty(), note, folderOf(source, files, pack), reached, signs, others.values, endings, limit))
     }
 
     private fun render(
-        title: String, pack: LogPack?, counts: Map<String, Int>, details: List<String>, verdict: String?, reached: Map<LogMilestone, Hit>,
+        title: String, pack: LogPack?, counts: Map<String, Int>, details: List<String>, verdict: String?, launches: List<String>, note: String?, folder: String, reached: Map<LogMilestone, Hit>,
         signs: Map<LogSign, Hit>, others: Collection<Hit>, endings: List<Pair<String, List<String>>>, limit: Int,
     ): String {
         val sections = ArrayList<Pair<Int, String>>()
-        sections += 100 to "$TITLE ${pack?.name ?: "general"}: $title. The app scanned every line of it; ${counts.size} files, ${counts.values.sum()} lines."
+        sections += 100 to "$TITLE ${pack?.name ?: "general"}: $title. The app scanned every line of it; ${counts.size} files, ${counts.values.sum()} lines.$folder" + note?.let { " $it" }.orEmpty()
         if (verdict != null) sections += 100 to verdict
+        if (launches.isNotEmpty()) sections += 100 to "$STARTS\n${launches.joinToString("\n")}"
         if (pack != null) {
             val found = signs.entries.sortedWith(compareBy({ it.key.rank }, { it.value.count }))
             val listed = found.map { (sign, hit) ->
@@ -118,17 +197,22 @@ class LogReader(private val packs: () -> List<LogPack>) {
 
     private fun verdict(pack: LogPack?, signs: Map<LogSign, Hit>, ends: Map<LogMilestone, Hit>): String? {
         if (pack == null) return null
-        val worst = signs.entries.filter { it.key.rank < 2 }.sortedWith(compareBy({ it.key.rank }, { it.value.count }))
-            .let { found -> found.filter { it.key.rank == found.first().key.rank } }.take(CAUSES)
-        val cause = if (worst.isEmpty()) {
-            "No known problem is in this log. Unless the user describes a fault, say that the log looks healthy and ask what they saw. " +
-                "Do not present one of the other lines as the cause without a clear reason."
-        } else {
-            "What went wrong: " + worst.joinToString(" ") { (sign, hit) -> "${sign.meaning} (${place(hit)})" } +
-                " This is real, not a false alarm" + if (worst.size > 1) "; these may share one cause, and the earliest matters most." else "."
-        }
+        val found = signs.entries.sortedWith(compareBy({ it.key.rank }, { it.value.count }))
+        fun list(rank: Int, most: Int) = found.filter { it.key.rank == rank }.take(most).joinToString(" ") { (sign, hit) -> "${sign.meaning} (${place(hit)})" }
+        val fatal = list(0, CAUSES)
+        val lesser = list(1, CAUSES)
+        val cause = when {
+            fatal.isNotEmpty() -> "Serious, stopped something: $fatal" + if (lesser.isEmpty()) "" else "\n- Also found, often a side issue: $lesser"
+            lesser.isNotEmpty() -> "Nothing fatal. Found, can be a side issue: $lesser"
+            else -> "None of the known problems is in this log."
+        } + "\n- $WEIGH"
         val ending = pack.endings.firstOrNull { it in ends }?.let { "${it.label} (${place(ends.getValue(it))})" } ?: pack.openEnding
-        return "VERDICT OF THE SCAN (start your answer from this)\n- $cause\n- How the session ended: $ending"
+        return "VERDICT OF THE SCAN\n- $cause\n- How the session ended: $ending"
+    }
+
+    private fun folderOf(source: File, files: List<File>, pack: LogPack?): String {
+        val main = files.firstOrNull { it.name == pack?.sessionFile }?.parentFile ?: return ""
+        return if (main == source || !source.isDirectory) "" else " Its files are in ${main.relativeTo(source).path}/."
     }
 
     private fun fit(text: String, room: Int): String {
@@ -151,6 +235,14 @@ class LogReader(private val packs: () -> List<LogPack>) {
     companion object {
         const val TITLE = "LOG REVIEW"
         const val GENERAL = "log-review"
+        private const val STARTS = "GAME STARTS IN THIS SESSION"
+        private const val MOST_SAID = 1_500
+        private val attached = Regex("""(?m)^Attached file .*$|^```.*$""")
+        private val started = Regex("""(?m)^- (.+?)(?:\.exe|\.sh)? \(\d+\)""", RegexOption.IGNORE_CASE)
+
+        fun complaintIn(request: String): String = request.substringBefore(TITLE).replace(attached, "").trim().take(MOST_SAID)
+
+        fun lastGameIn(review: String): String? = review.substringAfter(STARTS, "").substringBefore("\n\n").let { started.findAll(it).lastOrNull()?.groupValues?.get(1) }
         private const val PASTED = "the pasted log"
         private const val PROBED = 200
         private const val FEWEST = 5
@@ -164,6 +256,11 @@ class LogReader(private val packs: () -> List<LogPack>) {
         private const val OTHERS = 25
         private const val ENDINGS = 2
         private const val CAUSES = 3
+        private const val TIME = 19
+        private const val HEADER_LINES = 60
+        private const val WEIGH =
+            "Compare this with what the user says went wrong. A problem here is the cause only if it explains that. If nothing explains it, say that the log does not show the cause. " +
+                "If the user names no fault and nothing serious was found, say that the log looks healthy."
         private val CODE = setOf("kt", "java", "py", "js", "ts", "tsx", "jsx", "html", "css", "c", "cpp", "h", "rs", "go", "sh", "json", "xml", "yml", "yaml", "md", "csv", "gradle", "kts", "toml", "sql")
         private const val WHEN = """(?:\d{4}-\d\d-\d\d|\d\d-\d\d|\d\d/\d\d)[ T]\d\d:\d\d(?::\d\d)?(?:[.,]\d+)?|\d\d:\d\d:\d\d(?:[.,]\d+)?|\d+\.\d{3,}"""
         private val stamped = Regex("""^\W{0,3}(?:$WHEN)|^(?:[VDIWEF]/|\[?(?:debug|info|warn(?:ing)?|error|trace|fatal)\b)|^(?:[0-9a-f]{4}:)?(?:err|fixme|warn|info|trace):\w""", RegexOption.IGNORE_CASE)

@@ -3,6 +3,8 @@ package com.coding.assistant.agent
 import com.coding.assistant.agent.tools.ReadFile
 import com.coding.assistant.agent.tools.UpdatePlan
 import kotlinx.coroutines.runBlocking
+import com.coding.assistant.ai.LlamaEngine
+import com.coding.assistant.ai.ModelReply
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -161,5 +163,25 @@ class StepLimitTest {
         assertTrue("def $name(" in read(mapOf("filePath" to "long.py", "startLine" to line.toInt(), "lineCount" to 1)))
         assertFalse("Defined further down" in read(mapOf("filePath" to "short.py")))
         assertFalse("Defined further down" in read(mapOf("filePath" to "long.py", "lineCount" to 5)))
+    }
+
+    @Test
+    fun `reading a log ends in an answer`() {
+        val pace = StepLimit(ToolWorkspace(), StepLimit.LOG_READS)
+        val said = (1..7).map { pace.next(); (pace.enoughGathered() != null) to pace.mustAnswer }
+        assertEquals(4, said.indexOfFirst { it.first } + 1)
+        assertEquals(7, said.indexOfFirst { it.second } + 1)
+        val usual = StepLimit(ToolWorkspace())
+        repeat(30) { usual.next() }
+        assertFalse(usual.mustAnswer)
+    }
+
+    @Test
+    fun `an empty forced answer stays empty`() {
+        val empty = LlamaEngine.GenerationResult("", reply = ModelReply("", ""))
+        assertEquals("", StepLimit.withStart(empty, StepLimit.ANSWER_START).reply?.content)
+        val answered = StepLimit.withStart(LlamaEngine.GenerationResult("Cause:** old", reply = ModelReply("Cause:** old", "")), StepLimit.ANSWER_START)
+        assertEquals("**Cause:** old", answered.reply?.content)
+        assertEquals("**Cause:** old", answered.text)
     }
 }

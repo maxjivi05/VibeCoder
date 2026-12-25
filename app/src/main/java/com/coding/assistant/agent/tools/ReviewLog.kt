@@ -13,7 +13,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 
-class ReviewLog(private val workspace: ToolWorkspace, private val reader: LogReader, private val load: (List<String>) -> String?) : AgentTool {
+class ReviewLog(
+    private val workspace: ToolWorkspace,
+    private val reader: LogReader,
+    private val load: (List<String>) -> String?,
+    private val look: suspend (review: String) -> String?,
+) : AgentTool {
     override val name = "review_log"
     override val description =
         "Scan a whole log file, log folder or zip of logs, however long, for known problems, the last step reached and the errors. Use it before reading a log."
@@ -26,6 +31,6 @@ class ReviewLog(private val workspace: ToolWorkspace, private val reader: LogRea
         if (LogArchive.logs(source).isEmpty()) return@withContext ToolResult.Error("$path has no log files")
         val review = reader.review(source.path, source, workspace.resultLimit)
         val skill = load(review.pack?.skills ?: listOf(LogReader.GENERAL))
-        ToolResult.Success(listOfNotNull(review.text, skill).joinToString("\n\n"))
+        ToolResult.Success(listOfNotNull(review.text, skill, look(review.text)).joinToString("\n\n"))
     }
 }
