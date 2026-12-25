@@ -65,6 +65,7 @@
     <string name="prompt_image">Describe the attached image in detail.</string>
     <string name="prompt_audio">Transcribe the attached audio and summarize it.</string>
     <string name="prompt_video">Describe what happens in the attached video and summarize what is said.</string>
+    <string name="prompt_log">Review this log. Explain what went wrong and how to fix it.</string>
     <string name="prompt_file">Review the attached file.</string>
     <string name="scroll_to_latest">Scroll to latest</string>
     <string name="sources">Sources</string>

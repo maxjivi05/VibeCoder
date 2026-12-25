@@ -11,6 +11,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.coding.assistant.MainApplication
 import com.coding.assistant.R
+import com.coding.assistant.Shared
 import com.coding.assistant.voice.AudioRecorder
 import com.coding.assistant.voice.SpeechEngine
 import kotlinx.coroutines.CancellationException
@@ -36,7 +37,7 @@ class ChatViewModel(application: Application, private val saved: SavedStateHandl
     enum class Recording { NONE, ATTACHMENT, DICTATION }
 
     private val app = application as MainApplication
-    private val importer = AttachmentImporter(app, { app.modelManager.hears(app.engine.currentModelPath) }, ::transcribe)
+    private val importer = AttachmentImporter(app, app.logs, { app.agent.logRoom }, { app.modelManager.hears(app.engine.currentModelPath) }, ::transcribe)
     private val recorder = AudioRecorder(app)
 
     private var text by mutableStateOf(saved.get<String>(DRAFT).orEmpty())
@@ -74,6 +75,11 @@ class ChatViewModel(application: Application, private val saved: SavedStateHandl
 
     fun import(uri: Uri) = work(app.getString(R.string.media_reading)) { progress ->
         attachments += withContext(Dispatchers.IO) { importer.import(uri, project, progress) }
+    }
+
+    fun take(shared: Shared) {
+        shared.files.forEach(::import)
+        if (shared.text.isNotBlank()) draft = listOf(draft.trimEnd(), shared.text).filter { it.isNotEmpty() }.joinToString("\n")
     }
 
     private suspend fun transcribe(wav: File, progress: ImportProgress): List<SpeechEngine.Line>? {
@@ -171,6 +177,7 @@ class ChatViewModel(application: Application, private val saved: SavedStateHandl
                     staged.any { it.kind == StagedAttachment.Kind.VIDEO } -> R.string.prompt_video
                     staged.any { it.kind == StagedAttachment.Kind.IMAGE } -> R.string.prompt_image
                     staged.any { it.kind == StagedAttachment.Kind.AUDIO } -> R.string.prompt_audio
+                    staged.any { it.isLog } -> R.string.prompt_log
                     else -> R.string.prompt_file
                 },
             )

@@ -136,6 +136,11 @@ fun ChatScreen(app: MainApplication, onOpenModels: (ModelCategory) -> Unit, onEx
     var showTasks by rememberSaveable { mutableStateOf(false) }
     var creating by rememberSaveable { mutableStateOf(false) }
     val made by app.media.progress.collectAsStateWithLifecycle()
+    val shared by app.shared.collectAsStateWithLifecycle()
+    LaunchedEffect(shared) {
+        shared?.let(model::take)
+        app.shared.value = null
+    }
     val needsModel = { kind: MediaKind -> app.media.choose(kind) == null }
     val getModel = { kind: MediaKind -> onOpenModels(ModelCategory.of(kind)) }
     val list = rememberLazyListState()

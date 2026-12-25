@@ -1,5 +1,6 @@
 package com.coding.assistant
 
+import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -15,9 +16,19 @@ class MainActivity : ComponentActivity() {
         val bars = SystemBarStyle.dark(Color.TRANSPARENT)
         enableEdgeToEdge(bars, bars)
         val app = application as MainApplication
+        if (savedInstanceState == null) receive(intent)
         setContent {
             CodingAssistantTheme { AppNavigation(app) }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        receive(intent)
+    }
+
+    private fun receive(intent: Intent) {
+        Shared.of(intent, packageName)?.let { (application as MainApplication).shared.value = it }
     }
 
     override fun onDestroy() {

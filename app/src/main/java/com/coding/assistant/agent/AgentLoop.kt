@@ -16,6 +16,7 @@ import com.coding.assistant.ai.ModelReply
 import com.coding.assistant.db.ContextSnapshotEntity
 import com.coding.assistant.db.SessionEntity
 import com.coding.assistant.db.ToolLogEntity
+import com.coding.assistant.logs.LogReader
 import com.coding.assistant.media.MediaStudio
 import com.coding.assistant.schedule.ScheduledTask
 import com.coding.assistant.skills.SkillStore
@@ -78,6 +79,7 @@ class AgentLoop(
     private val skills: SkillStore,
     private val isPrivate: (connector: String) -> Boolean,
     private val media: MediaStudio,
+    private val logs: LogReader,
 ) {
     private val compressor = ContextCompressor(CompactionTiming { engine.perf.value.prefillTps }, workspace::unreadBeside)
     private val power = SparePower(context)
@@ -359,6 +361,14 @@ class AgentLoop(
         appendThinking("▸ $tool $detail".trim())
     }
 
+    private suspend fun logGuides(request: String): List<String> {
+        val pasted = withContext(Dispatchers.IO) { logs.reviewPasted(request, logRoom, context.cacheDir) } ?: return logs.skillsFor(request)
+        note(pasted.text)
+        return pasted.pack?.skills ?: listOf(LogReader.GENERAL)
+    }
+
+    val logRoom: Int get() = (engine.contextTokens * LOG_SHARE).toInt().coerceIn(LOG_LEAST, LOG_MOST)
+
     private suspend fun note(text: String) {
         appendThinking(text.take(MAX_SHOWN_RESULT))
         record(session.addNote(text))
@@ -386,13 +396,14 @@ class AgentLoop(
         refreshContext()
         compressIfNeeded(force = false)
         val wanted = if (resumed) null else MediaIntent.only(request)?.let { judged(it, request) }?.takeIf { it in media.kinds }
-        val smallTalk = resumed || wanted == null && aside.isSmallTalk(request)
+        val guides = if (resumed || wanted != null) emptyList() else logGuides(request)
+        val smallTalk = resumed || wanted == null && guides.isEmpty() && aside.isSmallTalk(request)
         var reminded = resumed
         if (!smallTalk && wanted == null) {
             showSide(SKILL)
-            chooser.choose(effort.skills)?.let { note(it) }
+            if (guides.isEmpty()) chooser.choose(effort.skills)?.let { note(it) } else chooser.require(guides)?.let { note(it) }
         }
-        val researches = !smallTalk && !sawPrivateData && (wanted == null || MediaIntent.needsFacts(wanted, request))
+        val researches = !smallTalk && !sawPrivateData && guides.isEmpty() && (wanted == null || MediaIntent.needsFacts(wanted, request))
         if (researches) workspace.memory.update { it.with(TaskStep(WEB, TaskStep.ACTIVE, TaskKind.RESEARCH)) }
         val found = if (researches) research.begin(effort, request) else null
         workspace.memory.update { if (found == null) it.without(TaskKind.RESEARCH) else it.mark(TaskKind.RESEARCH, TaskStep.DONE) }
@@ -935,6 +946,9 @@ class AgentLoop(
         const val CHECK = "quality_check"
         const val MEDIA = "create_media"
         const val PROMPT_TOKENS = 260
+        const val LOG_SHARE = 0.6
+        const val LOG_LEAST = 3_000
+        const val LOG_MOST = 12_000
         const val SPEECH_TOKENS = 1_600
         const val LABEL_TOKENS = 8
         const val SKILL = "use_skill"

@@ -19,7 +19,7 @@ data class Skill(
     fun toFile(): String = "---\nname: $name\ndescription: $description\n---\n$body\n"
 
     companion object {
-        const val MAX_BODY = 12_000
+        const val MAX_BODY = 16_000
         private val head = Regex("""\A\uFEFF?\s*---\s*\n(.*?)\n---\s*\n?""", RegexOption.DOT_MATCHES_ALL)
 
         fun idOf(name: String): String = name.lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), "-").trim('-').take(48)

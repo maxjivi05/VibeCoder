@@ -15,6 +15,7 @@ import com.coding.assistant.agent.tools.EditWorkspaceFile
 import com.coding.assistant.agent.tools.GitHubTool
 import com.coding.assistant.agent.tools.GitTool
 import com.coding.assistant.agent.tools.ReadFile
+import com.coding.assistant.agent.tools.ReviewLog
 import com.coding.assistant.agent.tools.RunShellCommand
 import com.coding.assistant.agent.tools.SearchWorkspace
 import com.coding.assistant.agent.tools.SimpleShell
@@ -44,6 +45,8 @@ import com.coding.assistant.monitor.ResourceMonitor
 import com.coding.assistant.net.Web
 import com.coding.assistant.permissions.PermissionManager
 import com.coding.assistant.ui.TaskGuard
+import com.coding.assistant.logs.LogPack
+import com.coding.assistant.logs.LogReader
 import com.coding.assistant.media.MediaStudio
 import com.coding.assistant.voice.Transcriber
 import com.coding.assistant.workspace.GitCredentialManager
@@ -57,6 +60,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
@@ -108,6 +112,11 @@ class MainApplication : Application() {
         private set
     lateinit var media: MediaStudio
         private set
+    val logs by lazy {
+        val packs by lazy { assets.list(LOG_PACKS).orEmpty().map { name -> LogPack.parse(assets.open("$LOG_PACKS/$name").bufferedReader().use { it.readText() }) } }
+        LogReader { packs }
+    }
+    val shared = MutableStateFlow<Shared?>(null)
 
     override fun onCreate() {
         super.onCreate()
@@ -168,6 +177,7 @@ class MainApplication : Application() {
                 WebResearchTool(web, workspace, token),
                 UseConnector(connectors) { workspace.resultLimit },
                 UseSkill({ skills.enabled }) { agent.chooser.load(it) },
+                ReviewLog(workspace, logs) { agent.chooser.require(it) },
                 CreateMedia(workspace) { media.kinds },
             ),
         )
@@ -189,6 +199,7 @@ class MainApplication : Application() {
             skills = skills,
             isPrivate = connectors::isPrivate,
             media = media,
+            logs = logs,
         )
     }
 
@@ -342,6 +353,7 @@ class MainApplication : Application() {
     private companion object {
         private const val MIN_TIMED_TOKENS = 32L
         const val RESEARCH = "research"
+        const val LOG_PACKS = "logs"
         const val MEDIA_PROCESS = ":media"
         const val MAX_CRASH_LOG = 512 * 1024L
     }

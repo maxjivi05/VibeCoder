@@ -162,10 +162,10 @@ object MediaCatalog {
             quality = 6.0, effort = 4.0, options = mapOf("family" to "stable_audio", "task" to "gen"),
         ),
         MediaModel(
-            id = "moss-soundeffect-2", name = "MOSS SoundEffect 2", description = "More realistic sounds. Slow.", kinds = listOf(EFFECT),
+            id = "moss-soundeffect-2", name = "MOSS SoundEffect 2", description = "Very realistic sounds. Can take half an hour.", kinds = listOf(EFFECT),
             files = listOf(MediaFile("model", AUDIO, "MOSS-SoundEffect-v2-GGUF/moss-soundeffect-v2-q8_0.gguf", 4_001_175_520L)),
             minRamMb = 9_216, license = APACHE, licenseUrl = "https://huggingface.co/OpenMOSS-Team/MOSS-SoundEffect-v2.0",
-            quality = 8.0, effort = 60.0, options = mapOf("family" to "moss_soundeffect", "task" to "gen"),
+            quality = 8.0, effort = 300.0, options = mapOf("family" to "moss_soundeffect", "task" to "gen", "request.num_steps" to "25"),
         ),
     )
 

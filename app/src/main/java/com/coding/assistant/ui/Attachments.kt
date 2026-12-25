@@ -7,6 +7,9 @@ import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
 import com.coding.assistant.R
+import com.coding.assistant.SafeDelete
+import com.coding.assistant.logs.LogArchive
+import com.coding.assistant.logs.LogReader
 import com.coding.assistant.voice.MediaReader
 import com.coding.assistant.voice.SpeechEngine
 import com.coding.assistant.voice.Transcriber
@@ -26,6 +29,7 @@ data class StagedAttachment(
     val durationMs: Long = 0,
     val frames: List<MediaReader.Frame> = emptyList(),
     val transcript: Transcript? = null,
+    val isLog: Boolean = false,
 ) {
     enum class Kind { IMAGE, AUDIO, VIDEO, FILE }
 
@@ -33,7 +37,7 @@ data class StagedAttachment(
 
     fun discard() {
         val own = if (kind == Kind.VIDEO) frames.map { it.path } else listOf(path)
-        (own + listOfNotNull(transcript?.path?.takeIf { it.isNotEmpty() })).forEach { File(it).delete() }
+        (own + listOfNotNull(transcript?.path?.takeIf { it.isNotEmpty() })).forEach { File(it).run { if (isDirectory) runCatching { SafeDelete.tree(this, parentFile!!) } else delete() } }
     }
 
     fun shownFrames(limit: Int): List<MediaReader.Frame> =
@@ -66,6 +70,8 @@ class ImportProgress(private val report: (stage: Int, fraction: Float?) -> Unit)
 
 class AttachmentImporter(
     private val context: Context,
+    private val logs: LogReader,
+    private val logRoom: () -> Int,
     private val hears: () -> Boolean,
     private val transcribe: suspend (wav: File, progress: ImportProgress) -> List<SpeechEngine.Line>?,
 ) {
@@ -95,9 +101,16 @@ class AttachmentImporter(
             }
             StagedAttachment.Kind.FILE -> {
                 val file = copy(uri, imported(filesTo, name))
-                StagedAttachment(file.path, name, StagedAttachment.Kind.FILE, preview(file))
+                logOf(file, name) ?: StagedAttachment(file.path, name, StagedAttachment.Kind.FILE, preview(file))
             }
         }
+    }
+
+    private fun logOf(file: File, name: String): StagedAttachment? {
+        val source = if (LogArchive.isZip(file) && LogArchive.hasLogs(file)) LogArchive.unpack(file, unique(file.parentFile!!, "${file.nameWithoutExtension}-logs")) else file
+        if (logs.isLog(source)) return StagedAttachment(source.path, name, StagedAttachment.Kind.FILE, logs.review(name, source, logRoom()).text, isLog = true)
+        if (source != file) SafeDelete.tree(source, source.parentFile!!)
+        return null
     }
 
     suspend fun audio(wav: File, name: String, filesTo: File, progress: ImportProgress): StagedAttachment {
