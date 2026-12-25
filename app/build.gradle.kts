@@ -140,6 +140,8 @@ dependencies {
     implementation("org.eclipse.jgit:org.eclipse.jgit:6.7.0.202309050840-r")
     runtimeOnly("org.slf4j:slf4j-nop:2.0.9")
 
+    implementation("com.google.android.gms:play-services-auth:21.6.0")
+
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
 
     val roomVersion = "2.7.0"

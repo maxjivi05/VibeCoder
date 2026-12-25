@@ -92,11 +92,10 @@ Tap the microphone in the chat. The first time, VibeCoder asks to download speec
 
 <br>
 
-Google asks every app like this for its own free client ID, once for all its services.
-
 1. Open **Settings > Connectors** and turn on **Gmail**.
-2. Follow the link to Google's setup page and create the ID.
-3. Paste the ID and secret, then sign in.
+2. Pick your Google account and allow access.
+
+To use a Google client ID of your own, tap the key icon. A build that is not [registered with Google](docs/GOOGLE.md) opens it by itself.
 
 </details>
 
@@ -216,8 +215,9 @@ Any other MCP server over HTTP can be added by its address, with sign-in or an a
 - **On your device**: the model, speech recognition, your chats and your files.
 - **Online only when used**: model downloads and the model list, web research, GitHub and the connectors you turn on.
 - **Asks first**: risky commands, root, pushes, changes through GitHub or a connector, and edits outside the project.
-- **Careful with private data**: once a connector's private data was read in a chat, going online from it needs your approval.
+- **Careful with private data**: once a connector's private data was read in a chat, web searches, online commands and public connectors need your approval.
 - **Undo**: every file edit of a turn can be viewed and taken back. Files changed by a program it ran cannot.
+- **Policy**: read the full [privacy policy](site/privacy.html).
 - **Tokens** are stored encrypted, removed from tool output, and the GitHub token is only given to git commands and sent to GitHub.
 
 ---
@@ -226,6 +226,7 @@ Any other MCP server over HTTP can be added by its address, with sign-in or an a
 
 - [How it is built](docs/ARCHITECTURE.md): engine, memory, compression, model ranking and code layout
 - [Building and releasing](docs/BUILDING.md): build from source, tests, signing and releases
+- [Google sign-in](docs/GOOGLE.md): registering the app and getting it verified
 
 ---
 
@@ -281,6 +282,7 @@ Language models are downloaded from [Hugging Face](https://huggingface.co) and k
 | [JGit](https://github.com/eclipse-jgit/jgit) | Git | [EDL-1.0 (BSD-3-Clause)](https://www.eclipse.org/org/documents/edl-v10.php) |
 | [SLF4J](https://github.com/qos-ch/slf4j) | Needed by JGit | [MIT](https://github.com/qos-ch/slf4j/blob/master/LICENSE.txt) |
 | [XZ for Java](https://github.com/tukaani-project/xz-java) | Unpacking archives | [0BSD](https://github.com/tukaani-project/xz-java/blob/master/COPYING) |
+| [Google Play services](https://developers.google.com/android/guides/setup) | Google sign-in | [Android SDK licence](https://developer.android.com/studio/terms), not open source |
 | [Shizuku API](https://github.com/RikkaApps/Shizuku-API) | Optional automatic permissions | [MIT](https://github.com/RikkaApps/Shizuku-API/blob/master/LICENSE) |
 
 </details>

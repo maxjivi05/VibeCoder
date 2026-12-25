@@ -1,0 +1,25 @@
+:root { color-scheme: dark; --bg: #08090b; --card: #14161a; --line: #24272d; --text: #f2f4f7; --dim: #a7adb8; --blue: #1a9dff; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 17px/1.6 system-ui, sans-serif; }
+header, main, footer { max-width: 860px; margin: 0 auto; padding: 24px 20px; }
+header { display: flex; align-items: center; gap: 12px; }
+header img { width: 40px; height: 40px; border-radius: 10px; }
+header a { color: var(--text); font-weight: 650; text-decoration: none; }
+header nav { margin-left: auto; display: flex; gap: 18px; }
+header nav a, footer a { color: var(--dim); font-weight: 400; }
+h1 { font-size: clamp(30px, 6vw, 46px); line-height: 1.15; margin: 24px 0 12px; }
+h2 { font-size: 24px; margin: 44px 0 10px; }
+p, li { color: var(--dim); }
+strong { color: var(--text); }
+a { color: var(--blue); }
+.button { display: inline-block; margin: 12px 0 28px; padding: 13px 26px; border-radius: 12px; background: var(--blue); color: #000; font-weight: 650; text-decoration: none; }
+.shot { width: 100%; height: auto; border-radius: 16px; border: 1px solid var(--line); }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
+.cards div { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 18px; }
+.cards h3 { margin: 0 0 6px; font-size: 18px; }
+.cards p { margin: 0; font-size: 15px; }
+.wide { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 15px; }
+th, td { text-align: left; vertical-align: top; padding: 10px 12px; border-bottom: 1px solid var(--line); color: var(--dim); }
+th { color: var(--text); }
+footer { border-top: 1px solid var(--line); margin-top: 40px; font-size: 15px; display: flex; gap: 18px; }
