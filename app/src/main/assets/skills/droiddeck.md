@@ -55,6 +55,27 @@ Shared zips rename unknown files to `entry-<hash>`. Common ones: 5147e9621fe499b
 ## What to ask for
 Game and store, what was seen and when, whether it ever worked, app version. Then a fresh log: reproduce once, then in-game menu > Session > Report a problem, or Settings > Developer > Latest session logs > Share. For a game crash first turn on Settings > Developer > Game debug logs. For memory kills, pair Wireless debugging first so Android's killer log is included.
 
+## A problem nobody has reported yet
+Do not stop at "unknown". Find the layer where it stops, then test it.
+| What the user sees | Layer | Look in | Test that splits it |
+|---|---|---|---|
+| DroidDeck closes or will not open | Android app | `crash.log`, `device.txt` exits | Open it without starting Steam |
+| Stuck before Steam shows | Linux runtime, download | last `== STEP` in `session.log` | Start Desktop: same stop means runtime, else Steam |
+| Black screen, no menus | gamescope, driver, Steam's UI | `[gamescope]`, `TU:`, `steam/` web logs | Desktop works? Then it is Steam's UI. Both black: driver |
+| Game never starts | launch, Proton, FEX | `LaunchApp` lines in `console_log.txt` | Another small Windows game. Also fails: Proton or FEX. Works: this game |
+| Game starts, then closes | game, DirectX layer, anti-cheat | `games/.../steam-<appid>.log` | Another Proton, then FEX preset Compatibility |
+| Sound but no picture | window focus | `== focused app` | Open the Steam menu and return to the game |
+| Wrong colours, holes, flicker | driver, DXVK, VKD3D | `TU:`, DXVK lines | Another graphics driver, then another DXVK |
+| Slow | heat, power, FEX, cores, memory | `device.txt`, HUD | Compare one game at 720p with a Frame limit |
+| No sound, or crackle | relay, DirectAudio | `audio.log` | DirectAudio for games off |
+| Pad or touch wrong | Android input, Steam Input | `app.log` input lines | Same button in Steam's controller test |
+| Store, sign-in or download fails | network, that store | `network.txt`, `app.log` | Another network; another store |
+
+Then ask what separates it: every game or one, always or sometimes, since which update or change, and does it work in Desktop mode.
+Suggest one change at a time, easy to undo, in this order: update DroidDeck; restart the device; set Graphics drivers to Auto; undo what was changed last; another Proton; FEX preset Compatibility. Say what each result would prove.
+FEX preset, Proton, DXVK, VKD3D-Proton and Wine sync are in Components, for all games (Default profile) or for one game. They are not in Settings.
+Online, look further with the tools: `github` with repo `Droid-Deck/DroidDeck` reads the files in `docs/` and the source, and `web_research` finds how the game behaves on Linux and Proton. Offline, use this guide and the reports and notes given with it, and say that they may be older than the newest version.
+
 ## The dev harness
 Two things, for developers and testers:
 - **Dev Harness tab** in the app (since 0.7.11). Hidden: Settings > Developer > Show developer tools. It has on-device build tools. In the DroidDeck terminal `tools/agent/setup`, then `dd-lab-build`, builds changed app code and loads it at the next start (Lab builds; not native code).

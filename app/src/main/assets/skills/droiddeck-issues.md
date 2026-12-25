@@ -63,7 +63,7 @@ Format: **signature** | layer | meaning | user fix | developer note (only if dif
 - **`Unhandled exception code c0000409`** | game | The program aborted on purpose. The reason is above it. | Fix the earlier error.
 - **`Unhandled exception code c000001d`, `Invalid instruction in entry block`** | FEX | FEX could not run some code. | Update Proton and FEX in Components; FEX preset Compatibility.
 - **`Failed to find an installed WebView2 runtime`** | Wine | Launcher needs WebView2, which is not provided. | Start the game's own exe if there is one.
-- **`RtlpWaitForCriticalSection ... wait timed out`** | Wine | Threads are deadlocked; the game hangs. | Other Wine sync choice in Settings > Performance (droiddeck-esync, droiddeck-fsync first, droiddeck-ntsync), or another Proton.
+- **`RtlpWaitForCriticalSection ... wait timed out`** | Wine | Threads are deadlocked; the game hangs. | Another Wine sync choice in Components, or another Proton.
 - **`nodrv_CreateWindow ... no driver could be loaded`** | Wine | No display for the game. | Look for an earlier gamescope or GPU error; restart.
 - **`cannot allocate memory in static TLS block`** | runtime | Library cannot load; games fail. | Fixed in 0.8.0: update.
 - **`cannot locate symbol "__chk_fail"`** | Bionic | Faulty helper build. | Fixed in 0.8.0: update.

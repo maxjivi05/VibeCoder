@@ -45,6 +45,7 @@ import com.coding.assistant.monitor.ResourceMonitor
 import com.coding.assistant.net.Web
 import com.coding.assistant.permissions.PermissionManager
 import com.coding.assistant.ui.TaskGuard
+import com.coding.assistant.logs.AppArchive
 import com.coding.assistant.logs.KnownReports
 import com.coding.assistant.logs.LogPack
 import com.coding.assistant.logs.LogReader
@@ -201,7 +202,7 @@ class MainApplication : Application() {
             isPrivate = connectors::isPrivate,
             media = media,
             logs = logs,
-            reports = KnownReports(web, token),
+            reports = KnownReports(web, token) { pack -> pack.archive.takeIf { it.isNotEmpty() }?.let { path -> AppArchive.parse(assets.open(path).bufferedReader().use { it.readText() }) } },
         )
     }
 

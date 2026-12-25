@@ -46,6 +46,7 @@ data class LogPack(
     val closing: String = "",
     val launches: LogLaunches? = null,
     val topics: List<LogTopic> = emptyList(),
+    val archive: String = "",
 ) {
     private val fileRules by lazy { files.map { it.toRegex(RegexOption.IGNORE_CASE) } }
     private val contentRules by lazy { content.map(::LineRule) }

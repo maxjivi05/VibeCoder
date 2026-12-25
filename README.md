@@ -57,7 +57,7 @@
 - ✅ **Tasks**: see what is planned, add your own tasks, and keep or remove the quality check.
 
 - 🩺 **Log help**: share a log or log zip from an app to VibeCoder. It scans every line and explains the cause and the fix. DroidDeck
-  logs are recognised, compared with its known problems and matched to fixes on its GitHub.
+  logs are recognised, matched to known fixes and settings, also offline. Without a log it asks for the right one.
 - 🧠 **Skills**: 19 included guides, from web design and debugging to study guides. Add your own.
 - ⏰ **Schedule**: run tasks once, daily, weekly or monthly, also while the app is closed.
 - 🔌 **Connectors**: Gmail, Calendar, Drive, Notion and more, or any MCP server.
@@ -303,7 +303,7 @@ Language models are downloaded from [Hugging Face](https://huggingface.co) and k
 
 | Project | Used for | Licence |
 | --- | --- | --- |
-| [DroidDeck](https://github.com/Droid-Deck/DroidDeck) | The approach to idle memory, and the visual style | [GPL-3.0](https://github.com/Droid-Deck/DroidDeck/blob/main/LICENSE) |
+| [DroidDeck](https://github.com/Droid-Deck/DroidDeck) | The approach to idle memory, the visual style, and the public fix notes, settings list and developer notes behind the offline log help | [GPL-3.0](https://github.com/Droid-Deck/DroidDeck/blob/main/LICENSE) |
 | [FastWan 2.2 GGUF](https://huggingface.co/PatiPix/FastWan2.2-TI2V-5B-GGUF) by PatiPix and [taew2_2](https://huggingface.co/Kijai/WanVideo_comfy) by Kijai | The files of the FastWan 2.2 video model, downloaded when chosen | [Apache-2.0](https://huggingface.co/FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers) |
 | [FastVideo](https://github.com/hao-ai-lab/FastVideo) | The noise levels that FastWan video models need | [Apache-2.0](https://github.com/hao-ai-lab/FastVideo/blob/main/LICENSE) |
 | [Superpowers](https://github.com/obra/superpowers) by Jesse Vincent | Ideas in the debugging, testing and planning skills | [MIT](https://github.com/obra/superpowers/blob/main/LICENSE) |
