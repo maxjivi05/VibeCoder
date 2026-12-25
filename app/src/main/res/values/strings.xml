@@ -360,6 +360,9 @@
     <string name="cancel_waiting">Waiting · Cancel</string>
     <string name="view">View</string>
     <string name="open">Open</string>
+    <string name="play">Play</string>
+    <string name="pause">Pause</string>
+    <string name="play_failed">This file can\'t be played</string>
     <string name="folder">Folder</string>
     <string name="show_folder">Show in folder</string>
     <string name="folder_up">Up one folder</string>
