@@ -49,6 +49,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.coding.assistant.R
 import com.coding.assistant.agent.MediaKind
+import com.coding.assistant.agent.MediaRequest
 import com.coding.assistant.agent.TaskKind
 import com.coding.assistant.agent.TaskMemory
 import com.coding.assistant.agent.TaskStep
@@ -118,7 +119,7 @@ fun TaskSheet(
     onAdd: (String) -> Unit,
     onAddCheck: () -> Unit,
     onRemove: (TaskStep) -> Unit,
-    needsModel: (MediaKind) -> Boolean,
+    needsModel: (MediaRequest) -> Boolean,
     onGetModel: (MediaKind) -> Unit,
     onStart: () -> Unit,
     onDismiss: () -> Unit,
@@ -142,7 +143,7 @@ fun TaskSheet(
             }
             Column(Modifier.weight(1f, fill = false).heightIn(max = 380.dp).verticalScroll(rememberScrollState())) {
                 (if (checks && memory.steps.none { it.kind == TaskKind.CHECK }) memory.steps + plannedCheck else memory.steps).forEach { step ->
-                    val missing = step.media?.kind?.takeIf { step.open && needsModel(it) }
+                    val missing = step.media?.takeIf { step.open && needsModel(it) }?.kind
                     StepRow(step, missing?.let { { onGetModel(it) } }, if (step.open && !(busy && step.status == TaskStep.ACTIVE)) ({ onRemove(step) }) else null)
                 }
                 if (memory.notes.isNotEmpty()) {
@@ -164,7 +165,7 @@ fun TaskSheet(
                 if (!checks) item { Idea(stringResource(R.string.task_check), onAddCheck) }
                 items(ideas) { Idea(it) { onAdd(it) } }
             }
-            if (!busy && memory.steps.any { step -> step.open && (step.byAgent || step.media?.let { !needsModel(it.kind) } == true) }) {
+            if (!busy && memory.steps.any { step -> step.open && (step.byAgent || step.media?.let { !needsModel(it) } == true) }) {
                 AppButton(stringResource(R.string.tasks_start), { onStart(); onDismiss() }, Modifier.fillMaxWidth(), icon = Icons.Default.PlayArrow)
             }
         }

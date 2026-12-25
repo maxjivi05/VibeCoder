@@ -28,7 +28,7 @@ object MediaWriter {
 
     fun wav(file: File, rate: Int, channels: Int, samples: FloatArray) {
         val peak = samples.maxOfOrNull { kotlin.math.abs(it) } ?: 0f
-        val scale = Short.MAX_VALUE / maxOf(peak, 1f)
+        val scale = Short.MAX_VALUE * (if (peak > 1f) 1f / peak else if (peak > SILENCE) minOf(LOUD / peak, MOST_GAIN).coerceAtLeast(1f) else 1f)
         file.outputStream().buffered().use { out ->
             out.write(Wav.header(samples.size.toLong() * Wav.SAMPLE_BYTES, rate, channels))
             samples.asSequence().chunked(BLOCK).forEach { part ->
@@ -40,6 +40,9 @@ object MediaWriter {
     }
 
     private const val BLOCK = 8_192
+    private const val SILENCE = 0.01f
+    private const val LOUD = 0.9f
+    private const val MOST_GAIN = 6f
 }
 
 object Colors {

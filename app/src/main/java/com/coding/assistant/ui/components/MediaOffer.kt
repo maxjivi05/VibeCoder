@@ -32,10 +32,10 @@ fun MediaOffer(app: MainApplication, open: List<TaskStep>, onOtherModels: (Media
     val download by ModelDownloadService.state.collectAsStateWithLifecycle()
     val queued by ModelDownloadService.queued.collectAsStateWithLifecycle()
     val choices by app.media.choices.collectAsStateWithLifecycle()
-    val blocked = remember(open, download.fileName, download.active, choices) { open.filter { step -> step.media?.let { app.media.choose(it.kind) } == null } }
-    val kinds = blocked.mapNotNull { it.media?.kind }.distinct()
-    val (possible, impossible) = kinds.partition { app.media.recommended(it) != null }
-    val models = possible.mapNotNull(app.media::recommended).distinct()
+    val blocked = remember(open, download.fileName, download.active, choices) { open.filter { step -> step.media?.let { app.media.choose(it) } == null } }
+    val (possible, impossible) = blocked.mapNotNull { it.media }.partition { app.media.recommended(it) != null }
+        .let { (yes, no) -> yes.map { it.kind }.distinct() to no.map { it.kind }.distinct() }
+    val models = blocked.mapNotNull { it.media }.mapNotNull { app.media.recommended(it) }.distinct()
     val coming = models.isNotEmpty() && models.any { it.id == download.group && download.active || it.id in queued }
     AppCard(modifier) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

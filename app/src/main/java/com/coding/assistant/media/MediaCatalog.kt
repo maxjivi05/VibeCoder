@@ -6,6 +6,8 @@ import com.coding.assistant.agent.MediaKind.IMAGE
 import com.coding.assistant.agent.MediaKind.MUSIC
 import com.coding.assistant.agent.MediaKind.SPEECH
 import com.coding.assistant.agent.MediaKind.VIDEO
+import com.coding.assistant.agent.MediaRequest.Companion.FEMALE
+import com.coding.assistant.agent.MediaRequest.Companion.MALE
 
 data class MediaFile(val option: String, val repo: String, val source: String, val bytes: Long, val name: String = source.substringAfterLast('/'))
 
@@ -24,6 +26,11 @@ data class MediaModel(
     val side: Int = 0,
     val gpu: Boolean = false,
     val npuSide: Int = 0,
+    val fps: Int = 16,
+    val languages: Set<String> = emptySet(),
+    val anyLanguage: String = "",
+    val voices: Map<String, String> = emptyMap(),
+    val sings: Boolean = false,
 ) {
     val totalBytes: Long get() = files.sumOf { it.bytes }
     val library: String get() = if (kinds.any { it == IMAGE || it == VIDEO }) "media_pictures" else "media_audio"
@@ -34,6 +41,10 @@ object MediaCatalog {
     private const val APACHE = "Apache 2.0"
     private const val STABILITY = "Stability Community"
     private const val STABILITY_URL = "https://stability.ai/license"
+
+    private const val WAN_AVOID =
+        "色调艳丽，过曝，静态，细节模糊不清，字幕，风格，作品，画作，画面，静止，整体发灰，最差质量，低质量，JPEG压缩残留，丑陋的" +
+            "，残缺的，多余的手指，画得不好的手部，画得不好的脸部，畸形的，毁容的，形态畸形的肢体，手指融合，静止不动的画面，杂乱的背景，三条腿，背景人很多，倒着走"
 
     private val qwenEncoder = MediaFile("llm", "unsloth/Qwen3-4B-GGUF", "Qwen3-4B-Q4_0.gguf", 2_375_773_472L)
     private val wanEncoder = MediaFile("t5xxl", "city96/umt5-xxl-encoder-gguf", "umt5-xxl-encoder-Q4_K_S.gguf", 3_497_596_768L)
@@ -85,8 +96,8 @@ object MediaCatalog {
             ),
             minRamMb = 10_240, license = APACHE, licenseUrl = "https://huggingface.co/FastVideo/FastWan2.1-T2V-1.3B-Diffusers",
             quality = 5.0, effort = 8.0,
-            options = mapOf("steps" to "4", "cfg" to "1", "sampler" to "lcm", "shift" to "8", "flash" to "1", "params_backend" to "te=disk"),
-            side = 320, gpu = true,
+            options = mapOf("steps" to "3", "cfg" to "1", "sampler" to "lcm", "sigmas" to "1,0.757,0.522,0", "flash" to "1", "params_backend" to "te=disk"),
+            side = 448, gpu = true,
         ),
         MediaModel(
             id = "wan2.1-1.3b", name = "Wan 2.1 1.3B", description = "Steadier motion than FastWan. Much slower.", kinds = listOf(VIDEO),
@@ -95,7 +106,7 @@ object MediaCatalog {
             ),
             minRamMb = 7_168, license = APACHE, licenseUrl = "https://huggingface.co/Wan-AI/Wan2.1-T2V-1.3B",
             quality = 6.0, effort = 60.0,
-            options = mapOf("steps" to "20", "cfg" to "6", "sampler" to "euler", "shift" to "3", "flash" to "1", "params_backend" to "te=disk"),
+            options = mapOf("steps" to "20", "cfg" to "6", "sampler" to "euler", "shift" to "3", "negative" to WAN_AVOID, "flash" to "1", "params_backend" to "te=disk"),
             side = 320, gpu = true,
         ),
         MediaModel(
@@ -106,14 +117,22 @@ object MediaCatalog {
             ),
             minRamMb = 14_336, license = APACHE, licenseUrl = "https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B",
             quality = 8.0, effort = 160.0,
-            options = mapOf("steps" to "20", "cfg" to "5", "sampler" to "euler", "shift" to "5", "flash" to "1", "tiling" to "1", "params_backend" to "te=disk"),
-            side = 480, gpu = true,
+            options = mapOf(
+                "steps" to "20", "cfg" to "5", "sampler" to "euler", "shift" to "5", "negative" to WAN_AVOID, "flash" to "1", "tiling" to "1",
+                "params_backend" to "te=disk",
+            ),
+            side = 480, gpu = true, fps = 24,
         ),
         MediaModel(
             id = "supertonic-3", name = "Supertonic 3", description = "Quick, clear voices in 31 languages.", kinds = listOf(SPEECH),
             files = listOf(MediaFile("model", AUDIO, "Supertonic-3-GGUF/supertonic-3-q8_0.gguf", 193_181_124L)),
             minRamMb = 2_560, license = "OpenRAIL-M", licenseUrl = "https://huggingface.co/Supertone/supertonic-3",
-            quality = 6.0, effort = 1.0, options = mapOf("family" to "supertonic", "task" to "tts", "voice" to "F1"),
+            quality = 6.0, effort = 1.0, options = mapOf("family" to "supertonic", "task" to "tts"),
+            languages = setOf(
+                "en", "ko", "ja", "ar", "bg", "cs", "da", "de", "el", "es", "et", "fi", "fr", "hi", "hr", "hu",
+                "id", "it", "lt", "lv", "nl", "pl", "pt", "ro", "ru", "sk", "sl", "sv", "tr", "uk", "vi",
+            ),
+            anyLanguage = "na", voices = mapOf(FEMALE to "F1", MALE to "M1"),
         ),
         MediaModel(
             id = "qwen3-tts-1.7b", name = "Qwen3 TTS 1.7B", description = "The most natural voice, in 10 languages.", kinds = listOf(SPEECH),
@@ -121,7 +140,9 @@ object MediaCatalog {
                 MediaFile("model", AUDIO, "Qwen3-TTS-12Hz-1.7B-CustomVoice-GGUF/qwen3-tts-12hz-1.7b-customvoice-q8_0.gguf", 2_817_055_200L),
             ),
             minRamMb = 7_168, license = APACHE, licenseUrl = "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
-            quality = 8.0, effort = 24.0, options = mapOf("family" to "qwen3_tts", "task" to "tts", "request.voice_id" to "Vivian"),
+            quality = 8.0, effort = 24.0, options = mapOf("family" to "qwen3_tts", "task" to "tts"),
+            languages = setOf("zh", "en", "ja", "ko", "de", "fr", "ru", "pt", "es", "it"), anyLanguage = "Auto",
+            voices = mapOf(FEMALE to "Vivian", MALE to "Ryan"),
         ),
         MediaModel(
             id = "stable-audio-3-music", name = "Stable Audio 3 Small Music", description = "Background music and loops.", kinds = listOf(MUSIC),
@@ -133,7 +154,7 @@ object MediaCatalog {
             id = "ace-step-1.5", name = "ACE-Step 1.5 Turbo", description = "Whole songs, also with singing.", kinds = listOf(MUSIC),
             files = listOf(MediaFile("model", AUDIO, "ACE-Step1.5-GGUF/turbo/ace-step-1.5-turbo-q8_0.gguf", 6_185_468_096L)),
             minRamMb = 11_264, license = "MIT", licenseUrl = "https://huggingface.co/ACE-Step/Ace-Step1.5",
-            quality = 8.0, effort = 40.0, options = mapOf("family" to "ace_step", "task" to "gen"),
+            quality = 8.0, effort = 40.0, options = mapOf("family" to "ace_step", "task" to "gen", "request.use_cot_caption" to "false"), sings = true,
         ),
         MediaModel(
             id = "stable-audio-3-sfx", name = "Stable Audio 3 Small SFX", description = "Game and app sounds.", kinds = listOf(EFFECT),

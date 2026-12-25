@@ -22,6 +22,66 @@ class MediaIntentTest {
     }
 
     @Test
+    fun `asking for words to be spoken makes speech and not a sound effect`() {
+        listOf(
+            "make an audio file that says hello, this is your vibe coder.", "Create an audio clip saying \"Welcome back\"", "generate a voice that greets the user",
+            "record a voice message for my mom", "I need a recording that tells people we are closed", "make an mp3 of someone reading a short poem",
+            "Say good morning everyone out loud", "Create audio that says welcome to my website", "make a wav file saying the code is 1234",
+        ).forEach { assertEquals(it, MediaKind.SPEECH, MediaIntent.only(it)) }
+        listOf("Build a voice chat app", "Make a voice recorder", "add voice input to the app", "Create an audio player that reads mp3 files", "make a voice assistant app")
+            .forEach { assertNull(it, MediaIntent.only(it)) }
+        assertNull(MediaIntent.only("I want to add music to my game"))
+        assertEquals(MediaKind.EFFECT, MediaIntent.only("I need a sound effect for my game"))
+        assertNull(MediaIntent.only("make an audio file that says hi and add it to index.html"))
+        assertEquals(MediaKind.VIDEO, MediaIntent.only("make a clip of ocean waves"))
+        assertEquals(MediaKind.EFFECT, MediaIntent.only("make an audio clip of ocean waves"))
+        assertEquals(MediaKind.MUSIC, MediaIntent.only("make a music clip for the intro"))
+    }
+
+    @Test
+    fun `vague sound requests are judged and clear ones are not`() {
+        assertTrue(MediaIntent.needsJudging("create audio for the intro"))
+        assertFalse(MediaIntent.needsJudging("create a sound effect of a door closing"))
+        assertFalse(MediaIntent.needsJudging("make an audio file that says hello"))
+        assertEquals(MediaKind.SPEECH, MediaIntent.soundKind("Speech."))
+        assertEquals(MediaKind.MUSIC, MediaIntent.soundKind("music"))
+        assertEquals(MediaKind.EFFECT, MediaIntent.soundKind(""))
+    }
+
+    @Test
+    fun `quoted words are spoken unchanged and long scripts are kept whole`() {
+        assertEquals("Welcome back", MediaIntent.quotedWords("Create an audio clip saying \"Welcome back\" in a male voice"))
+        assertNull(MediaIntent.quotedWords("make an audio file that says hello"))
+        val script = "word ".repeat(900)
+        assertEquals(script, MediaIntent.request(MediaKind.SPEECH, "record a narration", script).prompt)
+        assertEquals("es", MediaIntent.code("The code is es."))
+        assertEquals("", MediaIntent.code("Spanish"))
+        assertFalse(MediaIntent.needsFacts(MediaKind.SPEECH, "make an audio file that says hello"))
+        assertTrue(MediaIntent.needsFacts(MediaKind.SPEECH, "Record a narration about black holes"))
+    }
+
+    @Test
+    fun `only the description is kept from the chat model's reply`() {
+        assertEquals("Gentle waves roll in.", MediaIntent.clean(MediaKind.EFFECT, "Gentle waves roll in.\n```json\n{\"seed\": 42}\n```"))
+        assertEquals("Gentle waves roll in on sand.", MediaIntent.clean(MediaKind.EFFECT, "Description:\n\nGentle waves roll in on sand."))
+        assertEquals("One.\n\nTwo is longer.", MediaIntent.clean(MediaKind.SPEECH, "\"One.\n\nTwo is longer.\""))
+        assertEquals("", MediaIntent.clean(MediaKind.EFFECT, ""))
+        assertTrue("a loud horn" in MediaIntent.question(MediaKind.EFFECT, "make a sound of a loud horn"))
+        assertEquals(MediaKind.MUSIC, MediaIntent.only("make a 15 second rap about coding with vocals"))
+    }
+
+    @Test
+    fun `voice and singing follow the request`() {
+        fun voice(request: String) = MediaIntent.request(MediaKind.SPEECH, request, "x").voice
+        assertEquals(MediaRequest.MALE, voice("Record a voiceover in a man's voice"))
+        assertEquals(MediaRequest.FEMALE, voice("make an audio clip with a calm female voice saying hi"))
+        assertEquals("", voice("make an audio clip saying \"the man voice is broken\""))
+        assertTrue(MediaIntent.sings("make a pop song with a female singer"))
+        assertFalse(MediaIntent.sings("make a song with no vocals"))
+        assertFalse(MediaIntent.sings("make calm background music"))
+    }
+
+    @Test
     fun `code about media is not a request for a file`() {
         listOf(
             "Create an image gallery component", "Make a video player app", "Write a music library API", "Fix the bug in the login form",

@@ -73,11 +73,16 @@ class MediaStudio(private val context: Context, private val modelsDir: File, pri
 
     fun fits(model: MediaModel): Boolean = MediaRanking.fits(model, ramMb())
 
-    fun recommended(kind: MediaKind): MediaModel? = sorted(kind, RankGoal.BEST).firstOrNull(::fits)
+    fun recommended(kind: MediaKind, sung: Boolean = false): MediaModel? = MediaRanking.suited(kind, ramMb(), sung, choices.value.seconds).firstOrNull()
+
+    fun recommended(request: MediaRequest): MediaModel? = recommended(request.kind, request.lyrics.isNotBlank())
 
     fun bytesLeft(models: List<MediaModel>): Long = models.flatMap(::missing).distinctBy { it.name }.sumOf { it.bytes }
 
-    fun choose(kind: MediaKind): MediaModel? = choices.value.let { MediaRanking.choose(kind, ramMb(), ::installed, it.preferred[kind], it.seconds) }
+    fun choose(kind: MediaKind, sung: Boolean = false): MediaModel? =
+        choices.value.let { MediaRanking.choose(kind, ramMb(), ::installed, it.preferred[kind], it.seconds, sung) }
+
+    fun choose(request: MediaRequest): MediaModel? = choose(request.kind, request.lyrics.isNotBlank())
 
     fun prefer(kind: MediaKind, model: MediaModel) {
         prefs.edit().putString(kind.name, model.id).apply()
@@ -117,7 +122,7 @@ class MediaStudio(private val context: Context, private val modelsDir: File, pri
         MediaCatalog.models.mapNotNull { model -> prefs.getString(BROKEN + Processor.key(model, Processor.NPU), null)?.let { model.id to it } }.toMap()
 
     suspend fun create(request: MediaRequest): File {
-        val model = choose(request.kind) ?: throw IOException(context.getString(R.string.media_no_model))
+        val model = choose(request) ?: throw IOException(context.getString(R.string.media_no_model))
         val file = File(context.cacheDir, "media-${System.nanoTime()}.${request.kind.extension}")
         val paths = model.files.associate { it.option to fileOf(it).path }
         var problem = context.getString(R.string.media_stopped)

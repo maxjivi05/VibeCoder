@@ -2,6 +2,7 @@
 
 #include <cstdlib>
 #include <exception>
+#include <sstream>
 #include <vector>
 
 #include "ggml.h"
@@ -29,12 +30,20 @@ public:
 
     bool flag(const char* key) const { return number(key, 0) != 0; }
 
+    std::vector<float> decimals(const char* key) const {
+        std::vector<float> values;
+        std::stringstream parts(text(key) ? text(key) : "");
+        for (std::string part; std::getline(parts, part, ',');) values.push_back(std::strtof(part.c_str(), nullptr));
+        return values;
+    }
+
 private:
     const MediaOptions& options_;
 };
 
 std::string last_error;
 int sampling_steps = 0;
+std::vector<float> noise_levels;
 const MediaEvents* listener = nullptr;
 
 void on_abort(const char* line) {
@@ -60,6 +69,10 @@ void sample(sd_ctx_t* context, const Reader& read, sd_sample_params_t& params) {
     sampling_steps = params.sample_steps;
     params.guidance.txt_cfg = read.decimal("cfg", 1.0f);
     params.flow_shift = read.decimal("shift", params.flow_shift);
+    noise_levels = read.decimals("sigmas");
+    if (noise_levels.empty()) return;
+    params.custom_sigmas = noise_levels.data();
+    params.custom_sigmas_count = static_cast<int>(noise_levels.size());
 }
 
 void send(const sd_image_t* images, int count, const MediaEvents& events) {

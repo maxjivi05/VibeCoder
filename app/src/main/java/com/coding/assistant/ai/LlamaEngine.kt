@@ -387,7 +387,6 @@ class LlamaEngine(
         multimodalReady = false
         architecture = ""
         supportsTools = false
-        loadedContext = 0
         runCatching { nativeFree(h, powerDown) }
     }
 

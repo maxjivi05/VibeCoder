@@ -253,7 +253,7 @@ fun ChatScreen(app: MainApplication, onOpenModels: (ModelCategory) -> Unit, onEx
             onAdd = { text -> agent.changeTasks { it.with(TaskStep(text, kind = TaskKind.USER)) } },
             onAddCheck = agent::addCheck,
             onRemove = { step -> agent.changeTasks { it.without(step) } },
-            needsModel = needsModel, onGetModel = { showTasks = false; getModel(it) },
+            needsModel = { app.media.choose(it) == null }, onGetModel = { showTasks = false; getModel(it) },
             onStart = {
                 when {
                     memory.agentSteps.none { it.open } -> agent.finishMedia(startTasks)
