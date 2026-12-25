@@ -101,6 +101,7 @@ import com.coding.assistant.ui.components.MessageInput
 import com.coding.assistant.ui.components.SessionSheet
 import com.coding.assistant.ui.components.ShellLogView
 import com.coding.assistant.ui.components.StatusDot
+import com.coding.assistant.ui.components.SkillSetCard
 import com.coding.assistant.ui.components.StatusStrip
 import com.coding.assistant.ui.components.StreamingBubble
 import com.coding.assistant.ui.components.TaskPanel
@@ -136,6 +137,8 @@ fun ChatScreen(app: MainApplication, onOpenModels: (ModelCategory) -> Unit, onEx
     var showTasks by rememberSaveable { mutableStateOf(false) }
     var creating by rememberSaveable { mutableStateOf(false) }
     val made by app.media.progress.collectAsStateWithLifecycle()
+    val skillSets by app.skillSets.entries.collectAsStateWithLifecycle()
+    val offer by app.skillSets.offer.collectAsStateWithLifecycle()
     val shared by app.shared.collectAsStateWithLifecycle()
     LaunchedEffect(shared) {
         shared?.let(model::take)
@@ -199,6 +202,16 @@ fun ChatScreen(app: MainApplication, onOpenModels: (ModelCategory) -> Unit, onEx
                 onDismiss = { model.error = null; agent.dismissNotice() },
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp),
             )
+        }
+        val offered = skillSets.firstOrNull { it.set.id == offer }
+        AnimatedVisibility(visible = offered != null) {
+            if (offered != null) {
+                SkillSetCard(
+                    offered, app.skillSets, Modifier.padding(horizontal = 16.dp, vertical = 5.dp),
+                    title = stringResource(if (offered.hasUpdate) R.string.skill_set_offer_update else R.string.skill_set_offer, offered.set.name),
+                    onSkip = app.skillSets::decline,
+                )
+            }
         }
         AnimatedVisibility(visible = memory.openMedia.isNotEmpty() && !state.busy && !typing) {
             MediaOffer(app, memory.openMedia, getModel, Modifier.padding(horizontal = 16.dp, vertical = 5.dp))

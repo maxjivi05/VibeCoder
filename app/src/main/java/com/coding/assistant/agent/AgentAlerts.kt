@@ -7,6 +7,7 @@ import android.content.Context
 import android.os.Bundle
 import com.coding.assistant.Notifications
 import com.coding.assistant.R
+import com.coding.assistant.skills.SkillSets
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChangedBy
@@ -30,6 +31,11 @@ class AgentAlerts(private val app: Application) : Application.ActivityLifecycleC
             }
             wasBusy = state.busy
         }
+    }
+
+    suspend fun watchOffers(sets: SkillSets, chat: () -> String): Nothing = sets.offer.collect { id ->
+        val set = sets.entries.value.firstOrNull { it.set.id == id }?.set
+        if (set != null && !visible.value) show(R.string.skill_set_waiting, chat(), set.name)
     }
 
     fun failed(name: String, reason: String) = show(R.string.schedule_failed, name, reason)

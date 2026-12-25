@@ -27,7 +27,7 @@ class SkillTest {
 
     @Test
     fun `every included skill is complete and short enough for a small memory`() {
-        val files = File("src/main/assets/skills").listFiles()!!
+        val files = File("src/main/assets/skills").listFiles()!! + File("../skill-sets").listFiles { it -> it.isDirectory }!!.flatMap { File(it, "skills").listFiles()!!.toList() }
         assertTrue(files.size >= 12)
         files.forEach { file ->
             val skill = Skill.parse(file.nameWithoutExtension, file.readText())!!

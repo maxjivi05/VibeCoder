@@ -21,6 +21,8 @@ import com.coding.assistant.logs.LogReader
 import com.coding.assistant.logs.LogResearch
 import com.coding.assistant.media.MediaStudio
 import com.coding.assistant.schedule.ScheduledTask
+import com.coding.assistant.skills.SkillSet
+import com.coding.assistant.skills.SkillSets
 import com.coding.assistant.skills.SkillStore
 import com.coding.assistant.workspace.GitService
 import java.io.File
@@ -79,6 +81,7 @@ class AgentLoop(
     private val openProject: suspend (key: String) -> Boolean,
     researchDir: File,
     private val skills: SkillStore,
+    private val skillSets: SkillSets,
     private val isPrivate: (connector: String) -> Boolean,
     private val media: MediaStudio,
     private val logs: LogReader,
@@ -92,7 +95,10 @@ class AgentLoop(
         tools.execute(call).also { if (it is ToolResult.Success) collectSources(call.args, it.output) }
     }
     private val logResearch = LogResearch(aside, reports) { showSide(WEB, it) }
-    val chooser = SkillChooser(aside) { skills.enabled }
+    val chooser = SkillChooser(
+        aside, { if (unattended) emptyList() else skillSets.entries.value.filter { it.installed == null && it.canDownload }.map { it.set } },
+        { wanted -> suggestSet { it.id == wanted.id } },
+    ) { skills.enabled }
     private val interpreter = FunctionCallingInterpreter()
     private val scope = CoroutineScope(
         SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, error ->
@@ -380,6 +386,12 @@ class AgentLoop(
         return listOfNotNull(answer.text, more).joinToString("\n\n")
     }
 
+    suspend fun suggestSet(fits: (SkillSet) -> Boolean): Boolean {
+        if (unattended) return false
+        _state.update { it.copy(currentTool = null, runningCommand = null) }
+        return skillSets.suggest(fits)
+    }
+
     private suspend fun logGuides(request: String): List<String> {
         val pasted = withContext(Dispatchers.IO) { logs.reviewPasted(request, logRoom, context.cacheDir) } ?: return logs.skillsFor(request)
         note(pasted.text)
@@ -414,6 +426,7 @@ class AgentLoop(
         refreshContext()
         compressIfNeeded(force = false)
         val wanted = if (resumed) null else MediaIntent.only(request)?.let { judged(it, request) }?.takeIf { it in media.kinds }
+        if (!resumed && wanted == null) suggestSet { it.isMentioned(request) || logs.isPasted(it, request) }
         val earlier = session.getHistory().size
         val guides = if (resumed || wanted != null) emptyList() else logGuides(request)
         val sharedLog = LogReader.TITLE in request || session.getHistory().drop(earlier).any { LogReader.TITLE in it.content }

@@ -10,6 +10,7 @@ import com.coding.assistant.R
 import com.coding.assistant.SafeDelete
 import com.coding.assistant.logs.LogArchive
 import com.coding.assistant.logs.LogReader
+import com.coding.assistant.skills.SkillSets
 import com.coding.assistant.voice.MediaReader
 import com.coding.assistant.voice.SpeechEngine
 import com.coding.assistant.voice.Transcriber
@@ -71,6 +72,7 @@ class ImportProgress(private val report: (stage: Int, fraction: Float?) -> Unit)
 class AttachmentImporter(
     private val context: Context,
     private val logs: LogReader,
+    private val skillSets: SkillSets,
     private val logRoom: () -> Int,
     private val hears: () -> Boolean,
     private val transcribe: suspend (wav: File, progress: ImportProgress) -> List<SpeechEngine.Line>?,
@@ -106,8 +108,9 @@ class AttachmentImporter(
         }
     }
 
-    private fun logOf(file: File, name: String): StagedAttachment? {
+    private suspend fun logOf(file: File, name: String): StagedAttachment? {
         val source = if (LogArchive.isZip(file) && LogArchive.hasLogs(file)) LogArchive.unpack(file, unique(file.parentFile!!, "${file.nameWithoutExtension}-logs")) else file
+        skillSets.suggest { logs.belongsTo(it, name, source) }
         if (logs.isLog(source)) return StagedAttachment(source.path, name, StagedAttachment.Kind.FILE, logs.review(name, source, logRoom()).text, isLog = true)
         if (source != file) SafeDelete.tree(source, source.parentFile!!)
         return null

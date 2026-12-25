@@ -15,8 +15,8 @@ import java.util.zip.ZipOutputStream
 
 class LogReaderTest {
     @get:Rule val folder = TemporaryFolder()
-    private val assets = File("src/main/assets")
-    private val pack = LogPack.parse(File(assets, "logs/droiddeck.json").readText())
+    private val set = File("../skill-sets/droiddeck")
+    private val pack = LogPack.parse(File(set, "logs.json").readText())
     private val reader = LogReader { listOf(pack) }
 
     private fun session(vararg lines: String) = File(folder.newFolder(), "session.log").apply {
@@ -64,7 +64,7 @@ class LogReaderTest {
         assertNull(review.pack)
         assertEquals(listOf(LogReader.GENERAL), reader.skillsFor(review.text))
         (pack.skills + LogReader.GENERAL).forEach { id ->
-            val text = File(assets, "skills/$id.md").readText()
+            val text = listOf(File(set, "skills/$id.md"), File("src/main/assets/skills/$id.md")).first { it.isFile }.readText()
             assertTrue(id, Skill.parse(id, text)!!.body.length in 500 until Skill.MAX_BODY)
         }
     }

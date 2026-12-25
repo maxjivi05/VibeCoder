@@ -8,7 +8,7 @@ import org.junit.Test
 import java.io.File
 
 class KnownReportsTest {
-    private val pack = LogPack.parse(File("src/main/assets/logs/droiddeck.json").readText())
+    private val pack = LogPack.parse(File("../skill-sets/droiddeck/logs.json").readText())
     private val releases = """[{"tag_name":"0.5.0","published_at":"2026-10-18T00:00:00Z"},{"tag_name":"0.6.0","published_at":"2026-10-22T00:00:00Z"},
         {"tag_name":"fex-2609-r1","published_at":"2026-10-23T00:00:00Z"},{"tag_name":"0.7.0","published_at":"2026-11-08T00:00:00Z"}]"""
 

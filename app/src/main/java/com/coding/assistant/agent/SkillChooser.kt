@@ -1,8 +1,14 @@
 package com.coding.assistant.agent
 
 import com.coding.assistant.skills.Skill
+import com.coding.assistant.skills.SkillSet
 
-class SkillChooser(private val aside: Aside, private val skills: () -> List<Skill>) {
+class SkillChooser(
+    private val aside: Aside,
+    private val more: () -> List<SkillSet> = { emptyList() },
+    private val get: suspend (SkillSet) -> Boolean = { false },
+    private val skills: () -> List<Skill>,
+) {
     private val loaded = LinkedHashSet<String>()
 
     fun reset() = loaded.clear()
@@ -14,13 +20,18 @@ class SkillChooser(private val aside: Aside, private val skills: () -> List<Skil
 
     suspend fun choose(count: Int): String? {
         val offered = skills().filterNot { aside.inChat(headerOf(it)) }
-        if (offered.isEmpty()) return null
-        val list = offered.withIndex().joinToString("\n") { (i, it) -> "${i + 1}. ${it.id}: ${it.description.take(MAX_ABOUT)}" }
+        val sets = more()
+        val all = offered.map { it.id to it.description } + sets.map { it.id to it.description }
+        if (all.isEmpty()) return null
+        val list = all.withIndex().joinToString("\n") { (i, it) -> "${i + 1}. ${it.first}: ${it.second.take(MAX_ABOUT)}" }
         val reply = aside.ask(
             "$ASK\n$list\n\nReply only with the ${if (count == 1) "one id that fits best" else "ids that fit, at most $count, best first"}, or NONE.",
             START, REPLY_TOKENS,
         )
-        val picked = pick(reply, offered.map { it.id }, count)
+        val picked = pick(reply, all.map { it.first }, count).flatMap { id ->
+            val set = sets.firstOrNull { it.id == id } ?: return@flatMap listOf(id)
+            if (get(set)) skills().filter { it.set == set.name }.map { it.id } else emptyList()
+        }
         return picked.mapNotNull(::load).joinToString("\n\n").ifEmpty { null }
     }
 

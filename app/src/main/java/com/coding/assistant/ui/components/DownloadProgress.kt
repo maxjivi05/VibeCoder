@@ -48,7 +48,7 @@ fun DownloadProgress(app: MainApplication, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun Progress(label: String, fraction: Float?, onCancel: (() -> Unit)?) {
+fun Progress(label: String, fraction: Float?, onCancel: (() -> Unit)?) {
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(

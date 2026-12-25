@@ -23,7 +23,7 @@ object LogArchive {
         }
     }.getOrDefault(false)
 
-    fun unpack(zip: File, into: File): File {
+    fun unpack(zip: File, into: File, kinds: Set<String> = TEXT): File {
         if (!into.isDirectory && !into.mkdirs()) throw IOException(into.path)
         val root = into.canonicalFile
         var room = MOST_BYTES
@@ -31,7 +31,7 @@ object LogArchive {
         ZipInputStream(zip.inputStream().buffered()).use { input ->
             while (files < MOST_FILES && room > 0) {
                 val entry = input.nextEntry ?: break
-                if (entry.isDirectory || entry.name.substringAfterLast('.', "").lowercase() !in TEXT) continue
+                if (entry.isDirectory || entry.name.substringAfterLast('.', "").lowercase() !in kinds) continue
                 val target = File(into, entry.name).canonicalFile
                 if (!target.startsWith(root) || target == root) continue
                 val folder = target.parentFile ?: continue

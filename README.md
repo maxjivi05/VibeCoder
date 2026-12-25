@@ -58,7 +58,7 @@
 
 - 🩺 **Log help**: share a log or log zip from an app to VibeCoder. It scans every line and explains the cause and the fix. DroidDeck
   logs are recognised, matched to known fixes and settings, also offline. Without a log it asks for the right one.
-- 🧠 **Skills**: 19 included guides, from web design and debugging to study guides. Add your own.
+- 🧠 **Skills**: 17 included guides, from web design and debugging to study guides. Add your own, or download a skill set when a task needs one.
 - ⏰ **Schedule**: run tasks once, daily, weekly or monthly, also while the app is closed.
 - 🔌 **Connectors**: Gmail, Calendar, Drive, Notion and more, or any MCP server.
 
