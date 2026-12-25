@@ -14,4 +14,11 @@ data class MediaRequest(
     val height: Int = 0,
     val seconds: Int = 0,
     val language: String = "",
-)
+    val voice: String = "",
+    val lyrics: String = "",
+) {
+    companion object {
+        const val FEMALE = "female"
+        const val MALE = "male"
+    }
+}

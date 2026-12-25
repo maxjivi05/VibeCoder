@@ -78,15 +78,29 @@ model can only change its own steps and tick off the user's. It is reminded of o
 - `media/MediaCatalog.kt` lists the models with their files, licence and memory need. `media/MediaRanking.kt` sorts them by
   quality, waiting time and memory. Times measured on the phone replace the estimates.
 - Each file is made in a separate process (`media/MediaService.kt`), so running out of memory does not close the app. It tries
-  the graphics chip first where the model supports it, then the processor, and remembers a combination that failed.
+  the NPU, then the graphics chip, then the processor, as far as the model supports them. A combination that failed is skipped
+  until the app is updated or **Use the NPU** is turned on again. The Models screen shows why the NPU failed.
+- FLUX.2 klein 4B and Z-Image Turbo run on the NPU, and make 1024 pixel pictures there on phones with 16 GB. The part that
+  reads the prompt always runs on the processor, because the NPU was only proven for another format of that file. Video, the smaller
+  picture models and audio do not use it.
 - If no suitable model is downloaded, the chat offers the recommended one. Each file is created as soon as its model has
   arrived, and the chat model that was in use is loaded again.
 - A request that is only for a file, such as "make an image of a fox", skips the agent. The chat model just describes what to
   create, after researching it if the effort asks for that, and the app does the rest.
 - `agent/MediaIntent.kt` notices a request for a new file. If the chat model finishes without making one, it is reminded once.
-- `libmedia_pictures.so` is stable-diffusion.cpp for Snapdragon, commit `1204a2d`, on the processor and Adreno OpenCL.
+- `libmedia_pictures.so` is stable-diffusion.cpp for Snapdragon, commit `1204a2d`, on the processor, Adreno OpenCL and Hexagon v73 to v81 (newer ones run the
+  v81 code). Its NPU libraries are in `app/src/main/assets/hexagon-pictures.zip.xz`.
   `libmedia_audio.so` is audio.cpp `v0.9.9`, on the processor. Both are built from `media-engine/`; see
   [Building](BUILDING.md). A category is shown only when its library is in the APK and the processor supports it.
+- `ui/components/ClipPlayer.kt` plays sounds and videos in the chat and the file viewer. Only one plays at a time.
+
+## Logs
+
+- A log or log zip arrives from the attach button or from another app's Share menu (`Shared.kt`). `logs/LogArchive.kt` unpacks
+  zips, and `logs/LogReader.kt` scans every line.
+- `assets/logs/droiddeck.json` holds DroidDeck's known problems, start-up steps and harmless lines. The scan states a verdict and
+  how the session ended, so the chat model does not have to judge that alone.
+- A DroidDeck log always loads the DroidDeck skills. Other logs load the general log guide.
 
 ## Skills
 

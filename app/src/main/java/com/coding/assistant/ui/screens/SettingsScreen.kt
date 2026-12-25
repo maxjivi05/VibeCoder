@@ -200,7 +200,10 @@ private fun PerformanceSection(app: MainApplication) {
                 app.taskGuard.run {
                     app.settings.update { it.copy(allowNpu = on) }
                     app.engine.allowNpu = on
-                    if (on) app.engine.retryNpu()
+                    if (on) {
+                        app.engine.retryNpu()
+                        app.media.retryNpu()
+                    }
                     app.reloadModel()
                 }
             },

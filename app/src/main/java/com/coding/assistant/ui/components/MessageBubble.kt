@@ -112,6 +112,11 @@ private fun MadeFile(path: String, fileOf: (String) -> File?, onOpen: (String) -
         MediaImage(image, 1024, ContentScale.Fit, Modifier.heightIn(max = 280.dp).clip(ControlShape).clickable { onOpen(path) })
         return
     }
+    val clip = remember(path) { if (ClipTypes.isClip(path)) fileOf(path)?.takeIf { it.isFile } else null }
+    if (clip != null) {
+        ClipCard(clip) { onOpen(path) }
+        return
+    }
     AppCard(onClick = { onOpen(path) }) {
         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             val icon = if (path.endsWith(".wav")) Icons.Default.AudioFile else if (path.endsWith(".mp4")) Icons.Default.Movie else Icons.Default.Image
@@ -126,6 +131,8 @@ private fun MessageMedia(path: String) {
     val name = path.substringAfterLast('/')
     if (name.substringAfterLast('.').lowercase() == "jpg") {
         MediaImage(path, 1024, ContentScale.Fit, Modifier.heightIn(max = 220.dp).clip(ControlShape))
+    } else if (ClipTypes.isClip(name) && remember(path) { File(path).isFile }) {
+        ClipCard(File(path))
     } else {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Icon(Icons.Default.AudioFile, contentDescription = null, tint = Accent, modifier = Modifier.size(20.dp))

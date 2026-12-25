@@ -56,7 +56,9 @@
 
 - ✅ **Tasks**: see what is planned, add your own tasks, and keep or remove the quality check.
 
-- 🧠 **Skills**: 16 included guides, from web design and debugging to study guides. Add your own.
+- 🩺 **Log help**: share a log or log zip from an app to VibeCoder. It scans every line and explains the cause and the fix. DroidDeck
+  logs are recognised, with a guide to its known problems.
+- 🧠 **Skills**: 19 included guides, from web design and debugging to study guides. Add your own.
 - ⏰ **Schedule**: run tasks once, daily, weekly or monthly, also while the app is closed.
 - 🔌 **Connectors**: Gmail, Calendar, Drive, Notion and more, or any MCP server.
 
@@ -146,7 +148,7 @@ You can also import a GGUF file of your own.
 <br>
 
 On supported Snapdragon chips, models that fit run on the NPU (Hexagon v73, v75, v79, v81 and v85). Everything else runs on the
-CPU, and the app switches to the CPU by itself if the NPU fails. An idle model is unloaded from the NPU after ten minutes in
+CPU, and the app switches to the CPU by itself if the NPU fails. FLUX.2 klein 4B and Z-Image Turbo also create pictures on the NPU. An idle model is unloaded from the NPU after ten minutes in
 the background.
 
 </details>
@@ -302,6 +304,8 @@ Language models are downloaded from [Hugging Face](https://huggingface.co) and k
 | Project | Used for | Licence |
 | --- | --- | --- |
 | [DroidDeck](https://github.com/Droid-Deck/DroidDeck) | The approach to idle memory, and the visual style | [GPL-3.0](https://github.com/Droid-Deck/DroidDeck/blob/main/LICENSE) |
+| [FastWan 2.2 GGUF](https://huggingface.co/PatiPix/FastWan2.2-TI2V-5B-GGUF) by PatiPix and [taew2_2](https://huggingface.co/Kijai/WanVideo_comfy) by Kijai | The files of the FastWan 2.2 video model, downloaded when chosen | [Apache-2.0](https://huggingface.co/FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers) |
+| [FastVideo](https://github.com/hao-ai-lab/FastVideo) | The noise levels that FastWan video models need | [Apache-2.0](https://github.com/hao-ai-lab/FastVideo/blob/main/LICENSE) |
 | [Superpowers](https://github.com/obra/superpowers) by Jesse Vincent | Ideas in the debugging, testing and planning skills | [MIT](https://github.com/obra/superpowers/blob/main/LICENSE) |
 | [Agent Skills](https://github.com/anthropics/skills) | The `SKILL.md` format and ideas in the web design skill | [Apache-2.0](https://github.com/anthropics/skills) |
 

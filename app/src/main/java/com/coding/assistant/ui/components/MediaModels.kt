@@ -33,6 +33,7 @@ import com.coding.assistant.agent.MediaKind
 import com.coding.assistant.downloader.ModelDownloadService
 import com.coding.assistant.downloader.RankGoal
 import com.coding.assistant.media.MediaModel
+import com.coding.assistant.media.Processor
 import com.coding.assistant.ui.theme.Accent
 import com.coding.assistant.ui.theme.Good
 import com.coding.assistant.ui.theme.TextPrimary
@@ -65,7 +66,7 @@ fun MediaModels(app: MainApplication, kinds: List<MediaKind>, goal: RankGoal) {
                         goal == RankGoal.CAPABLE -> R.string.model_capable
                         else -> R.string.model_recommended
                     },
-                    seconds = choices.seconds[model.id], fits = media.fits(model), present = present, active = active,
+                    seconds = choices.seconds[model.id], processor = choices.processors[model.id], npuProblem = choices.npuProblems[model.id], fits = media.fits(model), present = present, active = active,
                     loading = !present && (running || model.id in queued), deletable = present || started && !running,
                     onDownload = { media.download(model) }, onCancel = { media.cancelDownload(model) }, onUse = { media.prefer(kind, model) },
                     onDelete = { deleting = model }, modifier = Modifier.animateItem(),
@@ -87,7 +88,7 @@ fun MediaModels(app: MainApplication, kinds: List<MediaKind>, goal: RankGoal) {
 
 @Composable
 private fun MediaModelRow(
-    model: MediaModel, badge: Int?, seconds: Double?, fits: Boolean, present: Boolean, active: Boolean, loading: Boolean, deletable: Boolean,
+    model: MediaModel, badge: Int?, seconds: Double?, processor: Processor?, npuProblem: String?, fits: Boolean, present: Boolean, active: Boolean, loading: Boolean, deletable: Boolean,
     onDownload: () -> Unit, onCancel: () -> Unit, onUse: () -> Unit, onDelete: () -> Unit, modifier: Modifier,
 ) {
     val links = LocalUriHandler.current
@@ -105,9 +106,12 @@ private fun MediaModelRow(
             }
             if (seconds != null) {
                 Text(
-                    stringResource(R.string.media_last_time, DateUtils.formatElapsedTime(seconds.toLong())),
+                    listOfNotNull(stringResource(R.string.media_last_time, DateUtils.formatElapsedTime(seconds.toLong())), processor).joinToString(" · "),
                     style = MaterialTheme.typography.bodySmall, color = TextSecondary,
                 )
+            }
+            if (npuProblem != null) {
+                Text("${stringResource(R.string.npu_failed)}\n$npuProblem", style = MaterialTheme.typography.bodySmall, color = Warning)
             }
             if (!fits) {
                 Text(

@@ -1,0 +1,911 @@
+{
+ "name": "DroidDeck",
+ "mention": "\\bdroid[ -]?deck\\b",
+ "skills": [
+  "droiddeck",
+  "droiddeck-issues"
+ ],
+ "files": [
+  "^DroidDeck-.+\\.zip$",
+  "(?:^|/)\\d{4}-\\d{2}-\\d{2}-\\d{2,}-[a-z0-9-]{1,24}(?:/|$)",
+  "^diagnostics-manifest\\.json$",
+  "^entry-[0-9a-f]{16}\\.(?:log|txt|jsonl|json|csv)$",
+  "^droiddeck-bionic\\.log$",
+  "^vkbridge-(?:client|server)\\.log$",
+  "^ended-without-teardown\\.txt$",
+  "^enhanced-diagnostics\\.json$"
+ ],
+ "content": [
+  "^DroidDeck session report",
+  "== droiddeck-session .*mode=",
+  "The app's own log for this session \\(logcat, this process only\\)",
+  "DroidDeck Wayland session",
+  "\\bcom\\.droiddeck\\.launcher\\b",
+  "\\bdroiddeck-(?:proton|game-env|steam-compat|esync|ntsync|fex|steam-install|session)\\b",
+  "DROIDDECK_DIAGNOSTICS event=",
+  "\\\"sessionId\\\"\\s*:.*\\\"redactionLearning\\\"|\\\"redactionLearning\\\"\\s*:",
+  "\\\"event\\\"\\s*:\\s*\\\"(?:session\\.created|compositor\\.starting|guest\\.starting|session\\.ready|session\\.failed)\\\"",
+  "^== graphics report, session start",
+  "^Network as the session starts",
+  "^Android's crash buffer, as it stood when this session ended",
+  "^Android memory events:",
+  "DA-Relay: \\[\\d+\\] hb:",
+  "vkbridge-client (?:info|warning|error) \\[",
+  "This session's process ended without running its own teardown",
+  "/mnt/droiddeck-sd/|DroidDeck-Proton"
+ ],
+ "details": [
+  "device.txt"
+ ],
+ "milestones": [
+  {
+   "pattern": "== droiddeck-session .*mode=",
+   "label": "Session script started"
+  },
+  {
+   "pattern": "== gamescope: .*gamescope version",
+   "label": "gamescope found"
+  },
+  {
+   "pattern": "== vulkan driver:",
+   "label": "Linux GPU driver chosen"
+  },
+  {
+   "pattern": "vulkan: selecting physical device",
+   "label": "gamescope opened the GPU"
+  },
+  {
+   "pattern": "Running compositor on wayland display",
+   "label": "gamescope is running"
+  },
+  {
+   "pattern": "== STEP .*checking the Steam client",
+   "label": "Checking or downloading Steam"
+  },
+  {
+   "pattern": "== STEP .*Steam client ready",
+   "label": "Steam files ready"
+  },
+  {
+   "pattern": "== STEP .*setting up the ARM64 Proton compatibility tool",
+   "label": "Setting up Proton"
+  },
+  {
+   "pattern": "== network: system bus up",
+   "label": "Network service up"
+  },
+  {
+   "pattern": "== session bus up",
+   "label": "Session bus up"
+  },
+  {
+   "pattern": "== STEP .*starting the Steam client",
+   "label": "Starting Steam"
+  },
+  {
+   "pattern": "== STEP .*starting the desktop",
+   "label": "Starting the desktop (desktop mode only)"
+  },
+  {
+   "pattern": "== focused app: 769\\b",
+   "label": "Steam's interface is on screen"
+  },
+  {
+   "pattern": "droiddeck-steam-compat: attached to the client",
+   "label": "App connected to Steam"
+  },
+  {
+   "pattern": "\"event\"\\s*:\\s*\"session\\.ready\"",
+   "label": "Session ready"
+  },
+  {
+   "pattern": "== steam: (?:launching requested game \\d+|interface up; launching the requested game)",
+   "label": "Game launch requested"
+  },
+  {
+   "pattern": "LaunchApp changed task to CreatingProcess",
+   "label": "Steam is starting the game process"
+  },
+  {
+   "pattern": "droiddeck-game-env:",
+   "label": "Game settings applied"
+  },
+  {
+   "pattern": "droiddeck-proton: components: checked",
+   "label": "Proton started"
+  },
+  {
+   "pattern": "== focused app: (?!769\\b|0\\b)\\d+",
+   "label": "Game is on screen"
+  },
+  {
+   "pattern": "== steam: the app asked for a clean exit",
+   "label": "The user closed the session"
+  },
+  {
+   "pattern": "== steam exited rc=\\d+",
+   "label": "Steam ended (0 is normal)"
+  },
+  {
+   "pattern": "launch: Primary child shut down",
+   "label": "gamescope closed"
+  }
+ ],
+ "signs": [
+  {
+   "id": "steam-exit-code",
+   "pattern": "== steam exited rc=(?!0\\b|42\\b|132\\b|134\\b|137\\b|139\\b|143\\b)\\d+",
+   "layer": "session",
+   "meaning": "The Steam client ended with an error code.",
+   "fix": "Read the 40 lines above it. If nothing explains it, use Repair Steam client, then share a new log.",
+   "severity": "fatal"
+  },
+  {
+   "id": "steam-exit-sigill",
+   "pattern": "== steam exited rc=132\\b",
+   "layer": "Steam client",
+   "meaning": "Steam hit a CPU instruction this device cannot run (SIGILL).",
+   "fix": "Steam options > Steam > Steam client: pick x86-64, start again. Share the log if it repeats.",
+   "severity": "fatal"
+  },
+  {
+   "id": "steam-exit-abort",
+   "pattern": "== steam exited rc=134\\b",
+   "layer": "Steam client",
+   "meaning": "Steam aborted itself. The reason is on the lines just above.",
+   "fix": "Look above for free()/smallbin, Vulkan or bridge errors and fix that. Otherwise restart the session.",
+   "severity": "fatal"
+  },
+  {
+   "id": "steam-exit-killed",
+   "pattern": "== steam exited rc=137\\b",
+   "layer": "Android",
+   "meaning": "Steam was killed with SIGKILL, usually by Android or for memory.",
+   "fix": "Close other apps, lower game textures, turn on Clear cached apps before a session. Check Child-process limit.",
+   "severity": "fatal"
+  },
+  {
+   "id": "steam-exit-segv",
+   "pattern": "== steam exited rc=139\\b",
+   "layer": "Steam client",
+   "meaning": "Steam crashed (SIGSEGV). Harmless right after 'the app asked for a clean exit'.",
+   "fix": "If it came before any exit request: restart, then Repair Steam client. If after one, ignore it.",
+   "severity": "info"
+  },
+  {
+   "id": "steam-heap-abort",
+   "pattern": "free\\(\\): chunks in smallbin corrupted",
+   "layer": "Steam client",
+   "meaning": "The Steam client corrupted its own memory. Seen while it installed a dependency after a EULA. Bug in Steam itself.",
+   "fix": "Start the session again and let the dependency download finish before launching the game.",
+   "severity": "fatal"
+  },
+  {
+   "id": "socket-blocked",
+   "pattern": "(?:socket creation failed|CreatePlatformSocket\\(\\) failed): Operation not permitted",
+   "layer": "Android",
+   "meaning": "Android is blocking DroidDeck from opening network sockets.",
+   "fix": "Android App info > DroidDeck: allow mobile data, Wi-Fi and background data. Turn off firewall apps.",
+   "severity": "fatal"
+  },
+  {
+   "id": "no-vulkan-device",
+   "pattern": "failed to find physical device",
+   "layer": "GPU driver",
+   "meaning": "gamescope found no usable Vulkan driver, so nothing can be drawn.",
+   "fix": "Graphics drivers: set to Auto. If already Auto, this GPU may need a newer driver package; share the log.",
+   "severity": "fatal"
+  },
+  {
+   "id": "turnip-unsupported-gpu",
+   "pattern": "device \\(chip_id = \\w+.*is unsupported",
+   "layer": "GPU driver",
+   "meaning": "The chosen Turnip driver does not know this Adreno GPU.",
+   "fix": "Graphics drivers: choose Auto, or a newer driver pair that lists this Adreno model.",
+   "severity": "fatal"
+  },
+  {
+   "id": "driver-ignored",
+   "pattern": "== vulkan driver: IGNORING",
+   "layer": "GPU driver",
+   "meaning": "The chosen Linux GPU driver could not be used; the runtime's own is used instead.",
+   "fix": "Graphics drivers: choose Auto, or download the driver again.",
+   "severity": "problem"
+  },
+  {
+   "id": "driver-trial-rollback",
+   "pattern": "did not get a game running in \\d+ tries",
+   "layer": "GPU driver",
+   "meaning": "A new automatic driver failed to run games, so the app went back to the old one.",
+   "fix": "Nothing to do if games run now. If not, choose another pair under Graphics drivers.",
+   "severity": "problem"
+  },
+  {
+   "id": "gamescope-vkresult-lost",
+   "pattern": "VkResult: -4\\)?",
+   "layer": "GPU driver",
+   "meaning": "The GPU driver was lost while gamescope was drawing (device lost).",
+   "fix": "Turn off Zero-copy presentation, set a Frame limit, set Graphics drivers to Auto, then start again.",
+   "severity": "fatal"
+  },
+  {
+   "id": "vk-device-lost",
+   "pattern": "VK_ERROR_DEVICE_LOST|DXGI_ERROR_DEVICE_(?:RESET|REMOVED|HUNG)",
+   "layer": "GPU driver",
+   "meaning": "The GPU driver crashed or hung. The first one in time is the one that matters.",
+   "fix": "Update or change Graphics drivers, set a Frame limit, lower settings. If it repeats at one spot, share the log.",
+   "severity": "fatal"
+  },
+  {
+   "id": "vkwait-device-lost",
+   "pattern": "vkWaitSemaphores failed, vr -4|Command submission failed: (?:-13|VK_ERROR)",
+   "layer": "GPU driver",
+   "meaning": "The game's DirectX layer lost the GPU.",
+   "fix": "Change Graphics drivers, then try another DXVK or VKD3D-Proton version in Components.",
+   "severity": "fatal"
+  },
+  {
+   "id": "mali-kbase-timeout",
+   "pattern": "kbase: timeout on subqueue",
+   "layer": "GPU driver",
+   "meaning": "The Mali GPU did not finish its work in time.",
+   "fix": "Turn off Zero-copy presentation and set a Frame limit. Update the Mali (Venus) driver package.",
+   "severity": "fatal"
+  },
+  {
+   "id": "bridge-lost",
+   "pattern": "lost the bridge server while waiting",
+   "layer": "GPU driver",
+   "meaning": "The MaliBridge graphics server stopped, so every program lost the GPU.",
+   "fix": "Look in the vkbridge server log for the reason. Free memory and restart the session.",
+   "severity": "fatal"
+  },
+  {
+   "id": "bridge-killed",
+   "pattern": "== killed by the system while the session ran|vkbridge server exited with status (?!(?:0|137|143)\\b)\\d+",
+   "layer": "GPU driver",
+   "meaning": "The MaliBridge graphics server was killed or crashed, so the game lost the GPU.",
+   "fix": "If killed: free memory and close other apps. If it crashed: set Graphics drivers to Auto and share the log.",
+   "severity": "fatal"
+  },
+  {
+   "id": "bridge-unusable",
+   "pattern": "Mali bridge requested but NOT usable|== vkbridge: (?:self-test failed|no server socket)",
+   "layer": "GPU driver",
+   "meaning": "MaliBridge did not start or failed its test.",
+   "fix": "Restart the device and try again, or set Graphics drivers to Auto.",
+   "severity": "problem"
+  },
+  {
+   "id": "venus-software",
+   "pattern": "== venus: (?:GL through Zink did not start|vulkaninfo failed)",
+   "layer": "GPU driver",
+   "meaning": "The Mali (Venus) path did not start, so drawing may be done by the CPU and be very slow.",
+   "fix": "Graphics drivers: Auto, then restart the device. Share the log if it repeats.",
+   "severity": "problem"
+  },
+  {
+   "id": "present-fault",
+   "pattern": "DD_PRESENT_FAULT",
+   "layer": "compositor",
+   "meaning": "The app could not show frames. It is over if 'presentation recovered' follows.",
+   "fix": "Turn off Zero-copy presentation and restart the session.",
+   "severity": "problem"
+  },
+  {
+   "id": "gpu-recovery-failed",
+   "pattern": "GPU recovery failed while recreating the Vulkan device",
+   "layer": "compositor",
+   "meaning": "The app lost the GPU and could not get it back.",
+   "fix": "Restart the session. If it repeats, change Graphics drivers and turn off Zero-copy presentation.",
+   "severity": "fatal"
+  },
+  {
+   "id": "gamescope-ended",
+   "pattern": "== gamescope ended \\(status \\d+\\)",
+   "layer": "gamescope",
+   "meaning": "gamescope, the window manager, died first and took Steam with it.",
+   "fix": "Find the first Vulkan or Aborted line above. If Android killed the app, treat it as low memory.",
+   "severity": "fatal"
+  },
+  {
+   "id": "compositor-closed",
+   "pattern": "compositor closed gamescope's connection",
+   "layer": "Android",
+   "meaning": "The Android app side went away. Often Android killed DroidDeck.",
+   "fix": "Check the next session's device.txt for LOW_MEMORY or CRASH under Recent process exits.",
+   "severity": "fatal"
+  },
+  {
+   "id": "steam-setup-failed",
+   "pattern": "== steam: the Steam client could not be set up",
+   "layer": "Steam client",
+   "meaning": "The Steam client could not be downloaded or unpacked.",
+   "fix": "If a curl line is above: try another network, no VPN. If not: free storage, then Repair Steam client.",
+   "severity": "fatal"
+  },
+  {
+   "id": "steam-cdn-failed",
+   "pattern": "droiddeck-steam-install: .*(?:could not download|failed on every CDN|no Steam client CDN answered)",
+   "layer": "network",
+   "meaning": "The Steam client files could not be fetched.",
+   "fix": "Try another network or a phone hotspot. Turn off VPN, proxy and private DNS.",
+   "severity": "fatal"
+  },
+  {
+   "id": "steam-checksum",
+   "pattern": "droiddeck-steam-install: .*does not match its checksum",
+   "layer": "network",
+   "meaning": "A Steam download arrived damaged.",
+   "fix": "Start again on a stable network. Turn off VPN or proxy.",
+   "severity": "problem"
+  },
+  {
+   "id": "steam-update-loop",
+   "pattern": "asked to restart for an update \\d+ times and it is not installing",
+   "layer": "Steam client",
+   "meaning": "Steam keeps trying to update itself and fails.",
+   "fix": "Steam options > Steam > Repair Steam client. Make sure there is free storage.",
+   "severity": "problem"
+  },
+  {
+   "id": "steam-port-held",
+   "pattern": "== steam: port \\d+ is held by another app",
+   "layer": "Steam client",
+   "meaning": "Another app uses a port the Steam client needs.",
+   "fix": "Close other apps that run Steam or a Linux container, or restart the device.",
+   "severity": "problem"
+  },
+  {
+   "id": "webhelper-timeout",
+   "pattern": "Timed out waiting for webhelper init",
+   "layer": "Steam client",
+   "meaning": "Steam's interface process never answered.",
+   "fix": "Update DroidDeck, restart the session, then use Repair Steam client.",
+   "severity": "fatal"
+  },
+  {
+   "id": "webhelper-taskset",
+   "pattern": "taskset: failed to set pid \\d+'s affinity",
+   "layer": "Steam client",
+   "meaning": "Android refused CPU pinning. In old versions this stopped Steam's interface from starting.",
+   "fix": "Update DroidDeck.",
+   "severity": "problem"
+  },
+  {
+   "id": "cef-gpu-fatal",
+   "pattern": "GPU process isn't usable\\. Goodbye",
+   "layer": "Steam client",
+   "meaning": "A Chromium based window (Steam or a launcher) could not use the GPU and quit.",
+   "fix": "Set Graphics drivers to Auto and restart the session.",
+   "severity": "problem"
+  },
+  {
+   "id": "no-system-bus",
+   "pattern": "the system bus did not come up",
+   "layer": "session",
+   "meaning": "The Linux system bus failed, so Steam shows no connection or the desktop fails.",
+   "fix": "Restart the session. If it repeats: Settings > Overview > Linux runtime > Repair runtime.",
+   "severity": "problem"
+  },
+  {
+   "id": "no-session-bus",
+   "pattern": "== session bus did not come up",
+   "layer": "session",
+   "meaning": "The Linux session bus failed to start.",
+   "fix": "Restart the session, then Repair runtime.",
+   "severity": "fatal"
+  },
+  {
+   "id": "login1-failed",
+   "pattern": "== sleep: login1 did not start",
+   "layer": "session",
+   "meaning": "The sleep helper failed, so the session stopped itself (exit 69).",
+   "fix": "Restart the session, then Repair runtime.",
+   "severity": "fatal"
+  },
+  {
+   "id": "desktop-missing",
+   "pattern": "== the desktop package is not installed",
+   "layer": "session",
+   "meaning": "Desktop mode was started without its package.",
+   "fix": "Install the desktop from the Desktop tab, then start again.",
+   "severity": "fatal"
+  },
+  {
+   "id": "session-failed",
+   "pattern": "\"event\"\\s*:\\s*\"session\\.failed\"",
+   "layer": "app",
+   "meaning": "The app marked the session as failed. The code field says which part.",
+   "fix": "Read code and message on this line, then look at the end of session.log.",
+   "severity": "fatal"
+  },
+  {
+   "id": "runtime-failed",
+   "pattern": "\"event\"\\s*:\\s*\"runtime\\.failed\"",
+   "layer": "network",
+   "meaning": "The Linux runtime could not be fetched or installed. The reason field says why.",
+   "fix": "Try another network without VPN, and check free storage.",
+   "severity": "fatal"
+  },
+  {
+   "id": "no-network",
+   "pattern": "Active network\\s+none",
+   "layer": "network",
+   "meaning": "The phone had no network when the session started.",
+   "fix": "Connect to a network, or turn on Offline mode under Steam options > Steam.",
+   "severity": "problem"
+  },
+  {
+   "id": "captive-portal",
+   "pattern": "^Validated\\s+false",
+   "layer": "network",
+   "meaning": "Android could not confirm internet access. Often a Wi-Fi sign-in page.",
+   "fix": "Open a browser and sign in to the Wi-Fi, or use another network.",
+   "severity": "problem"
+  },
+  {
+   "id": "low-memory-exit",
+   "pattern": "com\\.droiddeck\\.launcher\\S*\\s+LOW_MEMORY\\b",
+   "layer": "Android",
+   "meaning": "Android killed DroidDeck earlier to free memory. This is about a past session.",
+   "fix": "Clear cached apps before a session, close other apps, lower textures, lower Graphics memory limit.",
+   "severity": "info"
+  },
+  {
+   "id": "app-native-crash",
+   "pattern": "com\\.droiddeck\\.launcher\\S*\\s+(?:CRASH_NATIVE|CRASH|ANR)\\b",
+   "layer": "app",
+   "meaning": "The Android app itself crashed or hung in an earlier session.",
+   "fix": "Update DroidDeck. Share the log of the session that crashed, with crash.log.",
+   "severity": "problem"
+  },
+  {
+   "id": "app-crash-file",
+   "pattern": "The app itself crashed on thread",
+   "layer": "app",
+   "meaning": "DroidDeck itself crashed. The stack trace follows.",
+   "fix": "Update DroidDeck and report it with this file.",
+   "severity": "fatal"
+  },
+  {
+   "id": "no-teardown",
+   "pattern": "This session's process ended without running its own teardown",
+   "layer": "app",
+   "meaning": "The app was killed or crashed; it did not close normally.",
+   "fix": "Look for LOW_MEMORY or CRASH in the next device.txt, and the last Memory line in app.log.",
+   "severity": "problem"
+  },
+  {
+   "id": "zram-full",
+   "pattern": "memory: available \\d+ MB and zRAM has no room left",
+   "layer": "Android",
+   "meaning": "Compressed swap is full. Only a problem if 'available' is low, under about 1000 MB.",
+   "fix": "Lower textures and resolution, close other apps, turn on Clear cached apps before a session.",
+   "severity": "info"
+  },
+  {
+   "id": "worker-lmk",
+   "pattern": "worker \\d+ .*ended: .*low-memory killer",
+   "layer": "Android",
+   "meaning": "Android's low memory killer ended a game or Steam process.",
+   "fix": "Lower textures, close other apps, lower Graphics memory limit in Settings > Performance.",
+   "severity": "fatal"
+  },
+  {
+   "id": "phantom-kill",
+   "pattern": "Trimming phantom processes",
+   "layer": "Android",
+   "meaning": "Android killed Linux processes because of its child-process limit.",
+   "fix": "Settings > Overview > Child-process limit: turn the limit off with the shown steps.",
+   "severity": "fatal"
+  },
+  {
+   "id": "too-many-files",
+   "pattern": "Too many open files",
+   "layer": "runtime",
+   "meaning": "A program ran out of file handles.",
+   "fix": "Update to 0.9.0 or newer, which raised the limit. Restart the session.",
+   "severity": "fatal"
+  },
+  {
+   "id": "disk-full",
+   "pattern": "^(?!.*(?:shared memory|/dev/shm)).*No space left on device",
+   "layer": "storage",
+   "meaning": "The storage is full.",
+   "fix": "Free some space (Storage tab > Clean up), then start again.",
+   "severity": "fatal"
+  },
+  {
+   "id": "bad-system-call",
+   "pattern": "\\bBad system call\\b",
+   "layer": "runtime",
+   "meaning": "Android blocked a system call the program made (SIGSYS, exit 159).",
+   "fix": "Update to 0.8.0085 or newer and Repair runtime. If it began after apt upgrades: sudo apt -f install.",
+   "severity": "fatal"
+  },
+  {
+   "id": "static-tls",
+   "pattern": "cannot allocate memory in static TLS block",
+   "layer": "runtime",
+   "meaning": "A library could not load, so games fail to start. Known bug, fixed in 0.8.0.",
+   "fix": "Update DroidDeck to 0.8.0 or newer.",
+   "severity": "fatal"
+  },
+  {
+   "id": "chk-fail-symbol",
+   "pattern": "cannot locate symbol \\\"__chk_fail\\\"",
+   "layer": "runtime",
+   "meaning": "A DroidDeck-Bionic helper was built wrong. Known bug, fixed in 0.8.0.",
+   "fix": "Update DroidDeck, or choose a normal DroidDeck-Proton for the game.",
+   "severity": "fatal"
+  },
+  {
+   "id": "cannot-link",
+   "pattern": "CANNOT LINK EXECUTABLE",
+   "layer": "runtime",
+   "meaning": "An Android-side program is missing a library or symbol.",
+   "fix": "Update DroidDeck, then Repair runtime. Name the missing library when reporting.",
+   "severity": "fatal"
+  },
+  {
+   "id": "v8-sandbox",
+   "pattern": "Failed to reserve the virtual address space for the V8 sandbox",
+   "layer": "runtime",
+   "meaning": "An Electron launcher could not start on DroidDeck-Bionic. Fixed in 0.8.0085.",
+   "fix": "Update DroidDeck, or use a normal DroidDeck-Proton for this program.",
+   "severity": "fatal"
+  },
+  {
+   "id": "wineserver-failed",
+   "pattern": "wine server failed to run",
+   "layer": "Wine",
+   "meaning": "Wine's server did not start. Known on DroidDeck-Bionic, fixed in 0.9.0.",
+   "fix": "Update DroidDeck, or choose a normal DroidDeck-Proton.",
+   "severity": "fatal"
+  },
+  {
+   "id": "exe-not-found",
+   "pattern": "run_process Failed to create process .*: 2\\b",
+   "layer": "Wine",
+   "meaning": "Wine could not find or read the game's exe (error 2).",
+   "fix": "Check that the file exists and All files access is granted. Move the game to internal storage to test.",
+   "severity": "fatal"
+  },
+  {
+   "id": "process-create-failed",
+   "pattern": "run_process Failed to create process .*: (?!2\\b)\\d+",
+   "layer": "Wine",
+   "meaning": "Wine could not start the game's exe. The last number is the Windows error.",
+   "fix": "Verify the game files in Steam. 193 means the file is not a valid program; 5 means access denied.",
+   "severity": "fatal"
+  },
+  {
+   "id": "workdir-missing",
+   "pattern": "could not open working directory",
+   "layer": "Wine",
+   "meaning": "Wine could not open the game's folder.",
+   "fix": "Check the folder exists and All files access is granted. Try the game on internal storage.",
+   "severity": "problem"
+  },
+  {
+   "id": "dll-missing",
+   "pattern": "err:module:\\S+ Library \\S.* \\(which is needed by .*\\) not found",
+   "layer": "Wine",
+   "meaning": "A Windows DLL the game needs is missing. Fatal if the game then closes.",
+   "fix": "Install the matching item in Components for this game, or verify the game files.",
+   "severity": "problem"
+  },
+  {
+   "id": "unhandled-av",
+   "pattern": "Unhandled Exception: EXCEPTION_ACCESS_VIOLATION|Unhandled exception code c0000005",
+   "layer": "game",
+   "meaning": "The game crashed on a bad memory access.",
+   "fix": "Try FEX preset Compatibility, then another Proton. The same address on each run means a fixed bug: report it.",
+   "severity": "fatal"
+  },
+  {
+   "id": "unhandled-illegal",
+   "pattern": "Unhandled exception code c000001d",
+   "layer": "FEX",
+   "meaning": "The game ran an instruction that FEX or the CPU does not support.",
+   "fix": "Update FEX and Proton in Components, then try FEX preset Compatibility.",
+   "severity": "fatal"
+  },
+  {
+   "id": "unhandled-other",
+   "pattern": "Unhandled exception code (?!c0000005|c000001d)[0-9a-f]{8}",
+   "layer": "game",
+   "meaning": "The game or its launcher stopped itself. c0000409 is a deliberate abort.",
+   "fix": "Read the lines above for the reason, such as a missing runtime or a driver error.",
+   "severity": "fatal"
+  },
+  {
+   "id": "webview2-missing",
+   "pattern": "Failed to find an installed WebView2 runtime",
+   "layer": "Wine",
+   "meaning": "The launcher needs Microsoft WebView2, which DroidDeck does not provide.",
+   "fix": "No simple fix. Start the game's own exe instead of this launcher if there is one.",
+   "severity": "fatal"
+  },
+  {
+   "id": "no-display-driver",
+   "pattern": "nodrv_CreateWindow",
+   "layer": "Wine",
+   "meaning": "Wine had no working display when the game opened a window.",
+   "fix": "Restart the session. Check for an earlier gamescope or GPU error.",
+   "severity": "fatal"
+  },
+  {
+   "id": "wine-deadlock",
+   "pattern": "RtlpWaitForCriticalSection .*wait timed out",
+   "layer": "Wine",
+   "meaning": "Two threads are stuck, so the game hangs.",
+   "fix": "Close the game, try another Wine sync option in Settings > Performance or another Proton.",
+   "severity": "problem"
+  },
+  {
+   "id": "prefix-init-failed",
+   "pattern": "droiddeck-game-env: prefix initialization failed",
+   "layer": "Wine",
+   "meaning": "The game's Windows folder (prefix) could not be made.",
+   "fix": "Check free storage. Use Reset game profile, or pick another Proton for the game.",
+   "severity": "fatal"
+  },
+  {
+   "id": "sync-stock",
+   "pattern": "droiddeck-game-env: sync selection failed",
+   "layer": "Wine",
+   "meaning": "The chosen Wine sync mode could not be used, so the game runs without it.",
+   "fix": "Change the sync options in Settings > Performance.",
+   "severity": "problem"
+  },
+  {
+   "id": "proton-start-failed",
+   "pattern": "droiddeck-proton-run: could not start:",
+   "layer": "Proton",
+   "meaning": "The program could not be started with Proton.",
+   "fix": "Check the path, then install the Proton version again in Components.",
+   "severity": "fatal"
+  },
+  {
+   "id": "proton-download-failed",
+   "pattern": "droiddeck-proton-extra: .*(?:download failed on every source|checksum mismatch|needs about)",
+   "layer": "Proton",
+   "meaning": "A Proton build could not be installed.",
+   "fix": "Change network or free storage, then install it again in Components.",
+   "severity": "fatal"
+  },
+  {
+   "id": "no-proton-depot",
+   "pattern": "no ARM64 Proton depot yet",
+   "layer": "Proton",
+   "meaning": "Steam has not finished downloading Proton.",
+   "fix": "Wait until the download ends, then start the game again.",
+   "severity": "problem"
+  },
+  {
+   "id": "wine-vk-crash",
+   "pattern": "vkCreate\\w+ Exception 0x\\w+ in Unix call",
+   "layer": "GPU driver",
+   "meaning": "The GPU driver crashed while it built a shader.",
+   "fix": "Update the driver under Graphics drivers (Auto takes the newest) or try another pair.",
+   "severity": "fatal"
+  },
+  {
+   "id": "dxvk-no-adapter",
+   "pattern": "DXVK: No adapters found|Failed to initialize DXVK",
+   "layer": "DXVK",
+   "meaning": "DXVK found no GPU it can use.",
+   "fix": "Graphics drivers: Auto. Then use an older DXVK in Components for older GPUs.",
+   "severity": "fatal"
+  },
+  {
+   "id": "d3d12-no-adapter",
+   "pattern": "No available D3D12 adapter found",
+   "layer": "VKD3D-Proton",
+   "meaning": "The game wants a DirectX 12 feature this GPU or driver does not offer.",
+   "fix": "Update DroidDeck to 0.9.0 and use its newest DroidDeck-Proton (adds feature level 12_0 on Adreno 740 and older). Else pick DirectX 11 in the game.",
+   "severity": "fatal"
+  },
+  {
+   "id": "dxvk-keyed-mutex",
+   "pattern": "DxvkKeyedMutex: No fence provided",
+   "layer": "DXVK",
+   "meaning": "The driver cannot share a picture the way the game wants. The game may crash, often at a video.",
+   "fix": "Try another DXVK or Proton version in Components, or skip intro videos.",
+   "severity": "problem"
+  },
+  {
+   "id": "zink-no-device",
+   "pattern": "ZINK: failed to choose pdev",
+   "layer": "GPU driver",
+   "meaning": "OpenGL over Vulkan found no GPU driver.",
+   "fix": "Graphics drivers: Auto, then restart the session.",
+   "severity": "fatal"
+  },
+  {
+   "id": "video-demuxer",
+   "pattern": "Failed to create demuxer, status 0x",
+   "layer": "Wine",
+   "meaning": "A game video could not play. Fixed for DroidDeck-Proton in 0.6.9.",
+   "fix": "Update the Linux runtime and DroidDeck-Proton.",
+   "severity": "problem"
+  },
+  {
+   "id": "fex-missing",
+   "pattern": "droiddeck-fex: x86 Linux programs need",
+   "layer": "FEX",
+   "meaning": "The program needs FEX, which is not installed yet.",
+   "fix": "Start Steam once while signed in and let it download FEX and Steam Linux Runtime.",
+   "severity": "fatal"
+  },
+  {
+   "id": "fex-kernel",
+   "pattern": "DROIDDECK_FEX_KERNEL_REJECTED",
+   "layer": "FEX",
+   "meaning": "This device's kernel lacks something FEX needs, so x86 Linux programs cannot run.",
+   "fix": "No setting fixes this. Use the ARM64 Steam client and Windows games.",
+   "severity": "fatal"
+  },
+  {
+   "id": "fex-entry-block",
+   "pattern": "Invalid instruction in entry block",
+   "layer": "FEX",
+   "meaning": "FEX could not translate part of the game's code.",
+   "fix": "Update DroidDeck-Proton and FEX in Components. Then try FEX preset Compatibility.",
+   "severity": "fatal"
+  },
+  {
+   "id": "anticheat-no-runtime",
+   "pattern": "droiddeck-proton: anti-cheat files in .*(?:stays on ARM64|cannot run anti-cheat)",
+   "layer": "anti-cheat",
+   "meaning": "The game has anti-cheat, but a part it needs is missing. Online play will likely fail.",
+   "fix": "Wait for the x86-64 DroidDeck-Proton and anti-cheat runtime downloads, then start the game again.",
+   "severity": "problem"
+  },
+  {
+   "id": "anticheat-module",
+   "pattern": "Failed to load the anti-cheat module",
+   "layer": "anti-cheat",
+   "meaning": "Easy Anti-Cheat could not load.",
+   "fix": "Update to 0.9.0 or newer and use x86-64 DroidDeck-Proton. Some games block Linux on purpose.",
+   "severity": "fatal"
+  },
+  {
+   "id": "vac-insecure",
+   "pattern": "vac-diag: app \\d+ has -insecure in its launch options",
+   "layer": "anti-cheat",
+   "meaning": "The game is started in insecure mode, so VAC servers refuse it.",
+   "fix": "Remove -insecure from the game's launch options.",
+   "severity": "problem"
+  },
+  {
+   "id": "steam-other-session",
+   "pattern": "waiting for user response to KickingOtherSession",
+   "layer": "Steam client",
+   "meaning": "The same Steam account is in a game on another device.",
+   "fix": "Close the game there, or accept the prompt, or use Offline mode.",
+   "severity": "problem"
+  },
+  {
+   "id": "steam-cloud-pending",
+   "pattern": "pendingcloudsessions",
+   "layer": "Steam client",
+   "meaning": "Another device has not finished uploading saves.",
+   "fix": "Answer the cloud prompt in Steam, or let the other device sync first.",
+   "severity": "problem"
+  },
+  {
+   "id": "steam-drm-55",
+   "pattern": "failed with UpdatingDRM with \\\"55\\\"",
+   "layer": "Steam client",
+   "meaning": "Steam could not prepare the game's own DRM copy before launch.",
+   "fix": "Start the game once from Desktop mode; seen to help for later launches.",
+   "severity": "fatal"
+  },
+  {
+   "id": "steam-launch-failed",
+   "pattern": "LaunchApp (?:changed task to Failed|failed with (?!UpdatingDRM with \\\"55\\\"))",
+   "layer": "Steam client",
+   "meaning": "Steam gave up on starting the game. The words after it name the step.",
+   "fix": "Verify the game files in Steam and start again. Read the step name for the next clue.",
+   "severity": "fatal"
+  },
+  {
+   "id": "steam-realm-mismatch",
+   "pattern": "IClientUtils::GetSteamRealm returned failure",
+   "layer": "Proton",
+   "meaning": "Proton's Steam library is from another build than the running x86-64 Steam client.",
+   "fix": "Update to 0.9.0 or newer, or set Steam client back to ARM64.",
+   "severity": "fatal"
+  },
+  {
+   "id": "bnet-703",
+   "pattern": "Battle\\.net could not access the game folder \\(error 703\\)",
+   "layer": "store",
+   "meaning": "Battle.net could not use the install folder. Improved in 0.9.0.",
+   "fix": "Update DroidDeck, then install the game again from the store page.",
+   "severity": "fatal"
+  },
+  {
+   "id": "dpkg-backup",
+   "pattern": "error creating new backup file '/var/lib/dpkg/status-old'",
+   "layer": "runtime",
+   "meaning": "apt cannot save its state, so package installs fail.",
+   "fix": "Repair runtime, then try the install again.",
+   "severity": "problem"
+  },
+  {
+   "id": "remote-play-codec",
+   "pattern": "droiddeck-vdec: no /dev/dma_heap/system|streamclient\\.cpp \\(\\d+\\) : Unsupported codec",
+   "layer": "Steam client",
+   "meaning": "This device's kernel lacks the memory type Remote Play video uses, so it stays on loading.",
+   "fix": "No setting fixes this. Report the device model and kernel version.",
+   "severity": "problem"
+  }
+ ],
+ "detailLines": [
+  "^(?:Written|Session mode|Version|App build|Model|SoC|Android|RAM total|RAM available|Thermal status|App storage free|KGSL gpu_model|GPU|Driver mode|Display driver|Linux driver|Mali|Installed version|Broken library links|Interrupted installs|Resolution|Turnip sysmem|No GL error checks|FEX preset|Wine sync|Upscaler|Zero-copy|Frame limit|Phantom proc monitor)\\b",
+  "\\bLOW_MEMORY\\b|\\bMISSING\\b|\\bCRASH"
+ ],
+ "mainFiles": [
+  "session.log",
+  "app.log",
+  "steam-\\d+\\.log",
+  "console_log",
+  "wayland.log"
+ ],
+ "harmless": [
+  "Compositor released us but we were not acquired",
+  "LD_PRELOAD.*cannot be preloaded",
+  "gameoverlayrenderer\\.so",
+  "err:(?:nsi|hid|wineusb|openxr|setupapi|winebth|tabtip)",
+  "virtual_setup_exception nested exception",
+  "Realtime scheduling disabled",
+  "No CAP_SYS_NICE",
+  "(?:lspci|wpctl|xdg-user-dir).*not found",
+  "Standalone evaluator returned error code",
+  "gamescopereaper was killed",
+  "Failed to set crash key",
+  "RLIMIT_RTPRIO",
+  "Failed to acquire real-time scheduling",
+  "Access denied finding property",
+  "Failed to connect to (?:session|system) bus",
+  "Errors from xkbcomp are not fatal",
+  "--enable-crash-reporter",
+  "avc: +denied",
+  "optional component .* failed",
+  "Persistence ReadFromFolderFile",
+  "tabtip\\.exe off",
+  "crash buffer",
+  "anything on the device that crashed",
+  "killed by the system leaves its trace",
+  "No GL error checks",
+  "\\bcrash\\.log$",
+  "setting env var"
+ ],
+ "endings": [
+  {
+   "pattern": "process ended without running its own teardown",
+   "label": "The session was killed: by Android, a native crash or the device going down. Look for LOW_MEMORY or a crash in the lines about process exits."
+  },
+  {
+   "pattern": "\\bAborted\\b.*\\bgamescope\\b",
+   "label": "gamescope crashed (aborted), which ended the session. The cause is the error just before it."
+  },
+  {
+   "pattern": "== steam exited rc=0\\b",
+   "label": "Steam ended normally (rc=0). That is about Steam only: a game can still have failed before it."
+  },
+  {
+   "pattern": "the app asked for a clean exit",
+   "label": "The user closed the session. Error codes after that point are harmless."
+  },
+  {
+   "pattern": "== steam exited rc=(?!0\\b)\\d+",
+   "label": "Steam ended with an error code. The cause is above that line."
+  }
+ ],
+ "openEnding": "The log was saved while the session was still running. A missing exit line is normal here and does not mean that anything was killed."
+}

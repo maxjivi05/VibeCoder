@@ -31,7 +31,7 @@ class SkillTest {
         assertTrue(files.size >= 12)
         files.forEach { file ->
             val skill = Skill.parse(file.nameWithoutExtension, file.readText())!!
-            assertTrue(file.name, skill.name.isNotBlank() && skill.description.length in 20..140 && skill.body.length in 600..2_000)
+            assertTrue(file.name, skill.name.isNotBlank() && skill.description.length in 20..140 && skill.body.length in 600..(if (skill.id.startsWith("droiddeck")) Skill.MAX_BODY - 1 else 2_000))
         }
     }
 

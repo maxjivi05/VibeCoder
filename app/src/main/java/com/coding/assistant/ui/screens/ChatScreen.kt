@@ -136,6 +136,11 @@ fun ChatScreen(app: MainApplication, onOpenModels: (ModelCategory) -> Unit, onEx
     var showTasks by rememberSaveable { mutableStateOf(false) }
     var creating by rememberSaveable { mutableStateOf(false) }
     val made by app.media.progress.collectAsStateWithLifecycle()
+    val shared by app.shared.collectAsStateWithLifecycle()
+    LaunchedEffect(shared) {
+        shared?.let(model::take)
+        app.shared.value = null
+    }
     val needsModel = { kind: MediaKind -> app.media.choose(kind) == null }
     val getModel = { kind: MediaKind -> onOpenModels(ModelCategory.of(kind)) }
     val list = rememberLazyListState()
@@ -159,7 +164,10 @@ fun ChatScreen(app: MainApplication, onOpenModels: (ModelCategory) -> Unit, onEx
         ThinkingCard(
             busy = state.busy,
             activity = stringResource(activityOf(state.currentTool)),
-            progress = made?.let { if (it.steps > 0) stringResource(R.string.media_progress, it.name, it.step, it.steps) else it.name }
+            progress = made?.let {
+                val name = listOfNotNull(it.name, it.processor).joinToString(" · ")
+                if (it.steps > 0) stringResource(R.string.media_progress, name, it.step, it.steps) else name
+            }
                 ?: state.writing?.let { (file, lines) -> pluralStringResource(R.plurals.writing_lines, lines, file, lines) }.orEmpty(),
             details = state.thinkingText,
             compact = typing,
@@ -250,7 +258,7 @@ fun ChatScreen(app: MainApplication, onOpenModels: (ModelCategory) -> Unit, onEx
             onAdd = { text -> agent.changeTasks { it.with(TaskStep(text, kind = TaskKind.USER)) } },
             onAddCheck = agent::addCheck,
             onRemove = { step -> agent.changeTasks { it.without(step) } },
-            needsModel = needsModel, onGetModel = { showTasks = false; getModel(it) },
+            needsModel = { app.media.choose(it) == null }, onGetModel = { showTasks = false; getModel(it) },
             onStart = {
                 when {
                     memory.agentSteps.none { it.open } -> agent.finishMedia(startTasks)
@@ -484,7 +492,7 @@ private fun ChatHeader(app: MainApplication, state: AgentState, showShell: Boole
             }
         }
         StatusStrip(
-            state.contextUtilization, state.isCompressing, app.engine.contextTokens, usage,
+            state.contextUtilization, state.isCompressing, if (app.engine.knowsContext) app.engine.contextTokens else 0, usage,
             app.engine.activeBackend != "CPU", perf.decodeTps,
         )
     }

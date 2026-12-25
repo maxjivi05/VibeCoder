@@ -16,6 +16,7 @@ import com.coding.assistant.ai.ModelReply
 import com.coding.assistant.db.ContextSnapshotEntity
 import com.coding.assistant.db.SessionEntity
 import com.coding.assistant.db.ToolLogEntity
+import com.coding.assistant.logs.LogReader
 import com.coding.assistant.media.MediaStudio
 import com.coding.assistant.schedule.ScheduledTask
 import com.coding.assistant.skills.SkillStore
@@ -78,6 +79,7 @@ class AgentLoop(
     private val skills: SkillStore,
     private val isPrivate: (connector: String) -> Boolean,
     private val media: MediaStudio,
+    private val logs: LogReader,
 ) {
     private val compressor = ContextCompressor(CompactionTiming { engine.perf.value.prefillTps }, workspace::unreadBeside)
     private val power = SparePower(context)
@@ -359,6 +361,14 @@ class AgentLoop(
         appendThinking("▸ $tool $detail".trim())
     }
 
+    private suspend fun logGuides(request: String): List<String> {
+        val pasted = withContext(Dispatchers.IO) { logs.reviewPasted(request, logRoom, context.cacheDir) } ?: return logs.skillsFor(request)
+        note(pasted.text)
+        return pasted.pack?.skills ?: listOf(LogReader.GENERAL)
+    }
+
+    val logRoom: Int get() = if (!engine.knowsContext) LOG_USUAL else (engine.contextTokens * LOG_SHARE).toInt().coerceIn(LOG_LEAST, LOG_MOST)
+
     private suspend fun note(text: String) {
         appendThinking(text.take(MAX_SHOWN_RESULT))
         record(session.addNote(text))
@@ -385,14 +395,15 @@ class AgentLoop(
         val rereads = RereadGuard(workspace)
         refreshContext()
         compressIfNeeded(force = false)
-        val wanted = if (resumed) null else MediaIntent.only(request)?.takeIf { it in media.kinds }
-        val smallTalk = resumed || wanted == null && aside.isSmallTalk(request)
+        val wanted = if (resumed) null else MediaIntent.only(request)?.let { judged(it, request) }?.takeIf { it in media.kinds }
+        val guides = if (resumed || wanted != null) emptyList() else logGuides(request)
+        val smallTalk = resumed || wanted == null && guides.isEmpty() && aside.isSmallTalk(request)
         var reminded = resumed
         if (!smallTalk && wanted == null) {
             showSide(SKILL)
-            chooser.choose(effort.skills)?.let { note(it) }
+            if (guides.isEmpty()) chooser.choose(effort.skills)?.let { note(it) } else chooser.require(guides)?.let { note(it) }
         }
-        val researches = !smallTalk && !sawPrivateData
+        val researches = !smallTalk && !sawPrivateData && guides.isEmpty() && (wanted == null || MediaIntent.needsFacts(wanted, request))
         if (researches) workspace.memory.update { it.with(TaskStep(WEB, TaskStep.ACTIVE, TaskKind.RESEARCH)) }
         val found = if (researches) research.begin(effort, request) else null
         workspace.memory.update { if (found == null) it.without(TaskKind.RESEARCH) else it.mark(TaskKind.RESEARCH, TaskStep.DONE) }
@@ -479,7 +490,7 @@ class AgentLoop(
     private fun closeCheck(checked: Boolean) =
         workspace.memory.update { if (checked) it.mark(TaskKind.CHECK, TaskStep.DONE) else it.without(TaskKind.CHECK) }
 
-    private fun missingModel(step: TaskStep): Boolean = step.media?.let { media.choose(it.kind) } == null
+    private fun missingModel(step: TaskStep): Boolean = step.media?.let { media.choose(it) } == null
 
     private suspend fun createOpenMedia(unmade: MutableSet<String>): String? {
         val (blocked, ready) = workspace.memory.value.openMedia.filter { it.key !in unmade }.partition(::missingModel)
@@ -493,16 +504,28 @@ class AgentLoop(
         return reviewOf(ready, problems)
     }
 
+    private suspend fun judged(kind: MediaKind, request: String): MediaKind =
+        if (MediaIntent.needsJudging(request)) MediaIntent.soundKind(aside.ask(MediaIntent.soundQuestion(request), "", LABEL_TOKENS)) else kind
+
+    private suspend fun withLanguage(step: TaskStep): TaskStep {
+        val request = step.media ?: return step
+        if (request.kind != MediaKind.SPEECH || request.language.isNotBlank()) return step
+        val code = MediaIntent.code(aside.ask(MediaIntent.languageOf(request.prompt), "", LABEL_TOKENS))
+        return step.copy(media = request.copy(language = code))
+    }
+
     private suspend fun createOnly(kind: MediaKind, request: String): Boolean {
         refreshContext()
         compressIfNeeded(force = false)
         showSide(MEDIA)
-        val prompt = aside.ask(MediaIntent.question(kind), "", PROMPT_TOKENS).trim().trim('"')
-        val step = MediaIntent.request(kind, request, prompt).let { TaskStep(it.path, kind = TaskKind.MEDIA, media = it) }
+        val prompt = MediaIntent.quotedWords(request)?.takeIf { kind == MediaKind.SPEECH }
+            ?: MediaIntent.clean(kind, aside.ask(MediaIntent.question(kind, request), "", if (kind == MediaKind.SPEECH) SPEECH_TOKENS else PROMPT_TOKENS))
+        val lyrics = if (kind == MediaKind.MUSIC && MediaIntent.sings(request)) aside.ask(MediaIntent.lyricsQuestion(request), "", PROMPT_TOKENS).substringBefore("```").trim() else ""
+        val step = MediaIntent.request(kind, request, prompt, lyrics).let { TaskStep(it.path, kind = TaskKind.MEDIA, media = it) }
         workspace.memory.update { it.with(step) }
         if (missingModel(step)) {
             continueWhenReady()
-            finish(context.getString(if (media.recommended(kind) == null) R.string.media_cannot else R.string.media_needs_model))
+            finish(context.getString(if (step.media?.let { media.recommended(it) } == null) R.string.media_cannot else R.string.media_needs_model))
             return true
         }
         val problem = makeMedia(listOf(step)).values.firstOrNull() ?: return true
@@ -540,8 +563,9 @@ class AgentLoop(
         val problems = LinkedHashMap<String, String>()
         val made = ArrayList<String>()
         try {
+            val ready = if (engine.isInitialized()) steps.map { withLanguage(it) } else steps
             if (engine.isInitialized()) engine.release()
-            for (step in steps.sortedBy { it.media?.kind }) {
+            for (step in ready.sortedBy { it.media?.kind }) {
                 val request = step.media ?: continue
                 showSide(MEDIA, request.path)
                 workspace.memory.update { it.mark(step, TaskStep.ACTIVE) }
@@ -554,7 +578,7 @@ class AgentLoop(
                     }
                     workspace.memory.update { it.mark(step, TaskStep.DONE) }
                     failedMedia -= step.key
-                    made += "![${request.path.substringAfterLast('/')}](${request.path})"
+                    made += MediaIntent.shown(request)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -922,6 +946,12 @@ class AgentLoop(
         const val CHECK = "quality_check"
         const val MEDIA = "create_media"
         const val PROMPT_TOKENS = 260
+        const val LOG_SHARE = 0.6
+        const val LOG_LEAST = 3_000
+        const val LOG_USUAL = 8_000
+        const val LOG_MOST = 12_000
+        const val SPEECH_TOKENS = 1_600
+        const val LABEL_TOKENS = 8
         const val SKILL = "use_skill"
         const val CONNECTOR = "use_connector"
         const val UNATTENDED_WAIT_MS = 15L * 60L * 1000L

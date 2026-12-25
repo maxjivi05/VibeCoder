@@ -29,8 +29,15 @@ object MediaRanking {
     fun sorted(kind: MediaKind, ramMb: Int, goal: RankGoal, seconds: Map<String, Double> = emptyMap()): List<MediaModel> =
         MediaCatalog.models.filter { kind in it.kinds }.sortedByDescending { score(it, ramMb, goal, seconds) }
 
-    fun choose(kind: MediaKind, ramMb: Int, installed: (MediaModel) -> Boolean, preferred: String?, seconds: Map<String, Double> = emptyMap()): MediaModel? {
-        val ready = sorted(kind, ramMb, RankGoal.BEST, seconds).filter { fits(it, ramMb) && installed(it) }
+    fun suited(kind: MediaKind, ramMb: Int, sung: Boolean, seconds: Map<String, Double> = emptyMap()): List<MediaModel> {
+        val fitting = sorted(kind, ramMb, RankGoal.BEST, seconds).filter { fits(it, ramMb) }
+        return if (sung) fitting.filter { it.sings }.ifEmpty { fitting } else fitting
+    }
+
+    fun choose(
+        kind: MediaKind, ramMb: Int, installed: (MediaModel) -> Boolean, preferred: String?, seconds: Map<String, Double> = emptyMap(), sung: Boolean = false,
+    ): MediaModel? {
+        val ready = suited(kind, ramMb, sung, seconds).filter(installed)
         return ready.firstOrNull { it.id == preferred } ?: ready.firstOrNull()
     }
 

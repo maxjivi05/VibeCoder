@@ -157,6 +157,11 @@ private fun FileContent(files: WorkspaceFiles, path: String) {
         MediaImage(image, IMAGE_SIDE, ContentScale.Fit, Modifier.fillMaxWidth().padding(bottom = 24.dp))
         return
     }
+    val clip = remember(path) { files.fileFor(path)?.takeIf { it.isFile && ClipTypes.isClip(it.name) } }
+    if (clip != null) {
+        ClipCard(clip, Modifier.padding(bottom = 24.dp))
+        return
+    }
     val note = stringResource(R.string.file_truncated)
     val text by produceState("", path) {
         value = withContext(Dispatchers.IO) {

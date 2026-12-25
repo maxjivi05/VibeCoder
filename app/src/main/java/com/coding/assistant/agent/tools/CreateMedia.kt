@@ -1,6 +1,7 @@
 package com.coding.assistant.agent.tools
 
 import com.coding.assistant.agent.AgentTool
+import com.coding.assistant.agent.MediaIntent
 import com.coding.assistant.agent.MediaKind
 import com.coding.assistant.agent.MediaRequest
 import com.coding.assistant.agent.TaskKind
@@ -32,6 +33,8 @@ class CreateMedia(private val workspace: ToolWorkspace, private val kinds: () ->
                 "height" to ToolProperty("integer", "Pixels"),
                 "seconds" to ToolProperty("integer", "Length of a video, music or sound"),
                 "language" to ToolProperty("string", "Language code of speech, such as en"),
+                "voice" to ToolProperty("string", "Voice for speech: ${MediaRequest.FEMALE} or ${MediaRequest.MALE}"),
+                "lyrics" to ToolProperty("string", "Words to sing, only for a song with vocals"),
             ),
             required = listOf("kind", "prompt", "filePath"),
         )
@@ -46,7 +49,8 @@ class CreateMedia(private val workspace: ToolWorkspace, private val kinds: () ->
         val open = workspace.memory.value.openMedia
         if (open.size >= MAX_OPEN && open.none { it.media?.path == path }) return ToolResult.Error("$MAX_OPEN files are already waiting. Finish your other work first.")
         val request = MediaRequest(
-            kind, prompt.take(MAX_PROMPT), path, args.int("width") ?: 0, args.int("height") ?: 0, args.int("seconds") ?: 0, args.word("language").orEmpty(),
+            kind, prompt.take(MediaIntent.maxChars(kind)), path, args.int("width") ?: 0, args.int("height") ?: 0, args.int("seconds") ?: 0, args.word("language").orEmpty(),
+            args.word("voice").orEmpty(), args.word("lyrics").orEmpty().take(MediaIntent.maxChars(kind)),
         )
         workspace.memory.update { it.with(TaskStep(path, kind = TaskKind.MEDIA, media = request)) }
         workspace.advance()
@@ -56,7 +60,6 @@ class CreateMedia(private val workspace: ToolWorkspace, private val kinds: () ->
 
     companion object {
         private const val MAX_OPEN = 12
-        private const val MAX_PROMPT = 1_200
 
         fun nameOf(kind: MediaKind): String = if (kind == MediaKind.EFFECT) "sound_effect" else kind.name.lowercase()
 
@@ -65,7 +68,7 @@ class CreateMedia(private val workspace: ToolWorkspace, private val kinds: () ->
             "video", "clip", "animation" -> MediaKind.VIDEO
             "speech", "voice", "tts", "narration" -> MediaKind.SPEECH
             "music", "song" -> MediaKind.MUSIC
-            "sound_effect", "effect", "sound", "sfx", "audio" -> MediaKind.EFFECT
+            "sound_effect", "effect", "sound", "sfx" -> MediaKind.EFFECT
             else -> null
         }
 

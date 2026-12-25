@@ -76,6 +76,12 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="vibecoder" android:host="signed-in" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
         </activity>
 
         <!-- Shizuku provider for auto-permission -->

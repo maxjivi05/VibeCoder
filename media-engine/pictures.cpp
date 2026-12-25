@@ -1,8 +1,11 @@
 #include "media_engine.h"
 
 #include <cstdlib>
+#include <exception>
+#include <sstream>
 #include <vector>
 
+#include "ggml.h"
 #include "stable-diffusion.h"
 
 namespace {
@@ -27,12 +30,25 @@ public:
 
     bool flag(const char* key) const { return number(key, 0) != 0; }
 
+    std::vector<float> decimals(const char* key) const {
+        std::vector<float> values;
+        std::stringstream parts(text(key) ? text(key) : "");
+        for (std::string part; std::getline(parts, part, ',');) values.push_back(std::strtof(part.c_str(), nullptr));
+        return values;
+    }
+
 private:
     const MediaOptions& options_;
 };
 
 std::string last_error;
 int sampling_steps = 0;
+std::vector<float> noise_levels;
+const MediaEvents* listener = nullptr;
+
+void on_abort(const char* line) {
+    if (listener) listener->log(line);
+}
 
 void on_log(sd_log_level_t level, const char* line, void* data) {
     if (level < SD_LOG_INFO) return;
@@ -53,6 +69,10 @@ void sample(sd_ctx_t* context, const Reader& read, sd_sample_params_t& params) {
     sampling_steps = params.sample_steps;
     params.guidance.txt_cfg = read.decimal("cfg", 1.0f);
     params.flow_shift = read.decimal("shift", params.flow_shift);
+    noise_levels = read.decimals("sigmas");
+    if (noise_levels.empty()) return;
+    params.custom_sigmas = noise_levels.data();
+    params.custom_sigmas_count = static_cast<int>(noise_levels.size());
 }
 
 void send(const sd_image_t* images, int count, const MediaEvents& events) {
@@ -69,9 +89,9 @@ std::string media_devices() {
     return text.data();
 }
 
-std::string media_generate(const MediaOptions& options, const MediaEvents& events) {
+namespace {
+std::string create(const MediaOptions& options, const MediaEvents& events) {
     const Reader read(options);
-    last_error.clear();
     sd_set_log_callback(on_log, const_cast<MediaEvents*>(&events));
     sd_set_progress_callback(on_progress, const_cast<MediaEvents*>(&events));
 
@@ -133,4 +153,16 @@ std::string media_generate(const MediaOptions& options, const MediaEvents& event
     }
     free_sd_ctx(context);
     return done ? "" : last_error.empty() ? "nothing was created" : last_error;
+}
+}
+
+std::string media_generate(const MediaOptions& options, const MediaEvents& events) {
+    last_error.clear();
+    listener = &events;
+    ggml_set_abort_callback(on_abort);
+    try {
+        return create(options, events);
+    } catch (const std::exception& problem) {
+        return problem.what();
+    }
 }

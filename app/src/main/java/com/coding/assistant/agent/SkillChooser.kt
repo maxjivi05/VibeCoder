@@ -24,10 +24,18 @@ class SkillChooser(private val aside: Aside, private val skills: () -> List<Skil
         return picked.mapNotNull(::load).joinToString("\n\n").ifEmpty { null }
     }
 
-    fun load(id: String): String? {
+    fun require(ids: List<String>): String? {
+        var spent = 0
+        return ids.filterNot { id -> skills().any { it.id == id && aside.inChat(headerOf(it)) } }
+            .mapNotNull { id -> load(id, spent)?.also { spent += it.length } }.joinToString("\n\n").ifEmpty { null }
+    }
+
+    fun load(id: String): String? = load(id, 0)
+
+    private fun load(id: String, spent: Int): String? {
         val skill = skills().let { all -> all.firstOrNull { it.id.equals(id.trim(), true) } ?: all.firstOrNull { it.name.equals(id.trim(), true) } } ?: return null
         loaded += skill.id
-        val room = aside.roomInChars(RESERVE).coerceIn(MIN_BODY, Skill.MAX_BODY)
+        val room = (aside.roomInChars(RESERVE) - spent).let { if (spent == 0) it else it / 2 }.also { if (spent > 0 && it < MIN_BODY) return null }.coerceIn(MIN_BODY, Skill.MAX_BODY)
         val cut = if (skill.body.length > room) "\n(the rest did not fit)" else ""
         return "${headerOf(skill)}\n${skill.body.take(room)}$cut"
     }

@@ -65,6 +65,7 @@
     <string name="prompt_image">Describe the attached image in detail.</string>
     <string name="prompt_audio">Transcribe the attached audio and summarize it.</string>
     <string name="prompt_video">Describe what happens in the attached video and summarize what is said.</string>
+    <string name="prompt_log">Review this log. Explain what went wrong and how to fix it.</string>
     <string name="prompt_file">Review the attached file.</string>
     <string name="scroll_to_latest">Scroll to latest</string>
     <string name="sources">Sources</string>
@@ -126,6 +127,7 @@
     <string name="media_no_model">No model for this is downloaded</string>
     <string name="media_get_model">Get model</string>
     <string name="media_stopped">The model ran out of memory or stopped</string>
+    <string name="media_blank">The picture came out blank</string>
     <string name="media_failed">Not created:\n%1$s</string>
     <string name="media_progress">%1$s, step %2$d of %3$d</string>
     <string name="media_download_one">Download %1$s to create %2$s</string>
@@ -358,6 +360,9 @@
     <string name="cancel_waiting">Waiting · Cancel</string>
     <string name="view">View</string>
     <string name="open">Open</string>
+    <string name="play">Play</string>
+    <string name="pause">Pause</string>
+    <string name="play_failed">This file can\'t be played</string>
     <string name="folder">Folder</string>
     <string name="show_folder">Show in folder</string>
     <string name="folder_up">Up one folder</string>

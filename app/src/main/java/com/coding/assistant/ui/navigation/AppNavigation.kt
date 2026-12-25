@@ -127,6 +127,8 @@ private fun MainScaffold(app: MainApplication) {
     var modelsFrom by rememberSaveable { mutableStateOf(Route.SETTINGS) }
     val agentState by app.agent.state.collectAsStateWithLifecycle()
     val isTab = tabs.any { it.route == route }
+    val shared by app.shared.collectAsStateWithLifecycle()
+    LaunchedEffect(shared) { if (shared != null) route = Route.CHAT }
 
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     LaunchedEffect(agentState.busy) {

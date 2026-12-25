@@ -10,7 +10,10 @@ import android.os.IBinder
 import android.os.Message
 import android.os.Messenger
 import android.os.Process
+import android.system.Os
 import android.util.Log
+import com.coding.assistant.R
+import com.coding.assistant.ai.HexagonArchive
 import java.io.File
 import java.io.IOException
 
@@ -30,14 +33,16 @@ class MediaService : Service() {
             Message.obtain(null, what, first, second).apply { data = Bundle().apply { putString(TEXT, text) } },
         )
         try {
+            val processor = Processor.valueOf(job.getString(PROCESSOR)!!)
+            if (processor == Processor.NPU) Os.setenv("ADSP_LIBRARY_PATH", HexagonArchive.install(this, "hexagon-pictures").path, true)
             System.loadLibrary(job.getString(LIBRARY)!!)
-            val extra = Processor.valueOf(job.getString(PROCESSOR)!!).options(MediaEngine.devices())
+            val extra = processor.options(MediaEngine.devices())
             if (extra == null) {
                 reply(MISSING)
                 return
             }
             val options = job.getStringArray(KEYS).orEmpty().zip(job.getStringArray(VALUES).orEmpty()).toMap() + extra
-            val output = Output(File(job.getString(FILE)!!), job.getInt(WIDTH), job.getInt(HEIGHT), job.getInt(FPS)) { step, steps -> reply(PROGRESS, step, steps) }
+            val output = Output(File(job.getString(FILE)!!), job.getInt(WIDTH), job.getInt(HEIGHT), job.getInt(FPS), getString(R.string.media_blank), { reply(LOG, text = it) }) { step, steps -> reply(PROGRESS, step, steps) }
             val problem = output.use { MediaEngine.generate(options, it).ifEmpty { it.finish() } }
             if (problem.isEmpty()) reply(DONE) else reply(FAILED, text = problem)
         } catch (e: Throwable) {
@@ -47,7 +52,8 @@ class MediaService : Service() {
     }
 
     private class Output(
-        private val file: File, private val width: Int, private val height: Int, private val fps: Int, private val report: (Int, Int) -> Unit,
+        private val file: File, private val width: Int, private val height: Int, private val fps: Int, private val blank: String,
+        private val note: (String) -> Unit, private val report: (Int, Int) -> Unit,
     ) : MediaEngine.Sink, AutoCloseable {
         private var video: VideoWriter? = null
         private var problem: String? = null
@@ -66,13 +72,16 @@ class MediaService : Service() {
         override fun onProgress(step: Int, steps: Int) = report(step, steps)
 
         override fun onLog(line: ByteArray) {
-            Log.i(TAG, String(line, Charsets.UTF_8).trimEnd())
+            val text = String(line, Charsets.UTF_8).trimEnd()
+            Log.i(TAG, text)
+            if (text.isNotEmpty()) note(text)
         }
 
         override fun onFrame(index: Int, count: Int, width: Int, height: Int, channels: Int, pixels: ByteArray) = guarded {
             val colors = MediaWriter.argb(width, height, channels, pixels)
             if (fps > 0) (video ?: VideoWriter(file, width, height, fps).also { video = it }).add(colors)
             else if (index == 0) {
+                if (MediaWriter.isBlank(colors)) throw IOException(blank)
                 val same = this.width == width && this.height == height || this.width <= 0
                 if (same) MediaWriter.png(file, width, height, colors)
                 else {
@@ -109,5 +118,6 @@ class MediaService : Service() {
         const val DONE = 2
         const val FAILED = 3
         const val MISSING = 4
+        const val LOG = 5
     }
 }
