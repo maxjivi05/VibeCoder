@@ -367,13 +367,17 @@ class AgentLoop(
 
     suspend fun reportsFor(review: String): String? {
         val pack = logs.packIn(review)?.takeIf { !sawPrivateData } ?: return null
-        return logResearch.look(pack, session.getHistory().lastOrNull { it.role == MessageRole.USER }?.content.orEmpty(), review)
+        return logResearch.look(pack, session.getHistory().lastOrNull { it.role == MessageRole.USER }?.content.orEmpty(), review)?.text
     }
 
     private suspend fun lookUpLog(request: String): String? {
         val pasted = session.getHistory().lastOrNull { LogReader.TITLE in it.content && it.role != MessageRole.USER }?.content?.takeIf { LogReader.TITLE !in request }
-        val pack = logs.packFor(pasted ?: request) ?: return research.begin(effort, request)
-        return logResearch.look(pack, request, pasted ?: request)
+        val pack = logs.packFor(pasted ?: request) ?: return listOfNotNull(logs.packMentioned(request)?.let { logResearch.facts(it, request) }, research.begin(effort, request)).joinToString("\n\n").ifEmpty { null }
+        val asked = session.getHistory().filter { it.role == MessageRole.USER }.map { it.content }
+        val earlier = asked.dropLast(1).lastOrNull { logs.packMentioned(it) != null }.orEmpty()
+        val answer = logResearch.look(pack, request, pasted ?: request, earlier) ?: return null
+        val more = if (answer.searchWeb) research.begin(effort, request) else null
+        return listOfNotNull(answer.text, more).joinToString("\n\n")
     }
 
     private suspend fun logGuides(request: String): List<String> {

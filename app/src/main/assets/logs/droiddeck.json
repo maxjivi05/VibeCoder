@@ -646,7 +646,7 @@
    "pattern": "RtlpWaitForCriticalSection .*wait timed out",
    "layer": "Wine",
    "meaning": "Two threads are stuck, so the game hangs.",
-   "fix": "Close the game, try another Wine sync option in Settings > Performance or another Proton.",
+   "fix": "Close the game, try another Wine sync choice or another Proton in Components.",
    "severity": "problem"
   },
   {
@@ -662,7 +662,7 @@
    "pattern": "droiddeck-game-env: sync selection failed",
    "layer": "Wine",
    "meaning": "The chosen Wine sync mode could not be used, so the game runs without it.",
-   "fix": "Change the sync options in Settings > Performance.",
+   "fix": "Change Wine sync in Components, or the droiddeck-esync, droiddeck-fsync first and droiddeck-ntsync switches in Settings > Performance.",
    "severity": "problem"
   },
   {
@@ -1200,5 +1200,6 @@
     "rotation"
    ]
   }
- ]
+ ],
+ "archive": "archives/droiddeck.json"
 }

@@ -103,9 +103,13 @@ model can only change its own steps and tick off the user's. It is reminded of o
 - Only the newest session of a zip is judged. Steam's own logs run over many days, so lines from before the session started are
   skipped, and so is noise after a clean exit. The review also lists each game start: how long it ran and whether its window was seen.
 - A DroidDeck log always loads the DroidDeck skills. Other logs load the general log guide.
-- `logs/LogResearch.kt` then searches the app's own GitHub reports with single keywords, first in the weeks after the version of the log. `logs/KnownReports.kt` ranks them, leaves out
+- `logs/LogResearch.kt` then looks for known fixes. `assets/archives/droiddeck.json` holds the app's public fixes, open reports, releases,
+  real settings and developer notes, so this also works without internet. Online, GitHub is asked only for what is newer than the archive.
+  If nothing matches clearly and there is internet, the normal web research runs too. Without a log, the answer asks for one.
+  `logs/KnownReports.kt` ranks the reports, prefers fixes made soon after the version of the log, leaves out
   abandoned fixes, and works out which release first had each fix, so the answer can say which version to update to. Logs from
   other apps use the normal web research.
+- Update the archive before a release: `python3 tools/logs/build_archive.py <DroidDeck source> app/src/main/assets/archives/droiddeck.json` (needs `gh`).
 - After a shared log, `StepLimit` allows a few more file reads and then asks for the answer, unless a repository is open.
 
 ## Skills

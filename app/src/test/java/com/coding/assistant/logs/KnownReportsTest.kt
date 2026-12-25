@@ -18,7 +18,7 @@ class KnownReportsTest {
     private fun topic(problem: String, version: String?) = KnownReports.Topic(problem.substringBefore(' '), emptyList(), listOf("Pathogenic", "Sentry"), problem, version)
 
     private fun look(version: String?, vararg items: String) = runBlocking {
-        KnownReports { url -> if ("releases" in url) releases else """{"items":[${items.joinToString(",")}]}""" }.look(pack, topic("Pathogenic closes after ten seconds", version))!!
+        KnownReports { url -> if ("releases" in url) releases else """{"items":[${items.joinToString(",")}]}""" }.look(pack, topic("Pathogenic closes after ten seconds", version))!!.text
     }
 
     @Test
@@ -89,5 +89,33 @@ class KnownReportsTest {
         assertEquals(listOf(false, false, false), listOf("0.9.0", "0.9.1", "preview").map { KnownReports.isOlder(it, "0.9.0") })
         val unlisted = KnownReports.render("DroidDeck", emptyList(), listOf(AppRelease("0.5.0", "2026-10-18")), "0.1.7")
         assertTrue(unlisted, "Update DroidDeck to 0.5.0" in unlisted)
+    }
+
+    private val archive = AppArchive(
+        "2026-12-25", listOf(AppRelease("0.5.0", "2026-10-18T00:00:00Z"), AppRelease("0.6.0", "2026-10-22T00:00:00Z")),
+        reports = listOf(
+            KnownReport(7, "Keep Pathogenic open", body = "Pathogenic closes after launch", state = "closed", pull = KnownReport.Pull("2026-10-20T00:00:00Z")),
+            KnownReport(8, "Pathogenic closes on old builds", state = "closed", pull = KnownReport.Pull("2026-09-01T00:00:00Z")),
+        ),
+    )
+
+    @Test
+    fun `without internet the archive answers and one failure ends the tries`() {
+        var tries = 0
+        val found = runBlocking { KnownReports({ archive }) { tries++; throw java.io.IOException("offline") }.look(pack, topic("Pathogenic closes", "0.5.0")) }!!
+        assertEquals(1, tries)
+        assertTrue(found.text, !found.online && found.clear && "no internet" in found.text && "in DroidDeck 0.6.0 and newer" in found.text && "pull/7)" in found.text && "pull/8)" !in found.text)
+    }
+
+    @Test
+    fun `online the archive fills in what the search missed`() {
+        val found = runBlocking { KnownReports({ archive }) { url -> if ("releases" in url) releases else """{"items":[]}""" }.look(pack, topic("Pathogenic closes", "0.5.0")) }!!
+        assertTrue(found.text, found.online && "no internet" !in found.text && "pull/7)" in found.text)
+    }
+
+    @Test
+    fun `an unknown problem without a log is not called a log`() {
+        val found = runBlocking { KnownReports({ AppArchive("2026-12-25") }) { url -> if ("releases" in url) releases else """{"items":[]}""" }.look(pack, KnownReports.Topic(null, emptyList(), listOf("zebra"), "zebra", null, log = false)) }!!
+        assertTrue(found.text, !found.clear && "may be a new one" in found.text)
     }
 }
