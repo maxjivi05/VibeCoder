@@ -7,8 +7,8 @@ import org.junit.Test
 import java.io.File
 
 class AppArchiveTest {
-    private val pack = LogPack.parse(File("src/main/assets/logs/droiddeck.json").readText())
-    private val archive = AppArchive.parse(File("src/main/assets/${pack.archive}").readText())
+    private val pack = LogPack.parse(File("../skill-sets/droiddeck/logs.json").readText())
+    private val archive = AppArchive.parse(File("../skill-sets/droiddeck/${pack.archive}").readText())
 
     @Test
     fun `the archive holds releases, settings, notes and fixes`() {
@@ -34,7 +34,7 @@ class AppArchiveTest {
     @Test
     fun `every setting path in the guides is real`() {
         val real = archive.settings.map { it.name.lowercase().replace(":", "") }
-        val text = listOf("droiddeck", "droiddeck-issues").joinToString("\n") { File("src/main/assets/skills/$it.md").readText() } + pack.signs.joinToString("\n") { it.fix }
+        val text = listOf("droiddeck", "droiddeck-issues").joinToString("\n") { File("../skill-sets/droiddeck/skills/$it.md").readText() } + pack.signs.joinToString("\n") { it.fix }
         val named = Regex("""Settings > (?:Performance|Overview|Developer|Controller) > ([A-Z][\w' -]+)""").findAll(text).map { it.groupValues[1].trim().lowercase() }.toList()
         assertTrue("$named", named.size > 3)
         named.forEach { name -> assertTrue(name, real.any { it.startsWith(name) || name.startsWith(it) || it.startsWith(name.substringBefore(" on")) }) }

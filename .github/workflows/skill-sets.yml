@@ -1,0 +1,38 @@
+name: Skill sets
+
+on:
+  push:
+    branches: [main]
+    paths: ["skill-sets/**", "tools/skills/build_sets.py", ".github/workflows/skill-sets.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: skill-sets
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: skill-sets
+    steps:
+      - uses: actions/checkout@v7
+      - name: Read what is published
+        run: |
+          mkdir -p published
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release download "$TAG" -p skill-sets.json -D published
+          else
+            gh release create "$TAG" --prerelease --latest=false --target "$GITHUB_SHA" --title "Skill sets" --notes-file skill-sets/RELEASE.md
+          fi
+      - name: Build
+        run: python3 tools/skills/build_sets.py out --base "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG" --published published/skill-sets.json
+      - name: Publish
+        run: |
+          shopt -s nullglob
+          for file in out/*.zip; do gh release upload "$TAG" "$file" --clobber; done
+          gh release upload "$TAG" out/skill-sets.json --clobber

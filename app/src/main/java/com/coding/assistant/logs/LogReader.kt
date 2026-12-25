@@ -1,5 +1,6 @@
 package com.coding.assistant.logs
 
+import com.coding.assistant.skills.SkillSet
 import java.io.File
 import java.time.Duration
 import java.time.LocalDateTime
@@ -95,6 +96,10 @@ class LogReader(private val packs: () -> List<LogPack>) {
     }
 
     fun isLog(source: File): Boolean = LogArchive.logs(source).any { file -> looksLikeLog(file.name, file.head(PROBED)) }
+
+    fun belongsTo(set: SkillSet, title: String, source: File): Boolean = set.ownsLog(title, emptyList()) || LogArchive.logs(source).any { set.ownsLog(it.name, it.head(PROBED)) }
+
+    fun isPasted(set: SkillSet, text: String): Boolean = set.ownsLog("", text.lines().take(PROBED))
 
     fun reviewPasted(text: String, limit: Int, folder: File): LogReview? {
         if (TITLE in text || !looksLikeLog("", text.lines().take(PROBED))) return null

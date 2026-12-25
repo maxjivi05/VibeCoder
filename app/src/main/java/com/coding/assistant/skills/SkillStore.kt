@@ -15,6 +15,7 @@ data class Skill(
     val body: String,
     val builtIn: Boolean = false,
     val enabled: Boolean = true,
+    val set: String? = null,
 ) {
     fun toFile(): String = "---\nname: $name\ndescription: $description\n---\n$body\n"
 
@@ -53,12 +54,20 @@ data class Skill(
     }
 }
 
-class SkillStore(private val context: Context, private val web: Web) {
+class SkillStore(private val context: Context, private val web: Web, private val sets: SkillSets) {
     private val folder = File(context.filesDir, "skills")
     private val prefs = context.getSharedPreferences("skills", Context.MODE_PRIVATE)
     private val _skills = MutableStateFlow(load())
     val skills: StateFlow<List<Skill>> = _skills
     val enabled: List<Skill> get() = _skills.value.filter { it.enabled }
+
+    init {
+        sets.onChange = { _skills.value = load() }
+    }
+
+    private fun originals(): List<Skill> = sets.skills + context.assets.list(ASSETS).orEmpty().mapNotNull { name ->
+        Skill.parse(name.removeSuffix(".md"), context.assets.open("$ASSETS/$name").bufferedReader().readText())?.copy(builtIn = true)
+    }
 
     private fun load(): List<Skill> {
         val off = prefs.getStringSet(OFF, emptySet()).orEmpty()
@@ -66,9 +75,7 @@ class SkillStore(private val context: Context, private val web: Web) {
             File(dir, FILE).takeIf { it.isFile }?.let { file -> runCatching { Skill.parse(dir.name, file.readText()) }.getOrNull() }
         }
         val ids = own.map { it.id }.toSet()
-        val shipped = context.assets.list(ASSETS).orEmpty().mapNotNull { name ->
-            Skill.parse(name.removeSuffix(".md"), context.assets.open("$ASSETS/$name").bufferedReader().readText())?.copy(builtIn = true)
-        }.filterNot { it.id in ids }
+        val shipped = originals().filterNot { it.id in ids }
         return (own.sortedBy { it.name.lowercase() } + shipped.sortedBy { it.name.lowercase() }).map { it.copy(enabled = it.id !in off) }
     }
 
@@ -108,10 +115,10 @@ class SkillStore(private val context: Context, private val web: Web) {
     fun delete(id: String) {
         val dir = File(folder, id)
         if (dir.isDirectory) SafeDelete.tree(dir, folder)
-        if ("$id.md" !in context.assets.list(ASSETS).orEmpty()) setEnabled(id, true) else _skills.value = load()
+        if (originals().none { it.id == id }) setEnabled(id, true) else _skills.value = load()
     }
 
-    fun isChanged(skill: Skill): Boolean = !skill.builtIn && context.assets.list(ASSETS).orEmpty().contains("${skill.id}.md")
+    fun isChanged(skill: Skill): Boolean = !skill.builtIn && originals().any { it.id == skill.id }
 
     private fun unused(id: String): String {
         val taken = _skills.value.map { it.id }.toSet()

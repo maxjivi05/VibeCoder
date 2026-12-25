@@ -39,12 +39,13 @@ class ModelDownloader(
         target: File,
         onProgress: (bytes: Long, total: Long) -> Unit,
         onVerify: () -> Unit,
+        known: Remote? = null,
     ) {
         var failures = 0
         var reached = 0L
         while (true) {
             try {
-                return download(url, target, onProgress, onVerify)
+                return download(url, target, onProgress, onVerify, known)
             } catch (e: NotEnoughStorage) {
                 throw e
             } catch (e: Rejected) {
@@ -64,8 +65,9 @@ class ModelDownloader(
         target: File,
         onProgress: (bytes: Long, total: Long) -> Unit,
         onVerify: () -> Unit,
+        known: Remote?,
     ) = withContext(Dispatchers.IO) {
-        val remote = describe(url)
+        val remote = known ?: describe(url)
         val part = File(target.path + ".part")
         if (remote.size > 0 && part.length() > remote.size) part.delete()
         val needed = remote.size - part.length()

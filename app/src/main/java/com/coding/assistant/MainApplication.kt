@@ -23,6 +23,7 @@ import com.coding.assistant.agent.tools.UpdatePlan
 import com.coding.assistant.agent.tools.UseConnector
 import com.coding.assistant.agent.tools.UseSkill
 import com.coding.assistant.schedule.Scheduler
+import com.coding.assistant.skills.SkillSets
 import com.coding.assistant.skills.SkillStore
 import com.coding.assistant.agent.tools.WebResearchTool
 import com.coding.assistant.agent.tools.WriteFile
@@ -45,9 +46,7 @@ import com.coding.assistant.monitor.ResourceMonitor
 import com.coding.assistant.net.Web
 import com.coding.assistant.permissions.PermissionManager
 import com.coding.assistant.ui.TaskGuard
-import com.coding.assistant.logs.AppArchive
 import com.coding.assistant.logs.KnownReports
-import com.coding.assistant.logs.LogPack
 import com.coding.assistant.logs.LogReader
 import com.coding.assistant.media.MediaStudio
 import com.coding.assistant.voice.Transcriber
@@ -114,10 +113,9 @@ class MainApplication : Application() {
         private set
     lateinit var media: MediaStudio
         private set
-    val logs by lazy {
-        val packs by lazy { assets.list(LOG_PACKS).orEmpty().map { name -> LogPack.parse(assets.open("$LOG_PACKS/$name").bufferedReader().use { it.readText() }) } }
-        LogReader { packs }
-    }
+    lateinit var skillSets: SkillSets
+        private set
+    val logs by lazy { LogReader { skillSets.packs } }
     val shared = MutableStateFlow<Shared?>(null)
 
     override fun onCreate() {
@@ -131,7 +129,8 @@ class MainApplication : Application() {
         gitCredentialManager = GitCredentialManager(this)
         connectors = ConnectorManager(this, scope, gitCredentialManager::getGitHubToken)
         val web = Web()
-        skills = SkillStore(this, web)
+        skillSets = SkillSets(File(filesDir, "skill-sets"), File(cacheDir, "skill-sets"), scope, web)
+        skills = SkillStore(this, web, skillSets)
         modelSpeed = ModelSpeed(this)
         modelManager = ModelManager(
             this,
@@ -179,7 +178,7 @@ class MainApplication : Application() {
                 WebResearchTool(web, workspace, token),
                 UseConnector(connectors) { workspace.resultLimit },
                 UseSkill({ skills.enabled }) { agent.chooser.load(it) },
-                ReviewLog(workspace, logs, { agent.chooser.require(it) }) { agent.reportsFor(it) },
+                ReviewLog(workspace, logs, { agent.suggestSet(it) }, { agent.chooser.require(it) }) { agent.reportsFor(it) },
                 CreateMedia(workspace) { media.kinds },
             ),
         )
@@ -199,10 +198,11 @@ class MainApplication : Application() {
             openProject = { key -> workspaceManager.openKey(key).also { applyProject() } },
             researchDir = File(filesDir, RESEARCH),
             skills = skills,
+            skillSets = skillSets,
             isPrivate = connectors::isPrivate,
             media = media,
             logs = logs,
-            reports = KnownReports(web, token) { pack -> pack.archive.takeIf { it.isNotEmpty() }?.let { path -> AppArchive.parse(assets.open(path).bufferedReader().use { it.readText() }) } },
+            reports = KnownReports(web, token, skillSets::archiveOf),
         )
     }
 
@@ -223,6 +223,7 @@ class MainApplication : Application() {
 
     private fun observe() {
         scope.launch { alerts.watch(agent) }
+        scope.launch { alerts.watchOffers(skillSets) { agent.state.value.sessionName } }
         scope.launch {
             combine(alerts.visible, agent.state.map { it.busy }, engine.state) { visible, busy, state ->
                 !visible && !busy && state is LlamaEngine.EngineState.Ready && engine.activeBackend != "CPU"
@@ -275,6 +276,7 @@ class MainApplication : Application() {
     private fun start() {
         scope.launch { modelManager.scanForModels(force = false) }
         scope.launch { scheduler.armAll() }
+        scope.launch { skillSets.refresh() }
         startup = scope.launch {
             workspaceManager.restoreLastWorkspace()
             agent.resumeLatest()
@@ -356,7 +358,6 @@ class MainApplication : Application() {
     private companion object {
         private const val MIN_TIMED_TOKENS = 32L
         const val RESEARCH = "research"
-        const val LOG_PACKS = "logs"
         const val MEDIA_PROCESS = ":media"
         const val MAX_CRASH_LOG = 512 * 1024L
     }

@@ -98,18 +98,29 @@ model can only change its own steps and tick off the user's. It is reminded of o
 
 - A log or log zip arrives from the attach button or from another app's Share menu (`Shared.kt`). `logs/LogArchive.kt` unpacks
   zips, and `logs/LogReader.kt` scans every line.
-- `assets/logs/droiddeck.json` holds DroidDeck's known problems, start-up steps and harmless lines. The scan states a verdict and
+- `skill-sets/droiddeck/logs.json` holds DroidDeck's known problems, start-up steps and harmless lines. The scan states a verdict and
   how the session ended, so the chat model does not have to judge that alone.
 - Only the newest session of a zip is judged. Steam's own logs run over many days, so lines from before the session started are
   skipped, and so is noise after a clean exit. The review also lists each game start: how long it ran and whether its window was seen.
 - A DroidDeck log always loads the DroidDeck skills. Other logs load the general log guide.
-- `logs/LogResearch.kt` then looks for known fixes. `assets/archives/droiddeck.json` holds the app's public fixes, open reports, releases,
+- `logs/LogResearch.kt` then looks for known fixes. `archive.json` next to it holds the app's public fixes, open reports, releases,
   real settings and developer notes, so this also works without internet. Online, GitHub is asked only for what is newer than the archive.
   If nothing matches clearly and there is internet, the normal web research runs too. Without a log, the answer asks for one.
   `logs/KnownReports.kt` ranks the reports, prefers fixes made soon after the version of the log, leaves out
   abandoned fixes, and works out which release first had each fix, so the answer can say which version to update to. Logs from
   other apps use the normal web research.
-- Update the archive before a release: `python3 tools/logs/build_archive.py <DroidDeck source> app/src/main/assets/archives/droiddeck.json` (needs `gh`).
+- Update the archive: `python3 tools/skills/droiddeck_archive.py <DroidDeck source> skill-sets/droiddeck/archive.json` (needs `gh`).
+
+## Skill sets
+
+Skills that only some people need are not in the APK. Each folder in `skill-sets/` holds `set.json` (id, name, when to use it), `skills/*.md`
+and optionally `logs.json` with its `archive.json`. After a merge to `main`, the Skill sets workflow builds the changed sets with
+`tools/skills/build_sets.py` and uploads them with the list `skill-sets.json` to the `skill-sets` release. That release stays a pre-release, so the
+app remains the latest release. A set's version rises by itself when its files change.
+
+`skills/SkillSets.kt` reads the list, saves it for offline use, and offers a set when the request names it, a shared log belongs to it, or
+the model picks it for the task. The task waits for the answer. A download is checked against its SHA-256 and replaces the old set only
+when it is complete. Scheduled tasks never ask.
 - After a shared log, `StepLimit` allows a few more file reads and then asks for the answer, unless a repository is open.
 
 ## Skills
@@ -161,7 +172,7 @@ Paths are relative to `app/src/main/`.
 | `java/.../connectors/` | MCP client, sign-in and connector presets |
 | `java/.../voice/` | Recording, reading sound and pictures out of media files, transcribing |
 | `java/.../schedule/` | Scheduled tasks |
-| `java/.../skills/` | Skill storage; the included skills are in `assets/skills/` |
+| `java/.../skills/` | Skill storage and downloadable sets; the included skills are in `assets/skills/`, the sets in `skill-sets/` |
 | `java/.../downloader/` | Model catalog, scan, ranking, published scores, speed, downloads |
 | `java/.../workspace/` | Projects, indexing, git |
 | `java/.../ui/` | Compose screens and components |

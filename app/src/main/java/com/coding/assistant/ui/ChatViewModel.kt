@@ -37,7 +37,7 @@ class ChatViewModel(application: Application, private val saved: SavedStateHandl
     enum class Recording { NONE, ATTACHMENT, DICTATION }
 
     private val app = application as MainApplication
-    private val importer = AttachmentImporter(app, app.logs, { app.agent.logRoom }, { app.modelManager.hears(app.engine.currentModelPath) }, ::transcribe)
+    private val importer = AttachmentImporter(app, app.logs, app.skillSets, { app.agent.logRoom }, { app.modelManager.hears(app.engine.currentModelPath) }, ::transcribe)
     private val recorder = AudioRecorder(app)
 
     private var text by mutableStateOf(saved.get<String>(DRAFT).orEmpty())

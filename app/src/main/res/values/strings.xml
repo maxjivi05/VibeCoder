@@ -399,6 +399,13 @@
     <string name="skill_reset">Restore original</string>
     <string name="skill_reset_confirm">Discard your changes to %1$s?</string>
     <string name="skill_import_failed">Could not add the skill: %1$s</string>
+    <string name="skill_sets">Skill sets</string>
+    <string name="skill_set_offer">%1$s skill set can help</string>
+    <string name="skill_set_offer_update">%1$s skill set has an update</string>
+    <string name="skill_set_update">Update %1$s</string>
+    <string name="skill_set_skip">Not now</string>
+    <string name="skill_set_failed">Download failed: %1$s</string>
+    <string name="skill_set_waiting">%1$s: skill set available</string>
     <string name="skills_own">Your skills</string>
     <string name="skills_included">Included</string>
     <string name="sign_in">Sign in</string>

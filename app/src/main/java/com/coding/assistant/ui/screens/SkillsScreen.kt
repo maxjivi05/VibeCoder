@@ -48,6 +48,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.coding.assistant.MainApplication
 import com.coding.assistant.R
 import com.coding.assistant.skills.Skill
+import com.coding.assistant.skills.SkillSet
 import com.coding.assistant.ui.components.AppButton
 import com.coding.assistant.ui.components.AppCard
 import com.coding.assistant.ui.components.AppSheet
@@ -57,6 +58,7 @@ import com.coding.assistant.ui.components.IconTile
 import com.coding.assistant.ui.components.MessageBanner
 import com.coding.assistant.ui.components.ScreenHeader
 import com.coding.assistant.ui.components.SectionLabel
+import com.coding.assistant.ui.components.SkillSetCard
 import com.coding.assistant.ui.components.TextPrompt
 import com.coding.assistant.ui.theme.CodeStyle
 import com.coding.assistant.ui.theme.TextPrimary
@@ -70,6 +72,9 @@ import kotlinx.coroutines.withContext
 fun SkillsScreen(app: MainApplication) {
     val store = app.skills
     val skills by store.skills.collectAsStateWithLifecycle()
+    val sets by app.skillSets.entries.collectAsStateWithLifecycle()
+    var removing by remember { mutableStateOf<SkillSet?>(null) }
+    LaunchedEffect(Unit) { app.skillSets.refresh(force = true) }
     val scope = rememberCoroutineScope()
     var menu by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Skill?>(null) }
@@ -110,10 +115,12 @@ fun SkillsScreen(app: MainApplication) {
         }
         LazyColumn(state = listState, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             error?.let { item { MessageBanner(stringResource(R.string.skill_import_failed, it), onDismiss = { error = null }) } }
+            if (sets.isNotEmpty()) item { SectionLabel(stringResource(R.string.skill_sets)) }
+            items(sets, key = { "set-${it.set.id}" }) { SkillSetCard(it, app.skillSets, Modifier.animateItem(), onDelete = { removing = it.set }) }
             val (shipped, own) = skills.partition { it.builtIn }
-            if (own.isNotEmpty()) item { SectionLabel(stringResource(R.string.skills_own)) }
+            if (own.isNotEmpty()) item { SectionLabel(stringResource(R.string.skills_own), Modifier.padding(top = 8.dp)) }
             items(own, key = { it.id }) { SkillRow(it, { on -> store.setEnabled(it.id, on) }, { editing = it }, Modifier.animateItem()) }
-            if (own.isNotEmpty() && shipped.isNotEmpty()) item { SectionLabel(stringResource(R.string.skills_included), Modifier.padding(top = 8.dp)) }
+            if ((own.isNotEmpty() || sets.isNotEmpty()) && shipped.isNotEmpty()) item { SectionLabel(stringResource(R.string.skills_included), Modifier.padding(top = 8.dp)) }
             items(shipped, key = { it.id }) { SkillRow(it, { on -> store.setEnabled(it.id, on) }, { editing = it }, Modifier.animateItem()) }
         }
     }
@@ -126,6 +133,12 @@ fun SkillsScreen(app: MainApplication) {
             },
             onDelete = { store.delete(skill.id); editing = null },
             onDismiss = { editing = null },
+        )
+    }
+    removing?.let { set ->
+        ConfirmDialog(
+            stringResource(R.string.delete_named, set.name), stringResource(R.string.delete),
+            onConfirm = { app.skillSets.delete(set.id); removing = null }, onDismiss = { removing = null },
         )
     }
     if (linking) {
